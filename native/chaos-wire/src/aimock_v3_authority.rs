@@ -7170,6 +7170,16 @@ mod verified_pre_marker_authority {
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/chaos/schema/campaign-lifecycle.v1.schema.json"
     ));
+    const CAMPAIGN_PROMOTION_INTENT_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-promotion-intent.v2.schema.json"
+    ));
+    const EXCLUSIVE_HOST_PROMOTION_LEASE_SCHEMA: &str = include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../src/chaos/schema/aimock-bootstrap-v2/exclusive-host-promotion-lease.v2.schema.json"
+    ));
+    /// CampaignPromotionIntentV2's decoded cap.
+    const MAX_CAMPAIGN_PROMOTION_INTENT_BYTES: usize = 16 * 1024;
 
     #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
     pub(super) enum VerifiedFenceRejectionCode {
@@ -7238,6 +7248,23 @@ mod verified_pre_marker_authority {
         ExclusiveLeaseConvergenceMismatch,
         AdmissionAuthorityConvergenceMismatch,
         ValidityConvergenceMismatch,
+        MarkerCampaignIdIntentMismatch,
+        MarkerHostLeaseIdIntentMismatch,
+        MarkerHostIncarnationIntentMismatch,
+        MarkerRootGenerationIntentMismatch,
+        MarkerReleaseManifestIntentMismatch,
+        MarkerRuntimeImagePolicyIntentMismatch,
+        MarkerReleaseIdentityIntentMismatch,
+        LeaseIdIntentMismatch,
+        LeaseMachineIdIntentMismatch,
+        LeaseBootIdIntentMismatch,
+        LeaseNodeUidIntentMismatch,
+        LeaseHostIncarnationIntentMismatch,
+        LeaseRootGenerationIntentMismatch,
+        LeaseMachineIdSubjectMismatch,
+        LeaseBootIdSubjectMismatch,
+        LeaseNodeUidSubjectMismatch,
+        LeaseHostIncarnationSubjectMismatch,
     }
 
     #[derive(Debug)]
@@ -8662,6 +8689,348 @@ mod verified_pre_marker_authority {
         Ok(())
     }
 
+    /// `ActiveMarkerReleaseIdentityV1`, decoded field by field from the marker or the intent.
+    #[derive(Debug, Eq, PartialEq)]
+    struct DecodedReleaseIdentity {
+        repository: String,
+        run_id: u64,
+        run_attempt: u64,
+        head_sha: String,
+        head_ref: String,
+    }
+
+    /// Machine, boot, node, and host-incarnation identity as the exclusive lease, the intent, or
+    /// the AdmissionAuthority subject states it.
+    #[derive(Debug, Eq, PartialEq)]
+    struct DecodedHostIdentity {
+        machine_id_sha256: [u8; 32],
+        boot_id: String,
+        node_uid: String,
+        host_incarnation: String,
+    }
+
+    /// The decoded CampaignPromotionIntentV2 fields that the marker and the exclusive lease must
+    /// reproduce.
+    struct DecodedCampaignPromotionIntent {
+        campaign_id: String,
+        release_manifest_sha256: [u8; 32],
+        runtime_image_policy_sha256: [u8; 32],
+        release_identity: DecodedReleaseIdentity,
+        host: DecodedHostIdentity,
+        host_lease_id: String,
+        root_generation: u64,
+    }
+
+    /// The local marker fields that must equal the intent. The marker's `hostLease.exclusive` is
+    /// absent because the marker and intent schemas both fix it to `true`.
+    struct DecodedMarkerIntentFields {
+        campaign_id: String,
+        lease_id: String,
+        host_incarnation: String,
+        root_generation: u64,
+        release_manifest_sha256: [u8; 32],
+        runtime_image_policy_sha256: [u8; 32],
+        release_identity: DecodedReleaseIdentity,
+    }
+
+    /// The decoded ExclusiveHostPromotionLeaseV2 fields that must equal the intent and the
+    /// AdmissionAuthority subject.
+    struct DecodedExclusiveHostLease {
+        lease_id: String,
+        host: DecodedHostIdentity,
+        root_generation: u64,
+    }
+
+    fn decoded_field<'a>(
+        value: &'a Value,
+        path: &[&str],
+        label: &str,
+    ) -> Result<&'a Value, PreMarkerAuthorityBundleRejection> {
+        path.iter()
+            .try_fold(value, |current, name| current.get(*name))
+            .ok_or_else(|| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                    format!("{label} omits {}", path.join(".")),
+                )
+            })
+    }
+
+    fn decoded_text(
+        value: &Value,
+        path: &[&str],
+        label: &str,
+    ) -> Result<String, PreMarkerAuthorityBundleRejection> {
+        decoded_field(value, path, label)?
+            .as_str()
+            .map(str::to_owned)
+            .ok_or_else(|| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                    format!("{label} {} is not a string", path.join(".")),
+                )
+            })
+    }
+
+    fn decoded_u64(
+        value: &Value,
+        path: &[&str],
+        label: &str,
+    ) -> Result<u64, PreMarkerAuthorityBundleRejection> {
+        decoded_field(value, path, label)?.as_u64().ok_or_else(|| {
+            bundle_rejection(
+                PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                format!("{label} {} is not an unsigned integer", path.join(".")),
+            )
+        })
+    }
+
+    fn decoded_sha256(
+        value: &Value,
+        path: &[&str],
+        label: &str,
+    ) -> Result<[u8; 32], PreMarkerAuthorityBundleRejection> {
+        let text = decoded_text(value, path, label)?;
+        hex::decode(&text)
+            .ok()
+            .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok())
+            .ok_or_else(|| {
+                bundle_rejection(
+                    PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+                    format!("{label} {} is not a SHA-256", path.join(".")),
+                )
+            })
+    }
+
+    fn decoded_release_identity(
+        value: &Value,
+        label: &str,
+    ) -> Result<DecodedReleaseIdentity, PreMarkerAuthorityBundleRejection> {
+        Ok(DecodedReleaseIdentity {
+            repository: decoded_text(value, &["releaseIdentity", "repository"], label)?,
+            run_id: decoded_u64(value, &["releaseIdentity", "runId"], label)?,
+            run_attempt: decoded_u64(value, &["releaseIdentity", "runAttempt"], label)?,
+            head_sha: decoded_text(value, &["releaseIdentity", "headSha"], label)?,
+            head_ref: decoded_text(value, &["releaseIdentity", "headRef"], label)?,
+        })
+    }
+
+    fn decoded_host_identity(
+        value: &Value,
+        label: &str,
+    ) -> Result<DecodedHostIdentity, PreMarkerAuthorityBundleRejection> {
+        Ok(DecodedHostIdentity {
+            machine_id_sha256: decoded_sha256(value, &["machineIdSha256"], label)?,
+            boot_id: decoded_text(value, &["bootId"], label)?,
+            node_uid: decoded_text(value, &["nodeUid"], label)?,
+            host_incarnation: decoded_text(value, &["hostIncarnation"], label)?,
+        })
+    }
+
+    /// Decodes the HostPromotionAuthority's `campaignPromotionIntent` bytes and validates them
+    /// against the closed CampaignPromotionIntentV2 schema.
+    fn decode_campaign_promotion_intent(
+        authority_value: &Value,
+    ) -> Result<DecodedCampaignPromotionIntent, PreMarkerAuthorityBundleRejection> {
+        let label = "CampaignPromotionIntent";
+        let decoded = decode_canonical_bytes(
+            decoded_field(
+                authority_value,
+                &["campaignPromotionIntent"],
+                "HostPromotionAuthority",
+            )?,
+            "chaos.campaign-promotion-intent/v2",
+            MAX_CAMPAIGN_PROMOTION_INTENT_BYTES,
+            "HostPromotionAuthority campaignPromotionIntent",
+        )?;
+        assert_closed_schema(
+            &decoded.value,
+            CAMPAIGN_PROMOTION_INTENT_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            label,
+        )?;
+        let intent = &decoded.value;
+        Ok(DecodedCampaignPromotionIntent {
+            campaign_id: decoded_text(intent, &["campaignId"], label)?,
+            release_manifest_sha256: decoded_sha256(intent, &["releaseManifestSha256"], label)?,
+            runtime_image_policy_sha256: decoded_sha256(
+                intent,
+                &["runtimeImagePolicySha256"],
+                label,
+            )?,
+            release_identity: decoded_release_identity(intent, label)?,
+            host: decoded_host_identity(intent, label)?,
+            host_lease_id: decoded_text(intent, &["hostLeaseId"], label)?,
+            root_generation: decoded_u64(intent, &["rootGeneration"], label)?,
+        })
+    }
+
+    /// Decodes the HostPromotionAuthority's `exclusiveHostLease` bytes, the same bytes
+    /// HostLeaseAcquired must carry, and validates them against the closed lease schema.
+    fn decode_exclusive_host_lease(
+        authority_value: &Value,
+    ) -> Result<DecodedExclusiveHostLease, PreMarkerAuthorityBundleRejection> {
+        let label = "ExclusiveHostPromotionLease";
+        // The lease has no decoded cap of its own, so the enclosing HostPromotionAuthority's cap
+        // bounds it.
+        let decoded = decode_canonical_bytes(
+            decoded_field(
+                authority_value,
+                &["exclusiveHostLease"],
+                "HostPromotionAuthority",
+            )?,
+            "chaos.exclusive-host-promotion-lease/v2",
+            MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+            "HostPromotionAuthority exclusiveHostLease",
+        )?;
+        assert_closed_schema(
+            &decoded.value,
+            EXCLUSIVE_HOST_PROMOTION_LEASE_SCHEMA,
+            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
+            label,
+        )?;
+        let lease = &decoded.value;
+        Ok(DecodedExclusiveHostLease {
+            lease_id: decoded_text(lease, &["leaseId"], label)?,
+            host: decoded_host_identity(lease, label)?,
+            root_generation: decoded_u64(lease, &["rootGeneration"], label)?,
+        })
+    }
+
+    /// Requires the local marker and the exclusive host lease to state the same campaign, release,
+    /// and host as the CampaignPromotionIntent the verified HostPromotionAuthority carries, and the
+    /// lease to name the same host as the authority's AdmissionAuthority subject.
+    ///
+    /// Each comparison has its own rejection code. `exclusive` has no comparison: the marker, intent,
+    /// and lease schemas all fix it to `true`, so no schema-valid input can disagree.
+    fn verify_marker_and_lease_intent_joins(
+        marker_value: &Value,
+        authority_value: &Value,
+    ) -> Result<(), PreMarkerAuthorityBundleRejection> {
+        let intent = decode_campaign_promotion_intent(authority_value)?;
+        let lease = decode_exclusive_host_lease(authority_value)?;
+        let subject = decoded_host_identity(
+            decoded_field(
+                authority_value,
+                &["admissionAuthority"],
+                "HostPromotionAuthority",
+            )?,
+            "AdmissionAuthority subject",
+        )?;
+        let label = "active-campaign marker";
+        let marker = DecodedMarkerIntentFields {
+            campaign_id: decoded_text(marker_value, &["campaignId"], label)?,
+            lease_id: decoded_text(marker_value, &["hostLease", "leaseId"], label)?,
+            host_incarnation: decoded_text(marker_value, &["hostLease", "hostIncarnation"], label)?,
+            root_generation: decoded_u64(marker_value, &["hostLease", "rootGeneration"], label)?,
+            release_manifest_sha256: decoded_sha256(
+                marker_value,
+                &["releaseManifestSha256"],
+                label,
+            )?,
+            runtime_image_policy_sha256: decoded_sha256(
+                marker_value,
+                &["runtimeImagePolicySha256"],
+                label,
+            )?,
+            release_identity: decoded_release_identity(marker_value, label)?,
+        };
+
+        let joins = [
+            (
+                marker.campaign_id == intent.campaign_id,
+                PreMarkerAuthorityBundleRejectionCode::MarkerCampaignIdIntentMismatch,
+                "marker campaignId differs from the intent campaignId",
+            ),
+            (
+                marker.lease_id == intent.host_lease_id,
+                PreMarkerAuthorityBundleRejectionCode::MarkerHostLeaseIdIntentMismatch,
+                "marker hostLease.leaseId differs from the intent hostLeaseId",
+            ),
+            (
+                marker.host_incarnation == intent.host.host_incarnation,
+                PreMarkerAuthorityBundleRejectionCode::MarkerHostIncarnationIntentMismatch,
+                "marker hostLease.hostIncarnation differs from the intent hostIncarnation",
+            ),
+            (
+                marker.root_generation == intent.root_generation,
+                PreMarkerAuthorityBundleRejectionCode::MarkerRootGenerationIntentMismatch,
+                "marker hostLease.rootGeneration differs from the intent rootGeneration",
+            ),
+            (
+                marker.release_manifest_sha256 == intent.release_manifest_sha256,
+                PreMarkerAuthorityBundleRejectionCode::MarkerReleaseManifestIntentMismatch,
+                "marker releaseManifestSha256 differs from the intent releaseManifestSha256",
+            ),
+            (
+                marker.runtime_image_policy_sha256 == intent.runtime_image_policy_sha256,
+                PreMarkerAuthorityBundleRejectionCode::MarkerRuntimeImagePolicyIntentMismatch,
+                "marker runtimeImagePolicySha256 differs from the intent runtimeImagePolicySha256",
+            ),
+            (
+                marker.release_identity == intent.release_identity,
+                PreMarkerAuthorityBundleRejectionCode::MarkerReleaseIdentityIntentMismatch,
+                "marker releaseIdentity differs from the intent releaseIdentity",
+            ),
+            (
+                lease.lease_id == intent.host_lease_id,
+                PreMarkerAuthorityBundleRejectionCode::LeaseIdIntentMismatch,
+                "exclusive lease leaseId differs from the intent hostLeaseId",
+            ),
+            (
+                lease.host.machine_id_sha256 == intent.host.machine_id_sha256,
+                PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdIntentMismatch,
+                "exclusive lease machineIdSha256 differs from the intent machineIdSha256",
+            ),
+            (
+                lease.host.boot_id == intent.host.boot_id,
+                PreMarkerAuthorityBundleRejectionCode::LeaseBootIdIntentMismatch,
+                "exclusive lease bootId differs from the intent bootId",
+            ),
+            (
+                lease.host.node_uid == intent.host.node_uid,
+                PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidIntentMismatch,
+                "exclusive lease nodeUid differs from the intent nodeUid",
+            ),
+            (
+                lease.host.host_incarnation == intent.host.host_incarnation,
+                PreMarkerAuthorityBundleRejectionCode::LeaseHostIncarnationIntentMismatch,
+                "exclusive lease hostIncarnation differs from the intent hostIncarnation",
+            ),
+            (
+                lease.root_generation == intent.root_generation,
+                PreMarkerAuthorityBundleRejectionCode::LeaseRootGenerationIntentMismatch,
+                "exclusive lease rootGeneration differs from the intent rootGeneration",
+            ),
+            (
+                lease.host.machine_id_sha256 == subject.machine_id_sha256,
+                PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdSubjectMismatch,
+                "exclusive lease machineIdSha256 differs from the AdmissionAuthority subject",
+            ),
+            (
+                lease.host.boot_id == subject.boot_id,
+                PreMarkerAuthorityBundleRejectionCode::LeaseBootIdSubjectMismatch,
+                "exclusive lease bootId differs from the AdmissionAuthority subject",
+            ),
+            (
+                lease.host.node_uid == subject.node_uid,
+                PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidSubjectMismatch,
+                "exclusive lease nodeUid differs from the AdmissionAuthority subject",
+            ),
+            (
+                lease.host.host_incarnation == subject.host_incarnation,
+                PreMarkerAuthorityBundleRejectionCode::LeaseHostIncarnationSubjectMismatch,
+                "exclusive lease hostIncarnation differs from the AdmissionAuthority subject",
+            ),
+        ];
+        for (equal, code, detail) in joins {
+            if !equal {
+                return Err(bundle_rejection(code, detail));
+            }
+        }
+        Ok(())
+    }
+
     fn verify_pre_marker_authority_bundle_frame(
         frame: &AccumulatedBootstrapFrame,
         local_marker: &VerifiedLocalActiveCampaignMarker,
@@ -8971,6 +9340,8 @@ mod verified_pre_marker_authority {
             &host_authority,
         )
         .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        verify_marker_and_lease_intent_joins(&marker_value, &host_authority_bytes.value)
+            .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
         let mut records = parsed_records.into_iter().map(|record| record.reference);
         let position_vector: [MarkerAuthorityPositionEntryV2; 7] = position_vector
             .iter()
@@ -30747,7 +31118,7 @@ mod tests {
             "schemaVersion": "chaos.active-campaign-marker/v1",
             "campaignId": campaign_id,
             "hostLease": {
-                "leaseId": "exclusive-host-lease",
+                "leaseId": "a1".repeat(32),
                 "hostIncarnation": "host-incarnation",
                 "rootGeneration": 1,
                 "exclusive": true,
@@ -45888,6 +46259,81 @@ mod authority {
         })
     }
 
+    /// Gives the HostPromotionAuthority a schema-valid CampaignPromotionIntent and exclusive lease
+    /// that agree with `marker` and with the authority's AdmissionAuthority subject, then recomputes
+    /// the lease, intent, and authority digests and the authority signatures.
+    ///
+    /// The intent takes campaign, release, lease ID, host incarnation, and root generation from the
+    /// marker, and machine, boot, and node identity from the subject; the subject's host
+    /// incarnation is set to the marker's. `edit` changes the intent, lease, or subject after they
+    /// agree and before any digest is computed, so a vector built with it differs from the positive
+    /// control only in the edited field.
+    fn pre_marker_test_bind_campaign_intent(
+        host: &mut HostPromotionAuthorityTestFixture,
+        marker: &Value,
+        edit: &dyn Fn(&mut Value, &mut Value, &mut Value),
+    ) {
+        let authority = &mut host.ledger.authority;
+        let mut subject = authority["admissionAuthority"].clone();
+        subject["hostIncarnation"] = marker["hostLease"]["hostIncarnation"].clone();
+        let mut intent: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/campaign-promotion-intent.v2.valid.json"
+        )))
+        .expect("campaign intent sample");
+        intent["campaignId"] = marker["campaignId"].clone();
+        intent["releaseManifestSha256"] = marker["releaseManifestSha256"].clone();
+        intent["runtimeImagePolicySha256"] = marker["runtimeImagePolicySha256"].clone();
+        intent["releaseIdentity"] = marker["releaseIdentity"].clone();
+        intent["hostLeaseId"] = marker["hostLease"]["leaseId"].clone();
+        intent["rootGeneration"] = marker["hostLease"]["rootGeneration"].clone();
+        let mut lease: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/exclusive-host-promotion-lease.v2.valid.json"
+        )))
+        .expect("exclusive lease sample");
+        lease["leaseId"] = intent["hostLeaseId"].clone();
+        lease["rootGeneration"] = intent["rootGeneration"].clone();
+        for field in ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"] {
+            intent[field] = subject[field].clone();
+            lease[field] = subject[field].clone();
+        }
+        lease["validity"] = authority["validity"].clone();
+        edit(&mut intent, &mut lease, &mut subject);
+        lease["holder"] = subject.clone();
+        let mut lease_preimage = lease.as_object().expect("test lease object").clone();
+        lease_preimage.remove("hostLeaseSha256");
+        lease["hostLeaseSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-host-promotion-exclusive-lease-digest/v2",
+                &Value::Object(lease_preimage),
+            )
+            .expect("test lease digest"),
+        );
+        intent["exclusiveHostLeaseSha256"] = lease["hostLeaseSha256"].clone();
+        let mut intent_preimage = intent.as_object().expect("test intent object").clone();
+        intent_preimage.remove("campaignPromotionIntentSha256");
+        intent["campaignPromotionIntentSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-campaign-promotion-intent-digest/v2",
+                &Value::Object(intent_preimage),
+            )
+            .expect("test intent digest"),
+        );
+        authority["admissionAuthority"] = subject;
+        authority["campaignPromotionIntentSha256"] =
+            intent["campaignPromotionIntentSha256"].clone();
+        authority["campaignPromotionIntent"] = pre_marker_test_canonical_wrapper(
+            "chaos.campaign-promotion-intent/v2",
+            &canonical(&intent),
+        );
+        authority["exclusiveHostLease"] = pre_marker_test_canonical_wrapper(
+            "chaos.exclusive-host-promotion-lease/v2",
+            &canonical(&lease),
+        );
+        host.resign();
+    }
+
     fn pre_marker_test_receipt_and_head(
         signed_frame_bytes: &[u8],
         position: &Value,
@@ -46578,11 +47024,34 @@ mod authority {
             runner_key: EnrollmentRecipeTestSubjectKey,
             host_witness_key: EnrollmentRecipeTestSubjectKey,
         ) -> Self {
-            let host = HostPromotionAuthorityTestFixture::new_with_subject_keys(
+            let mut host = HostPromotionAuthorityTestFixture::new_with_subject_keys(
                 runner_key,
                 host_witness_key,
             );
-            let marker_bytes = active_campaign_marker_test_bytes("campaign");
+            let marker = active_campaign_marker_test_value("campaign");
+            pre_marker_test_bind_campaign_intent(&mut host, &marker, &|_, _, _| {});
+            let marker_bytes = canonical(&marker);
+            let bundle = pre_marker_test_bundle_value(&host, &marker_bytes);
+            Self {
+                host,
+                marker_bytes,
+                bundle,
+            }
+        }
+
+        /// Binds the intent, lease, and subject to the default test marker, applies `edit` to
+        /// them, then builds the whole bundle against that marker after `marker_edit`. Every
+        /// record, digest, and signature is computed from the edited values, so only a join
+        /// between the marker, intent, lease, and subject can refuse the result.
+        fn new_with_intent_edits(
+            marker_edit: &dyn Fn(&mut Value),
+            edit: &dyn Fn(&mut Value, &mut Value, &mut Value),
+        ) -> Self {
+            let mut host = HostPromotionAuthorityTestFixture::new();
+            let mut marker = active_campaign_marker_test_value("campaign");
+            pre_marker_test_bind_campaign_intent(&mut host, &marker, edit);
+            marker_edit(&mut marker);
+            let marker_bytes = canonical(&marker);
             let bundle = pre_marker_test_bundle_value(&host, &marker_bytes);
             Self {
                 host,
@@ -46827,7 +47296,10 @@ mod authority {
     fn verified_pre_marker_test_artifacts(
         marker: &VerifiedLocalActiveCampaignMarker,
     ) -> (PreMarkerAuthorityBundleV2, VerifiedFence) {
-        let host = HostPromotionAuthorityTestFixture::new();
+        let mut host = HostPromotionAuthorityTestFixture::new();
+        let marker_value: Value =
+            serde_json::from_slice(&marker.exact_fixed_bytes).expect("test marker JSON");
+        pre_marker_test_bind_campaign_intent(&mut host, &marker_value, &|_, _, _| {});
         let bundle = pre_marker_test_bundle_value(&host, &marker.exact_fixed_bytes);
         let payload_bytes = canonical(&bundle);
         let frame = AccumulatedBootstrapFrame {
@@ -47978,9 +48450,217 @@ mod authority {
         assert_verified_fence_rejection(&fixture, VerifiedFenceRejectionCode::SignatureInvalid);
     }
 
+    fn assert_pre_marker_intent_join(
+        marker_edit: &dyn Fn(&mut Value),
+        edit: &dyn Fn(&mut Value, &mut Value, &mut Value),
+        expected: PreMarkerAuthorityTestVerdict,
+    ) {
+        assert_eq!(
+            PreMarkerAuthorityTestFixture::new_with_intent_edits(marker_edit, edit).verdict(),
+            expected
+        );
+    }
+
+    fn assert_pre_marker_intent_join_rejection(
+        marker_edit: &dyn Fn(&mut Value),
+        edit: &dyn Fn(&mut Value, &mut Value, &mut Value),
+        expected: PreMarkerAuthorityBundleRejectionCode,
+    ) {
+        assert_pre_marker_intent_join(
+            marker_edit,
+            edit,
+            PreMarkerAuthorityTestVerdict::BundleRejected(expected),
+        );
+    }
+
     #[test]
-    fn pre_marker_authority_rejection_code_emitter_audit_reports_forty_five_emitters() {
-        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 33] = [
+    fn pre_marker_intent_join_positive_control_accepts() {
+        assert_pre_marker_intent_join(
+            &|_| {},
+            &|_, _, _| {},
+            PreMarkerAuthorityTestVerdict::Accepted,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_authority_without_intent_bytes() {
+        // The schema sample authority carries zero-length intent and lease bytes, which the
+        // verifier must now decode rather than ignore.
+        let host = HostPromotionAuthorityTestFixture::new();
+        let marker_bytes = active_campaign_marker_test_bytes("campaign");
+        let bundle = pre_marker_test_bundle_value(&host, &marker_bytes);
+        let fixture = PreMarkerAuthorityTestFixture {
+            host,
+            marker_bytes,
+            bundle,
+        };
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::CanonicalBytesMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_campaign_id() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["campaignId"] = json!("other-campaign"),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerCampaignIdIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_host_lease_id() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["hostLease"]["leaseId"] = json!("b2".repeat(32)),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerHostLeaseIdIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_host_incarnation() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["hostLease"]["hostIncarnation"] = json!("other-host-incarnation"),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerHostIncarnationIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_root_generation() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["hostLease"]["rootGeneration"] = json!(2),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerRootGenerationIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_release_manifest() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["releaseManifestSha256"] = json!("6".repeat(64)),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerReleaseManifestIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_runtime_image_policy() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["runtimeImagePolicySha256"] = json!("7".repeat(64)),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerRuntimeImagePolicyIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_marker_release_identity() {
+        assert_pre_marker_intent_join_rejection(
+            &|marker| marker["releaseIdentity"]["runId"] = json!(2),
+            &|_, _, _| {},
+            PreMarkerAuthorityBundleRejectionCode::MarkerReleaseIdentityIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_id_against_intent() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, lease, _| lease["leaseId"] = json!("b2".repeat(32)),
+            PreMarkerAuthorityBundleRejectionCode::LeaseIdIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_machine_id_against_intent() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|intent, _, _| intent["machineIdSha256"] = json!("9".repeat(64)),
+            PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_boot_id_against_intent() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|intent, _, _| intent["bootId"] = json!("other-boot"),
+            PreMarkerAuthorityBundleRejectionCode::LeaseBootIdIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_node_uid_against_intent() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|intent, _, _| intent["nodeUid"] = json!("other-node"),
+            PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_host_incarnation_against_intent() {
+        // The marker also states the host incarnation and must keep equalling the intent, so the
+        // lease and the subject move together: only the lease-to-intent join can refuse this.
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, lease, subject| {
+                lease["hostIncarnation"] = json!("other-host-incarnation");
+                subject["hostIncarnation"] = json!("other-host-incarnation");
+            },
+            PreMarkerAuthorityBundleRejectionCode::LeaseHostIncarnationIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_root_generation_against_intent() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, lease, _| lease["rootGeneration"] = json!(2),
+            PreMarkerAuthorityBundleRejectionCode::LeaseRootGenerationIntentMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_machine_id_against_subject() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, _, subject| subject["machineIdSha256"] = json!("9".repeat(64)),
+            PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdSubjectMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_boot_id_against_subject() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, _, subject| subject["bootId"] = json!("other-boot"),
+            PreMarkerAuthorityBundleRejectionCode::LeaseBootIdSubjectMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_node_uid_against_subject() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, _, subject| subject["nodeUid"] = json!("other-node"),
+            PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidSubjectMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_intent_join_rejects_lease_host_incarnation_against_subject() {
+        assert_pre_marker_intent_join_rejection(
+            &|_| {},
+            &|_, _, subject| subject["hostIncarnation"] = json!("other-host-incarnation"),
+            PreMarkerAuthorityBundleRejectionCode::LeaseHostIncarnationSubjectMismatch,
+        );
+    }
+
+    #[test]
+    fn pre_marker_authority_rejection_code_emitter_audit_reports_sixty_two_emitters() {
+        const BUNDLE_CODES: [PreMarkerAuthorityBundleRejectionCode; 50] = [
             PreMarkerAuthorityBundleRejectionCode::FrameMissing,
             PreMarkerAuthorityBundleRejectionCode::FrameBindingMismatch,
             PreMarkerAuthorityBundleRejectionCode::SizeLimitExceeded,
@@ -48014,6 +48694,23 @@ mod authority {
             PreMarkerAuthorityBundleRejectionCode::ExclusiveLeaseConvergenceMismatch,
             PreMarkerAuthorityBundleRejectionCode::AdmissionAuthorityConvergenceMismatch,
             PreMarkerAuthorityBundleRejectionCode::ValidityConvergenceMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerCampaignIdIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerHostLeaseIdIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerHostIncarnationIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerRootGenerationIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerReleaseManifestIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerRuntimeImagePolicyIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::MarkerReleaseIdentityIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseIdIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseBootIdIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseHostIncarnationIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseRootGenerationIntentMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdSubjectMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseBootIdSubjectMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidSubjectMismatch,
+            PreMarkerAuthorityBundleRejectionCode::LeaseHostIncarnationSubjectMismatch,
         ];
         const FENCE_CODES: [VerifiedFenceRejectionCode; 12] = [
             VerifiedFenceRejectionCode::RecordReferenceMismatch,
@@ -48046,7 +48743,7 @@ mod authority {
                 "fence rejection {code:?} has no production emitter"
             );
         }
-        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 45);
+        assert_eq!(BUNDLE_CODES.len() + FENCE_CODES.len(), 62);
         assert_eq!(
             production_source
                 .matches("let verified_bundle = PreMarkerAuthorityBundleV2 {")
