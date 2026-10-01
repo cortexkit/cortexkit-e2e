@@ -959,6 +959,141 @@ materialized_parser_defect!(
     materialized_bootstrap_trust_roster_genesis_recipe_parses,
     "schema.bootstrap-trust-roster-genesis-recipe"
 );
+/// Rewrites one top-level member of a materialized frame's decoded payload and re-frames it with a
+/// matching length and digest, so the generated schema, not the envelope checks, decides the result.
+fn materialized_payload_mutation_frame(
+    registration_id: &str,
+    mutate: impl FnOnce(&mut serde_json::Map<String, Value>),
+) -> Vec<u8> {
+    let frame = materialized_frame(registration_id);
+    let envelope: Value = serde_json::from_slice(&frame).expect("materialized frame parses");
+    let payload_bytes = base64::engine::general_purpose::STANDARD
+        .decode(
+            envelope
+                .get("payloadBase64")
+                .and_then(Value::as_str)
+                .expect("payload base64"),
+        )
+        .expect("payload base64 decodes");
+    let mut payload: Value = serde_json::from_slice(&payload_bytes).expect("payload parses");
+    mutate(payload.as_object_mut().expect("payload object"));
+    // The materialized payload is canonical JSON with sorted keys, so removing a member or
+    // replacing a string keeps the re-serialized bytes canonical.
+    let payload_bytes = serde_json::to_vec(&payload).expect("payload serializes");
+    serialize_materialized_boundary_frame(&frame, &payload_bytes)
+}
+
+/// Installs a genesis `controller` member built from the recipe's own admission-signer root, with
+/// the given role and algorithm. Building it from another member keeps these tests independent of
+/// the fixture's controller value, which the positive materialized-frame test covers on its own.
+fn install_genesis_controller_root(
+    payload: &mut serde_json::Map<String, Value>,
+    role: &str,
+    algorithm: &str,
+) {
+    let mut root = payload
+        .get("admissionSigner")
+        .and_then(Value::as_object)
+        .expect("genesis admission-signer root")
+        .clone();
+    root.insert("role".to_string(), Value::String(role.to_string()));
+    root.insert(
+        "algorithm".to_string(),
+        Value::String(algorithm.to_string()),
+    );
+    payload.insert("controller".to_string(), Value::Object(root));
+}
+
+#[test]
+fn trust_roster_genesis_without_controller_root_is_refused() {
+    let frame = materialized_payload_mutation_frame(
+        "schema.bootstrap-trust-roster-genesis-recipe",
+        |payload| {
+            payload.remove("controller");
+        },
+    );
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+        "/payload",
+    );
+}
+
+#[test]
+fn trust_roster_genesis_without_controller_pop_signature_is_refused() {
+    let frame = materialized_payload_mutation_frame(
+        "schema.bootstrap-trust-roster-genesis-recipe",
+        |payload| {
+            payload.remove("controllerPopSignature");
+        },
+    );
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+        "/payload",
+    );
+}
+
+#[test]
+fn trust_roster_genesis_controller_root_role_is_fixed() {
+    let frame = materialized_payload_mutation_frame(
+        "schema.bootstrap-trust-roster-genesis-recipe",
+        |payload| {
+            install_genesis_controller_root(payload, "AdmissionSigner", "Ed25519");
+        },
+    );
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::SchemaConstMismatch,
+        "/payload",
+    );
+}
+
+#[test]
+fn trust_roster_genesis_controller_root_is_ed25519_only() {
+    let frame = materialized_payload_mutation_frame(
+        "schema.bootstrap-trust-roster-genesis-recipe",
+        |payload| {
+            install_genesis_controller_root(payload, "Controller", "EcdsaP256Sha256LowS");
+        },
+    );
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::SchemaConstMismatch,
+        "/payload",
+    );
+}
+
+#[test]
+fn trust_roster_rotation_without_new_controller_root_is_refused() {
+    let frame = materialized_payload_mutation_frame(
+        "schema.bootstrap-trust-roster-rotation-recipe",
+        |payload| {
+            payload.remove("newController");
+        },
+    );
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+        "/payload",
+    );
+}
+
+#[test]
+fn trust_roster_rotation_without_new_controller_pop_signature_is_refused() {
+    let frame = materialized_payload_mutation_frame(
+        "schema.bootstrap-trust-roster-rotation-recipe",
+        |payload| {
+            payload.remove("newControllerPopSignature");
+        },
+    );
+    assert_artifact_error(
+        &frame,
+        BootstrapV2ParityErrorCode::SchemaClosedShapeViolation,
+        "/payload",
+    );
+}
+
 materialized_parser_defect!(
     materialized_bootstrap_challenge_refusal_recipe_parses,
     "schema.bootstrap-challenge-refusal-recipe"

@@ -2498,13 +2498,13 @@
       "semanticValidationId": "authority.roster.genesis-two-root-ceremony",
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-253-253",
-      "normativeRule": "`BootstrapTrustRosterGenesisRecipe/v2` fields are `schemaVersion:\"chaos.bootstrap-trust-roster-genesis-recipe/v2\"`, `tag:\"BootstrapTrustRosterGenesisRecipe\"`, `activeMarkerDigest:Sha256`, `rosterVersion:1`, `campaignCa:ControlRootV2`, `admissionSigner:ControlRootV2`, `policy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`, `observedPriorRosterReceipt:null`, `observedPriorRosterHead:RunnerLedgerHeadV2`, `rosterSha256:Sha256`, `rosterGenesisRecipeSha256:Sha256`, `campaignCaSignature:SignatureV2`, and `admissionSignerSignature:SignatureV2`. Both distinct signatures are mandatory 2-of-2."
+      "normativeRule": "`BootstrapTrustRosterGenesisRecipe/v2` fields are `schemaVersion:\"chaos.bootstrap-trust-roster-genesis-recipe/v2\"`, `tag:\"BootstrapTrustRosterGenesisRecipe\"`, `activeMarkerDigest:Sha256`, `rosterVersion:1`, `campaignCa:ControlRootV2`, `admissionSigner:ControlRootV2`, `controller:ControlRootV2`, `policy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`, `observedPriorRosterReceipt:null`, `observedPriorRosterHead:RunnerLedgerHeadV2`, `rosterSha256:Sha256`, `rosterGenesisRecipeSha256:Sha256`, `campaignCaSignature:SignatureV2`, `admissionSignerSignature:SignatureV2`, and `controllerPopSignature:SignatureV2`. Both distinct signatures are mandatory 2-of-2. `controllerPopSignature` is the controller key's proof of possession, not a third authority signature (see Controller control root)."
     },
     {
       "semanticValidationId": "authority.roster.rotation-old-new-marker-ceremony",
       "validationClass": "AuthorityJoinBeforePromotion",
       "designCitation": "docs/chaos-aimock-bootstrap-v2-regate.md#lines-255-255",
-      "normativeRule": "`BootstrapTrustRosterRotationRecipe/v2` fields are `schemaVersion:\"chaos.bootstrap-trust-roster-rotation-recipe/v2\"`, `tag:\"BootstrapTrustRosterRotationRecipe\"`, `oldRosterVersion:U53`, `oldRosterSha256:Sha256`, `oldRoster:RunnerCarrierPointerV2`, `newRosterVersion:U53=old+1`, `newActiveMarkerDigest:Sha256`, `newCampaignCa:ControlRootV2`, `newAdmissionSigner:ControlRootV2`, `newPolicy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`, `newRosterSha256:Sha256`, `observedPriorRosterReceipt:RunnerLedgerReceiptV2`, `observedPriorRosterHead:RunnerLedgerHeadV2`, `rosterRotationRecipeSha256:Sha256`, and three `SignatureV2` fields named `oldCampaignCaSignature`, `oldAdmissionSignerSignature`, and `newMarkerCeremonySignature`. Observed prior receipt/head equal `oldRoster` receipt/head. No threshold field, fallback, emergency key, same-key role substitution, or missing ceremony exists. Campaign-CA algorithms are exactly Ed25519, P-256 low-S strict-DER ECDSA/SHA-256, or RSA-PSS/SHA-256 salt32 with modulus at least 3072; admission signer is Ed25519. Named rotation rejects are `MissingOldCampaignCaSignature`, `MissingOldAdmissionSignerSignature`, `MissingNewMarkerCeremonySignature`, `DuplicateControlRootKey`, `ControlRootRoleSubstitution`, `MalformedControlRootSpki`, `ControlRootSpkiRoleMismatch`, `OldRosterOrMarkerMismatch`, `NewMarkerCeremonyMismatch`, and `ControlRootAlgorithmMismatch`. Loss of either old control root requires a newly promoted marker and fresh genesis."
+      "normativeRule": "`BootstrapTrustRosterRotationRecipe/v2` fields are `schemaVersion:\"chaos.bootstrap-trust-roster-rotation-recipe/v2\"`, `tag:\"BootstrapTrustRosterRotationRecipe\"`, `oldRosterVersion:U53`, `oldRosterSha256:Sha256`, `oldRoster:RunnerCarrierPointerV2`, `newRosterVersion:U53=old+1`, `newActiveMarkerDigest:Sha256`, `newCampaignCa:ControlRootV2`, `newAdmissionSigner:ControlRootV2`, `newController:ControlRootV2`, `newPolicy:\"CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2\"`, `newRosterSha256:Sha256`, `observedPriorRosterReceipt:RunnerLedgerReceiptV2`, `observedPriorRosterHead:RunnerLedgerHeadV2`, `rosterRotationRecipeSha256:Sha256`, and four `SignatureV2` fields named `oldCampaignCaSignature`, `oldAdmissionSignerSignature`, `newMarkerCeremonySignature`, and `newControllerPopSignature`; the last is the new controller key's proof of possession and authorizes nothing (see Controller control root). Observed prior receipt/head equal `oldRoster` receipt/head. No threshold field, fallback, emergency key, same-key role substitution, or missing ceremony exists. Campaign-CA algorithms are exactly Ed25519, P-256 low-S strict-DER ECDSA/SHA-256, or RSA-PSS/SHA-256 salt32 with modulus at least 3072; admission signer and controller are Ed25519. Named rotation rejects are `MissingOldCampaignCaSignature`, `MissingOldAdmissionSignerSignature`, `MissingNewMarkerCeremonySignature`, `MissingNewControllerPopSignature`, `DuplicateControlRootKey`, `ControlRootRoleSubstitution`, `MalformedControlRootSpki`, `ControlRootSpkiRoleMismatch`, `OldRosterOrMarkerMismatch`, `NewMarkerCeremonyMismatch`, and `ControlRootAlgorithmMismatch`. Loss of either old control root requires a newly promoted marker and fresh genesis."
     },
     {
       "semanticValidationId": "authority.runner-durable.export-ledger-parent-ownership",
@@ -14665,13 +14665,15 @@
           "rosterVersion",
           "campaignCa",
           "admissionSigner",
+          "controller",
           "policy",
           "observedPriorRosterReceipt",
           "observedPriorRosterHead",
           "rosterSha256",
           "rosterGenesisRecipeSha256",
           "campaignCaSignature",
-          "admissionSignerSignature"
+          "admissionSignerSignature",
+          "controllerPopSignature"
         ],
         "properties": {
           "schemaVersion": {
@@ -14691,6 +14693,9 @@
           },
           "admissionSigner": {
             "$ref": "#/definitions/AdmissionSignerControlRootV2"
+          },
+          "controller": {
+            "$ref": "#/definitions/ControllerControlRootV2"
           },
           "policy": {
             "const": "CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2"
@@ -14712,6 +14717,9 @@
           },
           "admissionSignerSignature": {
             "$ref": "#/definitions/AdmissionSignerSignatureV2"
+          },
+          "controllerPopSignature": {
+            "$ref": "#/definitions/ControllerPopSignatureV2"
           }
         },
         "definitions": {
@@ -14853,6 +14861,71 @@
           "CanonicalBase64": {
             "type": "string",
             "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+          },
+          "ControllerControlRootV2": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "keyId",
+              "spkiDerBase64",
+              "spkiSha256",
+              "algorithm"
+            ],
+            "properties": {
+              "role": {
+                "const": "Controller"
+              },
+              "keyId": {
+                "$ref": "#/definitions/NonEmptyText"
+              },
+              "spkiDerBase64": {
+                "$ref": "#/definitions/CanonicalBase64"
+              },
+              "spkiSha256": {
+                "$ref": "#/definitions/Sha256"
+              },
+              "algorithm": {
+                "const": "Ed25519"
+              }
+            }
+          },
+          "ControllerPopSignatureV2": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "keyId",
+              "role",
+              "spkiDerBase64",
+              "spkiSha256",
+              "algorithm",
+              "signatureBase64"
+            ],
+            "properties": {
+              "keyId": {
+                "$ref": "#/definitions/NonEmptyText"
+              },
+              "role": {
+                "const": "Controller"
+              },
+              "spkiDerBase64": {
+                "$ref": "#/definitions/CanonicalBase64"
+              },
+              "spkiSha256": {
+                "$ref": "#/definitions/Sha256"
+              },
+              "algorithm": {
+                "type": "string",
+                "enum": [
+                  "Ed25519",
+                  "EcdsaP256Sha256LowS",
+                  "RsaPssSha256Salt32"
+                ]
+              },
+              "signatureBase64": {
+                "$ref": "#/definitions/CanonicalBase64"
+              }
+            }
           },
           "NonEmptyText": {
             "type": "string",
@@ -14922,6 +14995,7 @@
           "newActiveMarkerDigest",
           "newCampaignCa",
           "newAdmissionSigner",
+          "newController",
           "newPolicy",
           "newRosterSha256",
           "observedPriorRosterReceipt",
@@ -14929,7 +15003,8 @@
           "rosterRotationRecipeSha256",
           "oldCampaignCaSignature",
           "oldAdmissionSignerSignature",
-          "newMarkerCeremonySignature"
+          "newMarkerCeremonySignature",
+          "newControllerPopSignature"
         ],
         "properties": {
           "schemaVersion": {
@@ -14959,6 +15034,9 @@
           "newAdmissionSigner": {
             "$ref": "#/definitions/AdmissionSignerControlRootV2"
           },
+          "newController": {
+            "$ref": "#/definitions/ControllerControlRootV2"
+          },
           "newPolicy": {
             "const": "CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2"
           },
@@ -14982,6 +15060,9 @@
           },
           "newMarkerCeremonySignature": {
             "$ref": "#/definitions/SignatureV2"
+          },
+          "newControllerPopSignature": {
+            "$ref": "#/definitions/ControllerPopSignatureV2"
           }
         },
         "definitions": {
@@ -15123,6 +15204,71 @@
           "CanonicalBase64": {
             "type": "string",
             "pattern": "^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$"
+          },
+          "ControllerControlRootV2": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "role",
+              "keyId",
+              "spkiDerBase64",
+              "spkiSha256",
+              "algorithm"
+            ],
+            "properties": {
+              "role": {
+                "const": "Controller"
+              },
+              "keyId": {
+                "$ref": "#/definitions/NonEmptyText"
+              },
+              "spkiDerBase64": {
+                "$ref": "#/definitions/CanonicalBase64"
+              },
+              "spkiSha256": {
+                "$ref": "#/definitions/Sha256"
+              },
+              "algorithm": {
+                "const": "Ed25519"
+              }
+            }
+          },
+          "ControllerPopSignatureV2": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "keyId",
+              "role",
+              "spkiDerBase64",
+              "spkiSha256",
+              "algorithm",
+              "signatureBase64"
+            ],
+            "properties": {
+              "keyId": {
+                "$ref": "#/definitions/NonEmptyText"
+              },
+              "role": {
+                "const": "Controller"
+              },
+              "spkiDerBase64": {
+                "$ref": "#/definitions/CanonicalBase64"
+              },
+              "spkiSha256": {
+                "$ref": "#/definitions/Sha256"
+              },
+              "algorithm": {
+                "type": "string",
+                "enum": [
+                  "Ed25519",
+                  "EcdsaP256Sha256LowS",
+                  "RsaPssSha256Salt32"
+                ]
+              },
+              "signatureBase64": {
+                "$ref": "#/definitions/CanonicalBase64"
+              }
+            }
           },
           "DecimalU64": {
             "type": "string",

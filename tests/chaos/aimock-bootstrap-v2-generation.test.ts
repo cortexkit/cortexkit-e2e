@@ -95,21 +95,25 @@ interface MutationCounts {
 // properties outside its closed Sidecar schema cannot silently reduce negative-test coverage.
 // Independently, the two closed post-append frame schemas add 16 required fields, two closed objects,
 // two typed fields, 18 null rejections, ten constants, six local references, and 18 reachable nodes.
+// The roster genesis and rotation recipes each gain a closed Controller control root and a closed
+// Controller possession signature: per recipe 13 required fields (two recipe fields, five root
+// fields, six signature fields), two closed objects, three typed fields, 15 null rejections, one
+// algorithm enum, three constants, nine local references, and 15 reachable nodes.
 const EXPECTED_MUTATION_COUNTS: Readonly<MutationCounts> = {
-  requiredOmissions: 10_220,
-  unexpectedProperties: 1_700,
-  wrongTypes: 3_096,
-  illegalNulls: 12_623,
+  requiredOmissions: 10_246,
+  unexpectedProperties: 1_704,
+  wrongTypes: 3_102,
+  illegalNulls: 12_653,
   lowerBoundaries: 615,
   upperBoundaries: 717,
-  enums: 414,
-  constants: 3_132,
+  enums: 416,
+  constants: 3_138,
   patterns: 440,
   uniqueItems: 120,
   oneOfNoArm: 34,
   oneOfAmbiguity: 34,
-  localReferences: 6_523,
-  reachableNodes: 12_726,
+  localReferences: 6_541,
+  reachableNodes: 12_756,
 };
 
 function verifyExactMutationCounts(counts: MutationCounts): void {

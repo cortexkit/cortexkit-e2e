@@ -598,8 +598,8 @@
       "schemaId": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
       "encoding": "CanonicalJson",
       "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-genesis-recipe.frame.json",
-      "frameSha256": "d4b5da77f8c81b3e964c55ee12f41d0df1504f2fc452f4ef229d1cad882c6c4f",
-      "payloadSha256": "912a0383c2523a26dcea0aa51e0b5f56d675cd11a6df0ebfef6eae33cb1a967b",
+      "frameSha256": "c207f296f4fd005f2cfbe4f66447eb5c0b49c9f8e7e9250aa7f9d0b3f0b079e1",
+      "payloadSha256": "86800d53c4e5a97d6e31fba71d9fb74fd1e393ad121be5a2c6e9d05eadbbd107",
       "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-trust-roster-genesis-recipe/v2",
       "payloadSchemaRawFileSha256": null,
       "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"
@@ -611,8 +611,8 @@
       "schemaId": "chaos.bootstrap-trust-roster-rotation-recipe/v2",
       "encoding": "CanonicalJson",
       "framePath": "fixtures/chaos-wire/bootstrap-v2-frames/frames/schema.bootstrap-trust-roster-rotation-recipe.frame.json",
-      "frameSha256": "99ca734cd86332a8cafe0cda4b8c1195b52c4e1d88696b7408f06ff93b4ee527",
-      "payloadSha256": "80fd51db5feceb46f546def86fa0a5e72e5a0277db34b8e2fc7794199cec796f",
+      "frameSha256": "cd8a4e3efdd2bfed0cb52ac2c94d511e409cb2ed8ddc102eb92b61699470b171",
+      "payloadSha256": "a629e8d56d76c2553988f82a96e11f7b4f293b1635b2880a572b5ad7f75c4c28",
       "payloadSchemaSource": "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json#/rows/schemaId=chaos.bootstrap-trust-roster-rotation-recipe/v2",
       "payloadSchemaRawFileSha256": null,
       "wrapperDerivedFromSchemaId": "chaos.bootstrap-frame/v2"

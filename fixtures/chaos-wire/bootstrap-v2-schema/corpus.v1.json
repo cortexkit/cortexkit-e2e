@@ -105,16 +105,16 @@
     {
       "schemaId": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
       "schemaPath": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-trust-roster-genesis-recipe.v2.schema.json",
-      "schemaSha256": "a1187443f7758701e95ee9e89ffd14917fe8f8f3f77f9dcaa9f450a4f9135649",
+      "schemaSha256": "61e1351701a635ef7cf2aeb2957c0ca9ec4aea2434fd085dfafe1e030fcc2b96",
       "samplePath": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-trust-roster-genesis-recipe.v2.valid.json",
-      "sampleSha256": "e95a3ff1525ef0b411197cd7e1db11b357311ba291df254e3abb83986ce1de7b"
+      "sampleSha256": "e9c26ebedbde5e3dd904e76d96d418b8125890c566b6f774d85048881f8a4e8c"
     },
     {
       "schemaId": "chaos.bootstrap-trust-roster-rotation-recipe/v2",
       "schemaPath": "src/chaos/schema/aimock-bootstrap-v2/bootstrap-trust-roster-rotation-recipe.v2.schema.json",
-      "schemaSha256": "1281aca540abf8fe25b89cb3879302ac5ce7b826f3beaf44ee3c4363a72be7c2",
+      "schemaSha256": "76ad088ae32febf725515f19bba79eada7a454d426f946d2c3c44b130028a61d",
       "samplePath": "fixtures/chaos-wire/bootstrap-v2-schema/bootstrap-trust-roster-rotation-recipe.v2.valid.json",
-      "sampleSha256": "4d0d543c1ea9030dc4f1c76ef7eb2368e3fa9c9e3b71f59fb24aa27b9468850e"
+      "sampleSha256": "8b16bfbb3480f77332497dde1ea9cd0803de31d00f7cf359366c7908a6ceb547"
     },
     {
       "schemaId": "chaos.bootstrap-trust-status-recipe/v2",

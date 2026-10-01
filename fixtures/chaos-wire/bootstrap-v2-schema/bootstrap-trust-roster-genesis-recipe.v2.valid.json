@@ -17,6 +17,13 @@
     "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "algorithm": "Ed25519"
   },
+  "controller": {
+    "role": "Controller",
+    "keyId": "x",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519"
+  },
   "policy": "CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2",
   "observedPriorRosterReceipt": null,
   "observedPriorRosterHead": {
@@ -39,6 +46,14 @@
   "admissionSignerSignature": {
     "keyId": "x",
     "role": "AdmissionSigner",
+    "spkiDerBase64": "",
+    "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
+    "algorithm": "Ed25519",
+    "signatureBase64": ""
+  },
+  "controllerPopSignature": {
+    "keyId": "x",
+    "role": "Controller",
     "spkiDerBase64": "",
     "spkiSha256": "0000000000000000000000000000000000000000000000000000000000000000",
     "algorithm": "Ed25519",

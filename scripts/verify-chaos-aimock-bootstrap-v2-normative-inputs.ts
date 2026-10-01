@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "96a194dc7cc6ce00efb6730f7efba5a85bcc744e326724ad99c7ad899c5af995";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "40c5381627762c5e1bc580cd6c98ab1d9f13e51e44828d014a50cf1956d1c56e";
+const NORMATIVE_INDEX_SHA256 = "d89611e7bf435f0a04bcade24ee0330560e2103386df6708f739b7beebacb3fa";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -224,10 +224,10 @@ const APPENDIX_PATHS = [
 ] as const;
 const EXPECTED_APPENDIX_RAW_HASHES: Record<string, string> = {
   "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json": "6096eff09581f212910a4c5d7920ffbbf35d2c6da3650f3d5ebdcc9cfbc65c08",
-  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "b0a99fca1a3a6e8755ba24e79a60f0f1356af7a1a180827c4946d6f52b6851bd",
+  "docs/chaos-aimock-bootstrap-v2-normative/catalog-registrations.v1.json": "3d8e327329701b85eb2d1f291d05eb1106c00add5a876dff6c0eedd9d2cc93e8",
   "docs/chaos-aimock-bootstrap-v2-normative/existing-v1-bindings.v1.json": "aa9ac9c4446b7f7131709175844c85e6361119117dbf5ee1efebcfac6810815b",
   "docs/chaos-aimock-bootstrap-v2-normative/parity-abi.v1.json": "b19fcb262181d797a5e081a96a3dd0428da0c3ffb7a2a6760234121db4776dc7",
-  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "9be9468a711628e3737692e9f02cda7fcf00077931820261a0897d09f34c0e6f",
+  "docs/chaos-aimock-bootstrap-v2-normative/schema-definitions.v1.json": "09b46bdc449cf8ce3a6a2b5892e86df1d1ccfca7763ea66ca3f0240fcfa71ad0",
   "docs/chaos-aimock-bootstrap-v2-normative/validation-errors.v1.json": "08c194612dde0bf0a014ec1f93681c9ef4b9610a39c5ff3c6712f84093f9bc89",
 };
 const EXPECTED_ROW_COUNTS: Record<string, number> = {
@@ -243,7 +243,7 @@ const NORMATIVE_SOURCE_PINS = [
   { path: "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md", rawFileSha256: "80ecfbdaf377a484c2fdb2e44503ae24ced5c7a3eebbd88d1ff51223c038bc89" },
   { path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md", rawFileSha256: "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c" },
   { path: "docs/chaos-aimock-bootstrap-v2-post-append-carriage.md", rawFileSha256: "48b93d9e97eff8ea96a51715e123c366bd0d63de403edd0e12e3168fddc6b640" },
-  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "60ef0e1f495652da80b409373c9ff020f06d9b83f9cc8461d5390d5c5011fc4c" },
+  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "35694814387b377e1b27ad1be77b9da8e56c73baed5216c4b2fbf504fadf11cb" },
   { path: "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md", rawFileSha256: "651374461e4763c45f6d74d93b58d01824726997d9496a50be5fcbcc26b7ef47" },
 ] as const;
 const EXPECTED_EMPTY_REGISTRATION_ASSIGNMENTS: readonly string[] = [];
