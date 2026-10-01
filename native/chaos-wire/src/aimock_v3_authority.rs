@@ -49755,7 +49755,7 @@ mod authority {
         assert_eq!(verified.exact_fixed_bytes, marker_bytes);
         assert_eq!(
             verified.active_marker_digest,
-            "2caff0642f9bb7ca1309fc25e0cab75197af8003236af1868b952be24f4b7fe2"
+            "79c04a2ab52a8be17e78fb47d8180d2e407f5c9d2ee9d324d91ff5b38735af9b"
         );
     }
 
@@ -49769,11 +49769,11 @@ mod authority {
         let second = active_campaign_marker_test_local(&second_bytes);
         assert_eq!(
             first.active_marker_digest,
-            "b4605b9baae24a19a436a3f03999934ca4324d3d1cd10c5782932593134ffd6f"
+            "a890573cf3417e00c216d996a421ba80580bfa2af30b2c41a7c30777abe3a806"
         );
         assert_eq!(
             second.active_marker_digest,
-            "268f85352b05bdd6f0a7755f8525afacc8590ec84a40820101de183e8fe9e0bf"
+            "131299e5708f3c64423be62b669efe1ac7d4d3538839461bc33836e9acb04b84"
         );
         assert_eq!(first.exact_fixed_bytes, first_bytes);
         assert_eq!(second.exact_fixed_bytes, second_bytes);
