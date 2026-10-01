@@ -11627,6 +11627,8 @@ enum BootstrapTrustRosterRejectionCode {
     MissingOldCampaignCaSignature,
     MissingOldAdmissionSignerSignature,
     MissingNewMarkerCeremonySignature,
+    MissingControllerPopSignature,
+    MissingNewControllerPopSignature,
     DuplicateControlRootKey,
     ControlRootRoleSubstitution,
     MalformedControlRootSpki,
@@ -14340,6 +14342,7 @@ fn verify_bootstrap_trust_roster_genesis(
         "rosterVersion",
         "campaignCa",
         "admissionSigner",
+        "controller",
         "policy",
         "observedPriorRosterReceipt",
         "observedPriorRosterHead",
@@ -14347,6 +14350,7 @@ fn verify_bootstrap_trust_roster_genesis(
         "rosterGenesisRecipeSha256",
         "campaignCaSignature",
         "admissionSignerSignature",
+        "controllerPopSignature",
     ];
     trust_roster_has_only_fields(recipe, FIELDS)?;
     if trust_roster_text(
@@ -14410,8 +14414,18 @@ fn verify_bootstrap_trust_roster_genesis(
             "genesis omits admissionSigner",
         )
     })?;
+    let controller_value = recipe.get("controller").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "genesis omits controller",
+        )
+    })?;
     let campaign_ca = parse_bootstrap_control_root(campaign_ca_value, "CampaignCa")?;
     let admission_signer = parse_bootstrap_control_root(admission_signer_value, "AdmissionSigner")?;
+    // The controller root is parsed for shape, role, algorithm and SPKI only. Nothing yet checks its
+    // possession signature or its distinctness from the other two roots, and the verified roster
+    // does not carry it, so no caller can trust a controller key from this recipe.
+    parse_bootstrap_control_root(controller_value, "Controller")?;
     if bootstrap_control_roots_are_duplicate(&campaign_ca, &admission_signer) {
         return Err(trust_roster_rejection(
             BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
@@ -14436,6 +14450,7 @@ fn verify_bootstrap_trust_roster_genesis(
             "rosterGenesisRecipeSha256",
             "campaignCaSignature",
             "admissionSignerSignature",
+            "controllerPopSignature",
         ],
     )?;
     let expected_recipe_digest = trust_roster_domain_digest(
@@ -14464,8 +14479,22 @@ fn verify_bootstrap_trust_roster_genesis(
         "admissionSignerSignature",
         BootstrapTrustRosterRejectionCode::MissingAdmissionSignerSignature,
     )?;
-    let signed_recipe =
-        trust_roster_without_fields(recipe, &["campaignCaSignature", "admissionSignerSignature"])?;
+    required_trust_roster_signature(
+        recipe,
+        "controllerPopSignature",
+        BootstrapTrustRosterRejectionCode::MissingControllerPopSignature,
+    )?;
+    // The campaign CA and admission signer signatures cover the recipe with every signature field
+    // removed, controller possession signature included. What they sign therefore contains the
+    // controller root and the recipe digest over it, but not the possession signature.
+    let signed_recipe = trust_roster_without_fields(
+        recipe,
+        &[
+            "campaignCaSignature",
+            "admissionSignerSignature",
+            "controllerPopSignature",
+        ],
+    )?;
     verify_control_root_signature(
         campaign_ca_signature,
         &campaign_ca,
@@ -14511,6 +14540,7 @@ fn verify_bootstrap_trust_roster_rotation(
         "newActiveMarkerDigest",
         "newCampaignCa",
         "newAdmissionSigner",
+        "newController",
         "newPolicy",
         "newRosterSha256",
         "observedPriorRosterReceipt",
@@ -14519,6 +14549,7 @@ fn verify_bootstrap_trust_roster_rotation(
         "oldCampaignCaSignature",
         "oldAdmissionSignerSignature",
         "newMarkerCeremonySignature",
+        "newControllerPopSignature",
     ];
     trust_roster_has_only_fields(recipe, FIELDS)?;
     if trust_roster_text(
@@ -14551,6 +14582,11 @@ fn verify_bootstrap_trust_roster_rotation(
         recipe,
         "newMarkerCeremonySignature",
         BootstrapTrustRosterRejectionCode::MissingNewMarkerCeremonySignature,
+    )?;
+    required_trust_roster_signature(
+        recipe,
+        "newControllerPopSignature",
+        BootstrapTrustRosterRejectionCode::MissingNewControllerPopSignature,
     )?;
 
     let old_roster = recipe.get("oldRoster").ok_or_else(|| {
@@ -14639,8 +14675,17 @@ fn verify_bootstrap_trust_roster_rotation(
             "rotation omits newAdmissionSigner",
         )
     })?;
+    let controller_value = recipe.get("newController").ok_or_else(|| {
+        trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
+            "rotation omits newController",
+        )
+    })?;
     let campaign_ca = parse_bootstrap_control_root(campaign_ca_value, "CampaignCa")?;
     let admission_signer = parse_bootstrap_control_root(admission_signer_value, "AdmissionSigner")?;
+    // As at genesis, the new controller root is parsed for shape only: its possession signature
+    // and distinctness are not checked yet, and the verified roster does not carry it.
+    parse_bootstrap_control_root(controller_value, "Controller")?;
     if bootstrap_control_roots_are_duplicate(&campaign_ca, &admission_signer) {
         return Err(trust_roster_rejection(
             BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
@@ -14666,6 +14711,7 @@ fn verify_bootstrap_trust_roster_rotation(
             "oldCampaignCaSignature",
             "oldAdmissionSignerSignature",
             "newMarkerCeremonySignature",
+            "newControllerPopSignature",
         ],
     )?;
     let expected_recipe_digest = trust_roster_domain_digest(
@@ -14690,6 +14736,7 @@ fn verify_bootstrap_trust_roster_rotation(
             "oldCampaignCaSignature",
             "oldAdmissionSignerSignature",
             "newMarkerCeremonySignature",
+            "newControllerPopSignature",
         ],
     )?;
     verify_control_root_signature(
@@ -39820,6 +39867,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         new_campaign_ca: SigningKey,
         new_admission_signer: SigningKey,
         marker_ceremony: SigningKey,
+        controller: SigningKey,
+        new_controller: SigningKey,
     }
 
     impl TrustRosterTestKeys {
@@ -39830,6 +39879,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 new_campaign_ca: SigningKey::from_bytes(&[33; 32]),
                 new_admission_signer: SigningKey::from_bytes(&[34; 32]),
                 marker_ceremony: SigningKey::from_bytes(&[35; 32]),
+                controller: SigningKey::from_bytes(&[36; 32]),
+                new_controller: SigningKey::from_bytes(&[37; 32]),
             }
         }
     }
@@ -47716,6 +47767,14 @@ mod authority {
         })
     }
 
+    // The production trust-roster verifier does not check controller possession signatures yet, so
+    // these two signature domains are defined only for tests. Test recipes still carry correctly
+    // signed proofs so that they remain valid once that check is added.
+    const TEST_ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-roster-genesis-controller-pop/v2";
+    const TEST_ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN: &str =
+        "cortexkit-chaos-bootstrap-roster-rotation-new-controller-pop/v2";
+
     fn trust_roster_test_digest(domain: &str, value: &Value) -> String {
         bootstrap_epoch_test_domain_digest(domain, value)
     }
@@ -47763,6 +47822,8 @@ mod authority {
             "AdmissionSigner",
             "admission-signer-1",
         );
+        let controller =
+            trust_roster_test_control_root(&keys.controller, "Controller", "controller-1");
         let roster_sha256 =
             trust_roster_test_roster_digest(&campaign_ca, &admission_signer, CONTROL_ROOT_POLICY);
         let mut recipe = json!({
@@ -47772,6 +47833,7 @@ mod authority {
             "rosterVersion": 1,
             "campaignCa": campaign_ca,
             "admissionSigner": admission_signer,
+            "controller": controller,
             "policy": CONTROL_ROOT_POLICY,
             "observedPriorRosterReceipt": null,
             "observedPriorRosterHead": {
@@ -47801,9 +47863,19 @@ mod authority {
             ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
             &signed_recipe,
         );
+        let controller_pop_signature = trust_roster_test_signature(
+            &keys.controller,
+            recipe.get("controller").expect("controller root"),
+            TEST_ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
         let object = recipe.as_object_mut().expect("genesis recipe object");
         object.insert("campaignCaSignature".to_owned(), campaign_signature);
         object.insert("admissionSignerSignature".to_owned(), admission_signature);
+        object.insert(
+            "controllerPopSignature".to_owned(),
+            controller_pop_signature,
+        );
         recipe
     }
 
@@ -47852,6 +47924,8 @@ mod authority {
             "AdmissionSigner",
             "admission-signer-2",
         );
+        let new_controller =
+            trust_roster_test_control_root(&keys.new_controller, "Controller", "controller-2");
         let new_roster_sha256 = trust_roster_test_roster_digest(
             &new_campaign_ca,
             &new_admission_signer,
@@ -47877,6 +47951,7 @@ mod authority {
             "newActiveMarkerDigest": active_marker_digest,
             "newCampaignCa": new_campaign_ca,
             "newAdmissionSigner": new_admission_signer,
+            "newController": new_controller,
             "newPolicy": CONTROL_ROOT_POLICY,
             "newRosterSha256": new_roster_sha256,
             "observedPriorRosterReceipt": fixture_recipe
@@ -47922,6 +47997,12 @@ mod authority {
             ROSTER_ROTATION_NEW_MARKER_CEREMONY_SIGNATURE_DOMAIN,
             &signed_recipe,
         );
+        let new_controller_pop_signature = trust_roster_test_signature(
+            &keys.new_controller,
+            recipe.get("newController").expect("new controller root"),
+            TEST_ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
         let object = recipe.as_object_mut().expect("rotation recipe object");
         object.insert("oldCampaignCaSignature".to_owned(), old_campaign_signature);
         object.insert(
@@ -47929,6 +48010,10 @@ mod authority {
             old_admission_signature,
         );
         object.insert("newMarkerCeremonySignature".to_owned(), marker_signature);
+        object.insert(
+            "newControllerPopSignature".to_owned(),
+            new_controller_pop_signature,
+        );
         recipe
     }
 
@@ -48546,6 +48631,7 @@ mod authority {
         let object = recipe.as_object_mut().expect("genesis recipe object");
         object.remove("campaignCaSignature");
         object.remove("admissionSignerSignature");
+        object.remove("controllerPopSignature");
         object.insert("campaignCa".to_owned(), campaign_root);
 
         let campaign = object.get("campaignCa").expect("campaign root");
@@ -48579,8 +48665,18 @@ mod authority {
             ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
             &signed_recipe,
         );
+        let controller_pop_signature = trust_roster_test_signature(
+            &TrustRosterTestKeys::fixed().controller,
+            signed_recipe.get("controller").expect("controller root"),
+            TEST_ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        );
         object.insert("campaignCaSignature".to_owned(), campaign_signature);
         object.insert("admissionSignerSignature".to_owned(), admission_signature);
+        object.insert(
+            "controllerPopSignature".to_owned(),
+            controller_pop_signature,
+        );
     }
 
     fn trust_roster_test_p256_signing_key() -> P256SigningKey {
@@ -54487,6 +54583,54 @@ mod authority {
             trust_roster_test_invalidate_signature(recipe, "admissionSignerSignature");
         }
     );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_missing_controller_root,
+        rotation = false,
+        roster = 0,
+        rejects = MalformedControlRootSpki,
+        |recipe| {
+            recipe.remove("controller");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_names_missing_controller_pop_signature,
+        rotation = false,
+        roster = 0,
+        rejects = MissingControllerPopSignature,
+        |recipe| {
+            recipe.remove("controllerPopSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_controller_role_substitution,
+        rotation = false,
+        roster = 0,
+        rejects = ControlRootRoleSubstitution,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "controller")
+                .insert("role".to_owned(), "AdmissionSigner".into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_rejects_non_ed25519_controller,
+        rotation = false,
+        roster = 0,
+        rejects = ControlRootAlgorithmMismatch,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "controller")
+                .insert("algorithm".to_owned(), "EcdsaP256Sha256LowS".into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_genesis_recipe_digest_covers_controller_root,
+        rotation = false,
+        roster = 0,
+        rejects = RecipeDigestMismatch,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "controller")
+                .insert("keyId".to_owned(), "controller-substituted".into());
+        }
+    );
 
     trust_roster_mutation_test!(
         trust_roster_rotation_names_missing_old_campaign_ca_signature,
@@ -54513,6 +54657,44 @@ mod authority {
         rejects = MissingNewMarkerCeremonySignature,
         |recipe| {
             recipe.remove("newMarkerCeremonySignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_missing_new_controller_root,
+        rotation = true,
+        roster = 1,
+        rejects = MalformedControlRootSpki,
+        |recipe| {
+            recipe.remove("newController");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_names_missing_new_controller_pop_signature,
+        rotation = true,
+        roster = 1,
+        rejects = MissingNewControllerPopSignature,
+        |recipe| {
+            recipe.remove("newControllerPopSignature");
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_rejects_new_controller_role_substitution,
+        rotation = true,
+        roster = 1,
+        rejects = ControlRootRoleSubstitution,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "newController")
+                .insert("role".to_owned(), "CampaignCa".into());
+        }
+    );
+    trust_roster_mutation_test!(
+        trust_roster_rotation_recipe_digest_covers_new_controller_root,
+        rotation = true,
+        roster = 1,
+        rejects = RecipeDigestMismatch,
+        |recipe| {
+            trust_roster_test_nested_object_mut(recipe, "newController")
+                .insert("keyId".to_owned(), "controller-substituted".into());
         }
     );
     trust_roster_mutation_test!(
@@ -55021,8 +55203,8 @@ mod authority {
     }
 
     #[test]
-    fn trust_roster_rejection_code_emitter_audit_reports_twenty_three_production_emitters() {
-        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 23] = [
+    fn trust_roster_rejection_code_emitter_audit_reports_twenty_five_production_emitters() {
+        const ALL_CODES: [BootstrapTrustRosterRejectionCode; 25] = [
             BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
             BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
             BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
@@ -55031,6 +55213,8 @@ mod authority {
             BootstrapTrustRosterRejectionCode::MissingOldCampaignCaSignature,
             BootstrapTrustRosterRejectionCode::MissingOldAdmissionSignerSignature,
             BootstrapTrustRosterRejectionCode::MissingNewMarkerCeremonySignature,
+            BootstrapTrustRosterRejectionCode::MissingControllerPopSignature,
+            BootstrapTrustRosterRejectionCode::MissingNewControllerPopSignature,
             BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
             BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
             BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
@@ -55047,7 +55231,7 @@ mod authority {
             BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
             BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
         ];
-        assert_eq!(ALL_CODES.len(), 23);
+        assert_eq!(ALL_CODES.len(), 25);
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("#[cfg(test)]\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\nenum BootstrapTrustRosterVerdict")
             .expect("test verdict boundary follows production roster verifier")
@@ -55063,7 +55247,7 @@ mod authority {
             .filter(|line| !line.is_empty())
             .map(|line| line.trim_end_matches(','))
             .collect();
-        assert_eq!(declared.len(), 23, "declared rejection-code count drifted");
+        assert_eq!(declared.len(), 25, "declared rejection-code count drifted");
         for code in ALL_CODES {
             let code_name = format!("{code:?}");
             assert!(
