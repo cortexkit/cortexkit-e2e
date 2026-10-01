@@ -46639,6 +46639,77 @@ mod authority {
     }
 
     #[test]
+    fn pre_marker_rejects_signer_creation_authorization_whose_bytes_do_not_verify_under_the_marker_ca()
+     {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        pre_marker_test_forge_signature_bytes(
+            &mut fixture,
+            "admissionSignerCreated",
+            "AdmissionSignerCreated",
+            "chaos.admission-signer-created-recipe/v2",
+            0,
+            &pre_marker_test_attacker_campaign_ca(),
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::CampaignCaSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_admission_signer_pop_whose_bytes_do_not_verify_under_the_marker_key() {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        pre_marker_test_forge_signature_bytes(
+            &mut fixture,
+            "admissionSignerCreated",
+            "AdmissionSignerCreated",
+            "chaos.admission-signer-created-recipe/v2",
+            1,
+            &pre_marker_test_attacker_admission_signer(),
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_capability_evaluated_signature_whose_bytes_do_not_verify_under_the_marker_key()
+     {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        pre_marker_test_forge_signature_bytes(
+            &mut fixture,
+            "capabilityEvaluated",
+            "CapabilityEvaluated",
+            "chaos.capability-evaluated-recipe/v2",
+            0,
+            &pre_marker_test_attacker_admission_signer(),
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+        );
+    }
+
+    #[test]
+    fn pre_marker_rejects_network_compiled_signature_whose_bytes_do_not_verify_under_the_marker_key()
+     {
+        let mut fixture = PreMarkerAuthorityTestFixture::new();
+        pre_marker_test_forge_signature_bytes(
+            &mut fixture,
+            "networkCompiled",
+            "NetworkCompiled",
+            "chaos.network-compiled-recipe/v2",
+            0,
+            &pre_marker_test_attacker_admission_signer(),
+        );
+        assert_pre_marker_bundle_rejection(
+            &fixture,
+            PreMarkerAuthorityBundleRejectionCode::AdmissionSignerSignatureInvalid,
+        );
+    }
+
+    #[test]
     fn pre_marker_rejects_campaign_ca_created_without_its_runner_and_host_witness_signatures() {
         let mut fixture = PreMarkerAuthorityTestFixture::new();
         let (recipe, signatures) = pre_marker_test_generic_record_parts(
