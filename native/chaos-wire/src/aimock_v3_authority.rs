@@ -56114,11 +56114,17 @@ mod authority {
         let mut keys = TrustRosterTestKeys::fixed();
         keys.old_campaign_ca = pre_marker_test_attacker_campaign_ca();
         keys.old_admission_signer = pre_marker_test_attacker_admission_signer();
-        assert_eq!(
-            trust_roster_test_fixture_with_keys(keys, false).verdict(),
-            BootstrapTrustRosterVerdict::Rejected(
-                BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch
-            )
+        // Either marker comparison alone refuses this genesis, so it names whichever runs first.
+        let verdict = trust_roster_test_fixture_with_keys(keys, false).verdict();
+        assert!(
+            matches!(
+                verdict,
+                BootstrapTrustRosterVerdict::Rejected(
+                    BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch
+                        | BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch
+                )
+            ),
+            "{verdict:?}"
         );
     }
 
