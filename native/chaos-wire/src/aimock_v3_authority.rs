@@ -5254,6 +5254,15 @@ fn verify_host_promotion_authority(
         .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
     let root = verify_provisioning_anchor_convergence(local_anchor, authority_bytes)
         .map_err(HostPromotionAuthorityVerificationRejection::ProvisioningAnchor)?;
+    // The enrollment-ledger step extracts each witness's long-lived enrollment record and roots
+    // and requires its Machine record and root to equal the authority's. Not yet checked for the
+    // decoded runnerWitness and hostWitness: their closed HostPromotionWitnessV2 schema; their
+    // campaignPromotionIntentSha256, hostLeaseSha256, provisioningAnchorSha256, and validity
+    // against this authority; their recomputed hostPromotionWitnessSha256
+    // (cortexkit-chaos-host-promotion-witness-digest/v2); and each witness signature
+    // (cortexkit-chaos-host-promotion-runner-witness/v2, cortexkit-chaos-host-promotion-host-witness/v2).
+    // Adding them also means the test fixtures' witnesses, which carry only witnessRole and the
+    // enrollment records and roots, must be rebuilt as complete signed witnesses.
     let ledger_chains = verify_host_promotion_enrollment_ledgers(root, replays)
         .map_err(HostPromotionAuthorityVerificationRejection::EnrollmentLedger)?;
     let now_boottime = clock
