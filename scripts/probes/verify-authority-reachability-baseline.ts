@@ -196,6 +196,21 @@ for (const line of (cargo.stdout?.toString() ?? "").split("\n")) {
   }
 }
 
+// Built-in positive control for the authority half. The tracked baseline is 0 dead, so if this
+// parse went blind for the authority file (a renamed file, a changed span shape, a different
+// lint code) it would read 0 tracked dead and pass for the wrong reason. rustc reports dozens of
+// UNtracked dead items in that file (rejection-struct `code`/`detail` fields, see below), so an
+// empty unfiltered set means the instrument saw nothing, not that the code is clean. The
+// recovery-compiler half needs no separate control: its baseline expects a dead symbol, so a
+// blind parse fails it already.
+if (authorityCompilerDead.size === 0) {
+  console.error(
+    "authority reachability probe is blind: rustc reported no dead_code item in " +
+      `${authoritySourceSuffix}, where it reports many untracked ones; refusing to trust a clean result`,
+  );
+  process.exit(3);
+}
+
 const actualTrackedAuthorityDead = new Set(
   [...authorityCompilerDead].filter((symbol) => trackedAuthorityUniverse.has(symbol)),
 );
