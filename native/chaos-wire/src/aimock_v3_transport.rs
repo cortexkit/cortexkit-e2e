@@ -92,6 +92,8 @@ pub enum TransportError {
     PeerCredentialPolicy,
     CapabilityConsumed,
     Io,
+    /// The raw errno from accepting on a listener, before any peer is admitted.
+    AcceptIo(i32),
     ReadDeadline,
     AncillaryData,
     InvalidFrameLength,
@@ -119,6 +121,7 @@ impl Display for TransportError {
             Self::PeerCredentialPolicy => "Unix peer credential policy failed",
             Self::CapabilityConsumed => "process capability was already consumed",
             Self::Io => "Unix transport I/O failed",
+            Self::AcceptIo(_) => "Unix listener accept failed",
             Self::ReadDeadline => "Unix transport progress deadline expired",
             Self::AncillaryData => "Unix transport ancillary data rejected",
             Self::InvalidFrameLength => "Unix frame length rejected",
@@ -317,6 +320,11 @@ pub(crate) struct PostBootstrapRunnerChannel {
 }
 
 impl PostBootstrapRunnerChannel {
+    #[cfg(target_os = "linux")]
+    pub(crate) fn shutdown_handle(&self) -> Result<std::os::unix::net::UnixStream, TransportError> {
+        self.transport.shutdown_handle()
+    }
+
     #[cfg(all(test, target_os = "linux"))]
     pub(crate) fn from_test_stream(
         stream: std::os::unix::net::UnixStream,
@@ -1611,6 +1619,10 @@ mod platform {
     }
 
     impl UnixFrameTransport {
+        pub(crate) fn shutdown_handle(&self) -> Result<UnixStream, TransportError> {
+            self.stream.try_clone().map_err(|_| TransportError::Io)
+        }
+
         fn from_stream(stream: UnixStream) -> Result<Self, TransportError> {
             set_cloexec(stream.as_raw_fd())?;
             stream
@@ -3367,25 +3379,23 @@ mod platform {
     }
 
     fn accept_cloexec(listener: RawFd) -> Result<OwnedFd, TransportError> {
-        loop {
-            let descriptor = unsafe {
-                libc::accept4(
-                    listener,
-                    ptr::null_mut(),
-                    ptr::null_mut(),
-                    libc::SOCK_CLOEXEC,
-                )
-            };
-            if descriptor >= 0 {
-                let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
-                assert_cloexec(descriptor.as_raw_fd())?;
-                return Ok(descriptor);
-            }
-            let error = io::Error::last_os_error();
-            if error.kind() != io::ErrorKind::Interrupted {
-                return Err(TransportError::Io);
-            }
+        let descriptor = unsafe {
+            libc::accept4(
+                listener,
+                ptr::null_mut(),
+                ptr::null_mut(),
+                libc::SOCK_CLOEXEC,
+            )
+        };
+        if descriptor < 0 {
+            return Err(io::Error::last_os_error()
+                .raw_os_error()
+                .map(TransportError::AcceptIo)
+                .unwrap_or(TransportError::Io));
         }
+        let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+        assert_cloexec(descriptor.as_raw_fd())?;
+        Ok(descriptor)
     }
 
     fn stat_at(directory: RawFd, name: &CStr) -> Result<libc::stat, TransportError> {
@@ -3522,6 +3532,19 @@ mod platform {
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
         use serde_json::{Value, json};
+
+        #[test]
+        fn bun_accept_preserves_listener_errno() {
+            assert_eq!(
+                accept_cloexec(-1).unwrap_err(),
+                TransportError::AcceptIo(libc::EBADF)
+            );
+            let file = File::open("/dev/null").unwrap();
+            assert_eq!(
+                accept_cloexec(file.as_raw_fd()).unwrap_err(),
+                TransportError::AcceptIo(libc::ENOTSOCK)
+            );
+        }
 
         use super::*;
         use crate::aimock_v3::{

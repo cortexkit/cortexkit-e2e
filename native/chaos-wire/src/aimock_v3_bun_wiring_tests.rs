@@ -149,7 +149,8 @@ impl WiredDriver {
     }
 
     fn connect(&self) -> UnixStream {
-        let stream = UnixStream::connect(&self.socket).expect("connect to the bound authority socket");
+        let stream =
+            UnixStream::connect(&self.socket).expect("connect to the bound authority socket");
         stream
             .set_read_timeout(Some(Duration::from_secs(15)))
             .unwrap();
@@ -178,11 +179,18 @@ fn read_session_frame(peer: &mut UnixStream) -> Value {
     let mut prefix = [0_u8; 8];
     peer.read_exact(&mut prefix).expect("session frame prefix");
     let length = usize::try_from(u64::from_be_bytes(prefix)).unwrap();
-    assert!(length <= 1024 * 1024, "unexpected session frame size {length}");
+    assert!(
+        length <= 1024 * 1024,
+        "unexpected session frame size {length}"
+    );
     let mut bytes = vec![0_u8; length];
     peer.read_exact(&mut bytes).expect("session frame payload");
     let value: Value = serde_json::from_slice(&bytes).unwrap();
-    assert_eq!(canonical_value(&value).as_bytes(), bytes, "frames are canonical JSON");
+    assert_eq!(
+        canonical_value(&value).as_bytes(),
+        bytes,
+        "frames are canonical JSON"
+    );
     value
 }
 
@@ -380,9 +388,255 @@ fn bun_authority_accept_stalled_frame_closes_within_the_progress_deadline() {
         outcome.is_ok(),
         "the sidecar closes a stalled frame instead of waiting (read ended with {outcome:?} after {elapsed:?})"
     );
-    assert!(received.is_empty(), "no response frame for a stalled request");
+    assert!(
+        received.is_empty(),
+        "no response frame for a stalled request"
+    );
     assert!(
         elapsed >= Duration::from_secs(5) && elapsed <= Duration::from_secs(10),
         "closed {elapsed:?} after the prefix, expected within [5 s, 10 s]"
     );
+}
+
+fn ready_accept_fixture(label: &str) -> (TempStore, std::sync::Arc<SharedBunAuthority>) {
+    let fresh = fresh_lifecycle_fixture(label);
+    let AdapterFixture {
+        _cleanup, adapter, ..
+    } = fresh.fixture;
+    let ready = adapter.drive_recovery_to_readiness().unwrap();
+    (
+        _cleanup,
+        SharedBunAuthority::new(ready.into_lifecycle_adapter()),
+    )
+}
+
+fn closed_test_connection() -> crate::aimock_v3_transport::PreSessionBunConnection {
+    let (stream, peer) = UnixStream::pair().unwrap();
+    drop(peer);
+    crate::aimock_v3_transport::PreSessionBunConnection::from_test_stream(
+        stream,
+        crate::aimock_v3_transport::PeerCredentials::for_test(unsafe { libc::geteuid() }, unsafe {
+            libc::getegid()
+        }),
+    )
+    .unwrap()
+}
+
+struct RefusingAcceptor {
+    calls: AtomicUsize,
+    shared: std::sync::Arc<SharedBunAuthority>,
+}
+
+impl BunSessionAcceptor for RefusingAcceptor {
+    fn accept_session(
+        &self,
+    ) -> Result<
+        crate::aimock_v3_transport::PreSessionBunConnection,
+        crate::aimock_v3_transport::TransportError,
+    > {
+        match self.calls.fetch_add(1, AtomicOrdering::SeqCst) {
+            0 => Err(crate::aimock_v3_transport::TransportError::PeerCredentialPolicy),
+            1 => Ok(closed_test_connection()),
+            _ => {
+                self.shared.poison();
+                Err(crate::aimock_v3_transport::TransportError::Io)
+            }
+        }
+    }
+}
+
+#[test]
+fn bun_authority_accept_refusal_keeps_accepting() {
+    let (_store, shared) = ready_accept_fixture("refusal");
+    let acceptor = RefusingAcceptor {
+        calls: AtomicUsize::new(0),
+        shared: shared.clone(),
+    };
+    run_bun_accept_loop(&acceptor, &shared);
+    assert_eq!(
+        acceptor.calls.load(AtomicOrdering::SeqCst),
+        3,
+        "a refused peer must not prevent the next connection from being served"
+    );
+}
+
+struct ResourceAcceptState {
+    start: Instant,
+    calls: usize,
+    completed: Vec<(usize, Duration)>,
+}
+
+struct ResourceAcceptor {
+    errno: i32,
+    state: std::sync::Mutex<ResourceAcceptState>,
+    shared: std::sync::Arc<SharedBunAuthority>,
+}
+
+impl BunSessionAcceptor for ResourceAcceptor {
+    fn accept_session(
+        &self,
+    ) -> Result<
+        crate::aimock_v3_transport::PreSessionBunConnection,
+        crate::aimock_v3_transport::TransportError,
+    > {
+        let mut state = self.state.lock().unwrap();
+        if state.completed.len() == 3 {
+            self.shared.poison();
+            return Err(crate::aimock_v3_transport::TransportError::Io);
+        }
+        let elapsed = state.start.elapsed();
+        if elapsed < Duration::from_millis(200) {
+            state.calls += 1;
+            return Err(crate::aimock_v3_transport::TransportError::AcceptIo(
+                self.errno,
+            ));
+        }
+        let calls = state.calls;
+        state.completed.push((calls, elapsed));
+        state.calls = 0;
+        state.start = Instant::now();
+        Ok(closed_test_connection())
+    }
+}
+
+#[test]
+fn bun_authority_accept_resource_errors_back_off_and_recover() {
+    for errno in [
+        libc::EMFILE,
+        libc::ENFILE,
+        libc::ENOBUFS,
+        libc::ENOMEM,
+        libc::EINTR,
+        libc::ECONNABORTED,
+    ] {
+        let (_store, shared) = ready_accept_fixture(&format!("resource-{errno}"));
+        let acceptor = ResourceAcceptor {
+            errno,
+            state: std::sync::Mutex::new(ResourceAcceptState {
+                start: Instant::now(),
+                calls: 0,
+                completed: Vec::new(),
+            }),
+            shared: shared.clone(),
+        };
+        run_bun_accept_loop(&acceptor, &shared);
+        let state = acceptor.state.lock().unwrap();
+        assert_eq!(
+            state.completed.len(),
+            3,
+            "accept must recover after errno {errno}"
+        );
+        for (calls, elapsed) in &state.completed {
+            assert!(
+                *calls <= 6,
+                "errno {errno}: {calls} calls during a 200 ms resource outage; accept is spinning"
+            );
+            assert!(
+                *elapsed < Duration::from_millis(600),
+                "errno {errno}: recovery took {elapsed:?}; successful accept must reset backoff"
+            );
+        }
+    }
+}
+
+struct FailingAcceptor {
+    error: crate::aimock_v3_transport::TransportError,
+    calls: std::sync::Arc<AtomicUsize>,
+    shared: std::sync::Arc<SharedBunAuthority>,
+}
+
+impl BunSessionAcceptor for FailingAcceptor {
+    fn accept_session(
+        &self,
+    ) -> Result<
+        crate::aimock_v3_transport::PreSessionBunConnection,
+        crate::aimock_v3_transport::TransportError,
+    > {
+        if self.calls.fetch_add(1, AtomicOrdering::SeqCst) > 0 {
+            // Poison on a second accept so an incorrectly retrying loop fails the call-count
+            // assertion instead of hanging the test.
+            self.shared.poison();
+        }
+        Err(self.error)
+    }
+}
+
+#[test]
+fn bun_authority_accept_listener_failure_revokes_readiness_and_ends_driver() {
+    use crate::aimock_v3_transport::TransportError;
+    for error in [
+        TransportError::AcceptIo(libc::EBADF),
+        TransportError::AcceptIo(libc::EINVAL),
+        TransportError::AcceptIo(libc::ENOTSOCK),
+        TransportError::AcceptIo(libc::EIO),
+        TransportError::Io,
+        TransportError::SocketPolicy,
+    ] {
+        let fresh = fresh_lifecycle_fixture(&format!("listener-failure-{error:?}"));
+        let AdapterFixture {
+            _cleanup,
+            adapter,
+            root,
+            ..
+        } = fresh.fixture;
+        let phase = adapter.lifecycle.phase.clone();
+        let shared = SharedBunAuthority::new(adapter);
+        let calls = std::sync::Arc::new(AtomicUsize::new(0));
+        let (runner_peer, runner_server) = UnixStream::pair().unwrap();
+        let (done_tx, done_rx) = mpsc::channel();
+        let driver_shared = shared.clone();
+        let accept_shared = shared.clone();
+        let accept_calls = calls.clone();
+        let (ready_tx, ready_rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let result = drive_runner_lifecycle_events_with_bun_acceptor(
+                post_bootstrap_test_channel(runner_server),
+                driver_shared,
+                Some(move || {
+                    ready_tx
+                        .send(accept_shared.lifecycle_phase.reply_line())
+                        .unwrap();
+                    Ok(FailingAcceptor {
+                        error,
+                        calls: accept_calls,
+                        shared: accept_shared,
+                    })
+                }),
+            );
+            done_tx.send(result).unwrap();
+        });
+        wait_for_authority_readiness_receipt(&root);
+        assert_eq!(
+            ready_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            "ready AuthorityReady\n"
+        );
+        let result = done_rx.recv_timeout(Duration::from_secs(3));
+        // Cleanup wakes the driver even if listener failure did not shut down its runner stream.
+        let _ = runner_peer.shutdown(std::net::Shutdown::Both);
+        let rejection = result
+            .expect("listener failure must wake and end the driver")
+            .unwrap_err();
+        assert_eq!(
+            rejection.code,
+            RunnerLifecycleAdmissionRejectionCode::TransportFailure
+        );
+        assert_eq!(
+            calls.load(AtomicOrdering::SeqCst),
+            1,
+            "listener failure must end the accept loop"
+        );
+        assert!(shared.poisoned.load(AtomicOrdering::Acquire));
+        assert_eq!(phase.reply_line(), "not-ready Revoked\n");
+    }
+}
+
+#[test]
+fn bun_authority_accept_runner_loss_revokes_probe_readiness() {
+    let mut wired = WiredDriver::start("runner-loss-readiness", false);
+    wired.wait_for_factory();
+    let phase = wired.shared.lifecycle_phase.clone();
+    assert_eq!(phase.reply_line(), "ready AuthorityReady\n");
+    wired.close_runner_and_join().unwrap_err();
+    assert!(wired.shared.poisoned.load(AtomicOrdering::Acquire));
+    assert_eq!(phase.reply_line(), "not-ready Revoked\n");
 }

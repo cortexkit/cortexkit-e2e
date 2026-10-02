@@ -98,7 +98,7 @@ impl LiveAuthorityLifecyclePhase {
     }
 
     #[cfg(any(target_os = "linux", test))]
-    fn reply_line(&self) -> String {
+    pub(crate) fn reply_line(&self) -> String {
         let phase = self.get();
         let verdict = if phase == AuthorityLifecyclePhase::AuthorityReady {
             "ready"

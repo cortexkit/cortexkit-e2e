@@ -27906,6 +27906,9 @@ pub(crate) enum BunAuthorityError {
 pub(crate) struct SharedBunAuthority {
     adapter: std::sync::Mutex<Option<AuthorityLifecycleAdapter>>,
     poisoned: std::sync::atomic::AtomicBool,
+    lifecycle_phase: crate::authority_probe::LiveAuthorityLifecyclePhase,
+    #[cfg(target_os = "linux")]
+    runner_shutdown: std::sync::Mutex<Option<std::os::unix::net::UnixStream>>,
     #[cfg(target_os = "linux")]
     bun_connections: std::sync::Mutex<Vec<(u64, std::os::unix::net::UnixStream)>>,
     #[cfg(target_os = "linux")]
@@ -27936,7 +27939,11 @@ impl Drop for BunConnectionLease {
 
 impl SharedBunAuthority {
     fn new(adapter: AuthorityLifecycleAdapter) -> std::sync::Arc<Self> {
+        let lifecycle_phase = adapter.lifecycle.phase.clone();
         std::sync::Arc::new(Self {
+            lifecycle_phase,
+            #[cfg(target_os = "linux")]
+            runner_shutdown: std::sync::Mutex::new(None),
             adapter: std::sync::Mutex::new(Some(adapter)),
             poisoned: std::sync::atomic::AtomicBool::new(false),
             #[cfg(target_os = "linux")]
@@ -27967,8 +27974,19 @@ impl SharedBunAuthority {
     fn poison(&self) {
         self.poisoned
             .store(true, std::sync::atomic::Ordering::Release);
+        // The readiness probe reads lifecycle_phase directly; revoke it when serving fails.
+        self.lifecycle_phase.set(LifecyclePhase::Revoked);
         #[cfg(target_os = "linux")]
         {
+            // Wake the driver's idle receive so the sidecar exits through its normal error path.
+            if let Some(stream) = self
+                .runner_shutdown
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .take()
+            {
+                let _ = stream.shutdown(std::net::Shutdown::Both);
+            }
             let mut streams = self
                 .bun_connections
                 .lock()
@@ -28303,13 +28321,37 @@ fn run_bun_accept_loop<A: BunSessionAcceptor>(
     acceptor: &A,
     shared: &std::sync::Arc<SharedBunAuthority>,
 ) {
+    use crate::aimock_v3_transport::TransportError;
+    use std::time::Duration;
+
+    let mut backoff = Duration::from_millis(10);
     loop {
         if shared.poisoned.load(std::sync::atomic::Ordering::Acquire) {
             return;
         }
-        let Ok(connection) = acceptor.accept_session() else {
-            continue;
+        let connection = match acceptor.accept_session() {
+            Ok(connection) => connection,
+            // This rejection closes only the accepted peer, not the listening socket.
+            Err(TransportError::PeerCredentialPolicy) => continue,
+            Err(TransportError::AcceptIo(
+                libc::EMFILE
+                | libc::ENFILE
+                | libc::ENOBUFS
+                | libc::ENOMEM
+                | libc::EINTR
+                | libc::ECONNABORTED,
+            )) => {
+                // Even repeatedly interrupted/aborted accepts must not consume a CPU core.
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(Duration::from_secs(1));
+                continue;
+            }
+            Err(_) => {
+                shared.poison();
+                return;
+            }
         };
+        backoff = Duration::from_millis(10);
         let _ = crate::aimock_v3_bun_session::serve_connection(connection, shared);
     }
 }
@@ -28376,6 +28418,28 @@ where
     A: BunSessionAcceptor,
 {
     let result = (|| {
+        #[cfg(target_os = "linux")]
+        {
+            let handle = channel.shutdown_handle().map_err(|error| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                    error.to_string(),
+                )
+            })?;
+            let mut shutdown = shared.runner_shutdown.lock().map_err(|_| {
+                runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                    "runner shutdown lock poisoned",
+                )
+            })?;
+            if shared.poisoned.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                    "authority is poisoned",
+                ));
+            }
+            *shutdown = Some(handle);
+        }
         let mut expected_sequence = 1_u64;
         loop {
             let transitioned = {
