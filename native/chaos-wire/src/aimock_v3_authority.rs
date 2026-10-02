@@ -5255,7 +5255,8 @@ fn verify_host_promotion_authority(
     let root = verify_provisioning_anchor_convergence(local_anchor, authority_bytes)
         .map_err(HostPromotionAuthorityVerificationRejection::ProvisioningAnchor)?;
     // The enrollment-ledger step extracts each witness's long-lived enrollment record and roots
-    // and requires its Machine record and root to equal the authority's. Not yet checked for the
+    // and requires its Machine record and root to equal the authority's. Known gap, unfinished
+    // rather than intended: the design requires, and this verifier does not yet check, for the
     // decoded runnerWitness and hostWitness: their closed HostPromotionWitnessV2 schema; their
     // campaignPromotionIntentSha256, hostLeaseSha256, provisioningAnchorSha256, and validity
     // against this authority; their recomputed hostPromotionWitnessSha256
@@ -46548,9 +46549,12 @@ mod authority {
             self.reseal();
         }
 
-        /// Signs `admissionAuthorityKeyProof` with `key` over the registered seven-field preimage
-        /// after `edit` changes that preimage. The preimage is assembled here from the regate
-        /// text, independently of the production verifier.
+        /// Signs `admissionAuthorityKeyProof` with `key` over the seven-field key-proof preimage
+        /// (admissionAuthority, admissionAuthorityKey, campaignPromotionIntentSha256, the lease's
+        /// hostLeaseSha256, machineEnrollmentRoot, provisioningAnchorSha256, validity), after
+        /// `edit` changes that preimage. The preimage is assembled here from the design's field
+        /// list in docs/chaos-aimock-bootstrap-v2-regate.md, independently of the production
+        /// verifier.
         fn sign_admission_authority_key_proof_with(
             &mut self,
             key: &EnrollmentRecipeTestSubjectKey,
@@ -49838,7 +49842,7 @@ mod authority {
 
     #[test]
     fn host_promotion_authority_falsification_rejects_key_proof_by_another_key() {
-        // A different AdmissionAuthority key signs the exact registered preimage.
+        // A different AdmissionAuthority key signs the correct seven-field key-proof preimage.
         let mut fixture = HostPromotionAuthorityTestFixture::new();
         fixture.sign_admission_authority_key_proof_with(
             &EnrollmentRecipeTestSubjectKey::ed25519(75),
@@ -49853,8 +49857,9 @@ mod authority {
 
     #[test]
     fn host_promotion_authority_falsification_rejects_key_proof_over_other_preimage() {
-        // The authority's own AdmissionAuthority key signs, but over a preimage that omits one
-        // registered field, so the proof is not scoped to this authority's enrollment root.
+        // The authority's own AdmissionAuthority key signs, but over a preimage without
+        // machineEnrollmentRoot, so the proof does not bind this authority's machine enrollment
+        // root.
         let mut fixture = HostPromotionAuthorityTestFixture::new();
         let key = fixture.admission_authority_key.clone();
         fixture.sign_admission_authority_key_proof_with(&key, &|preimage| {
