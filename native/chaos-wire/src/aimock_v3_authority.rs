@@ -146,6 +146,12 @@ const HOST_PROMOTION_AUTHORITY_RUNNER_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-authority-runner/v2";
 const HOST_PROMOTION_AUTHORITY_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-authority-host-witness/v2";
+const HOST_PROMOTION_ADMISSION_AUTHORITY_KEY_POP_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-admission-authority-key-pop/v2";
+const CAMPAIGN_PROMOTION_INTENT_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-campaign-promotion-intent-digest/v2";
+const EXCLUSIVE_HOST_PROMOTION_LEASE_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-exclusive-lease-digest/v2";
 const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
 const PROVISIONING_ANCHOR_DIGEST_DOMAIN: &str =
@@ -162,6 +168,16 @@ const HOST_PROMOTION_AUTHORITY_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-authority.v2.schema.json"
 ));
+const CAMPAIGN_PROMOTION_INTENT_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-promotion-intent.v2.schema.json"
+));
+const EXCLUSIVE_HOST_PROMOTION_LEASE_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/exclusive-host-promotion-lease.v2.schema.json"
+));
+/// Maximum decoded byte length of a CampaignPromotionIntentV2 (its 16 KiB schema cap).
+const MAX_CAMPAIGN_PROMOTION_INTENT_BYTES: usize = 16 * 1024;
 const LONG_LIVED_MACHINE_ENROLLMENT_RECIPE_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/long-lived-machine-enrollment-recipe.v2.schema.json"
@@ -4644,6 +4660,18 @@ enum HostPromotionAuthorityRejectionCode {
     AuthorityDigestMismatch,
     RunnerSignatureInvalid,
     HostWitnessSignatureInvalid,
+    CampaignPromotionIntentMalformed,
+    ExclusiveHostLeaseMalformed,
+    CampaignPromotionIntentDigestMismatch,
+    AuthorityIntentDigestMismatch,
+    ExclusiveHostLeaseDigestMismatch,
+    IntentExclusiveHostLeaseDigestMismatch,
+    IntentRootGenerationAnchorMismatch,
+    LeaseRootGenerationAnchorMismatch,
+    LeaseHolderSubjectMismatch,
+    AdmissionAuthorityKeyMalformed,
+    AdmissionAuthorityKeyProofKeyMismatch,
+    AdmissionAuthorityKeyProofInvalid,
 }
 
 #[derive(Debug)]
@@ -4665,6 +4693,15 @@ fn host_promotion_authority_rejection(
 struct VerifiedHostPromotionAuthoritySignatures {
     ledger_chains: VerifiedHostPromotionLedgerChains,
     authority_digest: String,
+    /// The authority's decoded CampaignPromotionIntentV2 and ExclusiveHostPromotionLeaseV2. They
+    /// passed their closed schemas and digest checks here, so later joins read these values instead
+    /// of decoding the authority's byte fields again.
+    intent_and_lease: VerifiedHostPromotionIntentAndLease,
+}
+
+struct VerifiedHostPromotionIntentAndLease {
+    intent: Value,
+    lease: Value,
 }
 
 #[derive(Debug)]
@@ -4864,7 +4901,7 @@ fn verify_host_promotion_authority_signatures(
     ledger_chains: VerifiedHostPromotionLedgerChains,
     authority: &Value,
     now_boottime: u64,
-) -> Result<VerifiedHostPromotionAuthoritySignatures, HostPromotionAuthorityRejection> {
+) -> Result<(VerifiedHostPromotionLedgerChains, String), HostPromotionAuthorityRejection> {
     let validity = &authority["validity"];
     let not_before = validity
         .get("notBeforeBoottime")
@@ -4932,10 +4969,271 @@ fn verify_host_promotion_authority_signatures(
         authority,
         &ledger_chains.enrollment.host_witness_key,
     )?;
-    Ok(VerifiedHostPromotionAuthoritySignatures {
-        ledger_chains,
-        authority_digest: expected_digest,
+    Ok((ledger_chains, expected_digest))
+}
+
+/// Decodes one CanonicalBytesV2 member of a HostPromotionAuthority and validates the decoded value
+/// against its closed schema. Empty bytes are refused: the outer authority schema admits a
+/// zero-length wrapper, but a zero-length intent or lease names nothing.
+fn decode_host_promotion_authority_member(
+    authority: &Value,
+    field_name: &str,
+    schema_id: &str,
+    schema_source: &str,
+    maximum: usize,
+    code: HostPromotionAuthorityRejectionCode,
+) -> Result<Value, HostPromotionAuthorityRejection> {
+    let wrapper = authority.get(field_name).unwrap_or(&Value::Null);
+    let encoded = wrapper
+        .get("bytesBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| {
+            host_promotion_authority_rejection(
+                code,
+                format!("{field_name} carries no CanonicalBytesV2 bytes"),
+            )
+        })?;
+    let bytes = BASE64.decode(encoded).map_err(|_| {
+        host_promotion_authority_rejection(code, format!("{field_name} bytes are not base64"))
+    })?;
+    if bytes.is_empty()
+        || bytes.len() > maximum
+        || BASE64.encode(&bytes) != encoded
+        || wrapper.get("schemaVersion").and_then(Value::as_str) != Some("chaos.canonical-bytes/v2")
+        || wrapper.get("schemaId").and_then(Value::as_str) != Some(schema_id)
+        || wrapper.get("encoding").and_then(Value::as_str) != Some("CanonicalJson")
+        || wrapper.get("byteLength").and_then(Value::as_u64) != u64::try_from(bytes.len()).ok()
+        || wrapper.get("sha256").and_then(Value::as_str) != Some(digest(&bytes).as_str())
+    {
+        return Err(host_promotion_authority_rejection(
+            code,
+            format!("{field_name} CanonicalBytesV2 wrapper is empty, oversized, or inconsistent"),
+        ));
+    }
+    let value = strict_canonical_provisioning_json(
+        &bytes,
+        maximum,
+        ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+    )
+    .map_err(|error| {
+        host_promotion_authority_rejection(
+            code,
+            format!("{field_name} is not CanonicalJsonV2: {}", error.detail),
+        )
+    })?;
+    assert_closed_provisioning_schema(
+        &value,
+        schema_source,
+        ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
+        field_name,
+    )
+    .map_err(|error| host_promotion_authority_rejection(code, error.detail))?;
+    Ok(value)
+}
+
+/// Recomputes a trailing domain digest over every field of `value` except `digest_field`.
+fn host_promotion_trailing_digest(
+    value: &Value,
+    digest_field: &str,
+    domain: &str,
+) -> Option<String> {
+    let mut fields = value.as_object()?.clone();
+    fields.remove(digest_field);
+    domain_digest(domain, &Value::Object(fields)).ok()
+}
+
+fn admission_authority_key_from_authority(
+    authority: &Value,
+) -> Result<TrustedBootstrapKey, HostPromotionAuthorityRejection> {
+    let malformed = |detail: &str| {
+        host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyMalformed,
+            format!("admissionAuthorityKey {detail}"),
+        )
+    };
+    let key = authority
+        .get("admissionAuthorityKey")
+        .unwrap_or(&Value::Null);
+    let text = |field_name: &str| {
+        key.get(field_name)
+            .and_then(Value::as_str)
+            .ok_or_else(|| malformed(&format!("has no {field_name}")))
+    };
+    let key_id = text("keyId")?;
+    let spki_der_base64 = text("spkiDerBase64")?;
+    let spki_sha256 = text("spkiSha256")?;
+    let algorithm = text("algorithm")?;
+    let spki_der = BASE64
+        .decode(spki_der_base64)
+        .map_err(|_| malformed("SPKI is not base64"))?;
+    if BASE64.encode(&spki_der) != spki_der_base64 {
+        return Err(malformed("SPKI is not canonical base64"));
+    }
+    if digest(&spki_der) != spki_sha256 {
+        return Err(malformed("spkiSha256 is not the digest of its SPKI"));
+    }
+    trusted_bootstrap_key_from_parts(
+        "AdmissionAuthority",
+        key_id,
+        spki_sha256,
+        algorithm,
+        spki_der,
+    )
+    .map_err(|rejection| malformed(&format!("key material was rejected: {rejection:?}")))
+}
+
+/// Verifies `admissionAuthorityKeyProof` against `admissionAuthorityKey` over the registered
+/// preimage. The preimage names the exclusive lease by its decoded `hostLeaseSha256`, under that
+/// same field name, and signs no containing-object digest.
+fn verify_admission_authority_key_proof(
+    authority: &Value,
+    lease: &Value,
+) -> Result<(), HostPromotionAuthorityRejection> {
+    let key = admission_authority_key_from_authority(authority)?;
+    let proof = authority
+        .get("admissionAuthorityKeyProof")
+        .unwrap_or(&Value::Null);
+    if !authority_signature_joins_enrolled_key(proof, &key) {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofKeyMismatch,
+            "admissionAuthorityKeyProof is not made by admissionAuthorityKey",
+        ));
+    }
+    let invalid = |detail: String| {
+        host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofInvalid,
+            detail,
+        )
+    };
+    let preimage_value = json!({
+        "admissionAuthority": authority["admissionAuthority"],
+        "admissionAuthorityKey": authority["admissionAuthorityKey"],
+        "campaignPromotionIntentSha256": authority["campaignPromotionIntentSha256"],
+        "hostLeaseSha256": lease["hostLeaseSha256"],
+        "machineEnrollmentRoot": authority["machineEnrollmentRoot"],
+        "provisioningAnchorSha256": authority["provisioningAnchorSha256"],
+        "validity": authority["validity"],
+    });
+    let preimage = recipe_signature_preimage(
+        HOST_PROMOTION_ADMISSION_AUTHORITY_KEY_POP_DOMAIN,
+        &preimage_value,
+    )
+    .map_err(|error| invalid(error.detail))?;
+    let encoded = proof
+        .get("signatureBase64")
+        .and_then(Value::as_str)
+        .ok_or_else(|| invalid("admissionAuthorityKeyProof has no signature bytes".to_owned()))?;
+    let signature_bytes = BASE64
+        .decode(encoded)
+        .map_err(|_| invalid("admissionAuthorityKeyProof signature is not base64".to_owned()))?;
+    if BASE64.encode(&signature_bytes) != encoded {
+        return Err(invalid(
+            "admissionAuthorityKeyProof signature is not canonical base64".to_owned(),
+        ));
+    }
+    verify_trusted_bootstrap_signature(&key, &preimage, &signature_bytes).map_err(|rejection| {
+        invalid(format!(
+            "admissionAuthorityKeyProof does not verify: {rejection:?}"
+        ))
     })
+}
+
+/// Decodes the authority's own CampaignPromotionIntentV2 and ExclusiveHostPromotionLeaseV2 and
+/// requires them to agree with each other, with the authority, and with the local anchor; then
+/// verifies the AdmissionAuthority key proof that binds the AdmissionAuthority key to this intent
+/// and lease.
+fn verify_host_promotion_intent_lease_and_key_proof(
+    authority: &Value,
+    local_anchor: &VerifiedLocalProvisioningAnchor,
+) -> Result<VerifiedHostPromotionIntentAndLease, HostPromotionAuthorityRejection> {
+    let intent = decode_host_promotion_authority_member(
+        authority,
+        "campaignPromotionIntent",
+        "chaos.campaign-promotion-intent/v2",
+        CAMPAIGN_PROMOTION_INTENT_SCHEMA,
+        MAX_CAMPAIGN_PROMOTION_INTENT_BYTES,
+        HostPromotionAuthorityRejectionCode::CampaignPromotionIntentMalformed,
+    )?;
+    // The lease has no decoded cap of its own, so the enclosing authority's cap bounds it.
+    let lease = decode_host_promotion_authority_member(
+        authority,
+        "exclusiveHostLease",
+        "chaos.exclusive-host-promotion-lease/v2",
+        EXCLUSIVE_HOST_PROMOTION_LEASE_SCHEMA,
+        MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+        HostPromotionAuthorityRejectionCode::ExclusiveHostLeaseMalformed,
+    )?;
+    let text = |value: &Value, field_name: &str| {
+        value
+            .get(field_name)
+            .and_then(Value::as_str)
+            .map(str::to_owned)
+    };
+
+    let intent_digest = host_promotion_trailing_digest(
+        &intent,
+        "campaignPromotionIntentSha256",
+        CAMPAIGN_PROMOTION_INTENT_DIGEST_DOMAIN,
+    );
+    if intent_digest.is_none() || text(&intent, "campaignPromotionIntentSha256") != intent_digest {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::CampaignPromotionIntentDigestMismatch,
+            "campaignPromotionIntentSha256 does not cover the intent fields before it",
+        ));
+    }
+    if text(authority, "campaignPromotionIntentSha256") != intent_digest {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::AuthorityIntentDigestMismatch,
+            "authority campaignPromotionIntentSha256 is not the digest of its own intent",
+        ));
+    }
+    let lease_digest = host_promotion_trailing_digest(
+        &lease,
+        "hostLeaseSha256",
+        EXCLUSIVE_HOST_PROMOTION_LEASE_DIGEST_DOMAIN,
+    );
+    if lease_digest.is_none() || text(&lease, "hostLeaseSha256") != lease_digest {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ExclusiveHostLeaseDigestMismatch,
+            "hostLeaseSha256 does not cover the exclusive lease fields before it",
+        ));
+    }
+    if text(&intent, "exclusiveHostLeaseSha256") != lease_digest {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::IntentExclusiveHostLeaseDigestMismatch,
+            "intent exclusiveHostLeaseSha256 is not the authority's exclusive lease digest",
+        ));
+    }
+
+    // The local anchor was verified when it was read, so its bytes parse; a missing generation
+    // compares unequal below rather than passing.
+    let anchor_generation = serde_json::from_slice::<Value>(&local_anchor.canonical_bytes.bytes)
+        .ok()
+        .and_then(|anchor| anchor.get("anchorGeneration").and_then(Value::as_u64));
+    if anchor_generation.is_none()
+        || intent.get("rootGeneration").and_then(Value::as_u64) != anchor_generation
+    {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::IntentRootGenerationAnchorMismatch,
+            "intent rootGeneration is not the local anchor's anchorGeneration",
+        ));
+    }
+    if lease.get("rootGeneration").and_then(Value::as_u64) != anchor_generation {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::LeaseRootGenerationAnchorMismatch,
+            "exclusive lease rootGeneration is not the local anchor's anchorGeneration",
+        ));
+    }
+    // The holder is the complete AdmissionAuthority subject, process identity included, not only
+    // the host fields the lease also states at its top level.
+    if lease.get("holder").is_none() || lease.get("holder") != authority.get("admissionAuthority") {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::LeaseHolderSubjectMismatch,
+            "exclusive lease holder is not the authority's complete AdmissionAuthority subject",
+        ));
+    }
+    verify_admission_authority_key_proof(authority, &lease)?;
+    Ok(VerifiedHostPromotionIntentAndLease { intent, lease })
 }
 
 fn verify_host_promotion_authority(
@@ -4961,8 +5259,19 @@ fn verify_host_promotion_authority(
     let now_boottime = clock
         .now_boottime()
         .map_err(HostPromotionAuthorityVerificationRejection::TrustedClock)?;
-    verify_host_promotion_authority_signatures(ledger_chains, &authority, now_boottime)
-        .map_err(HostPromotionAuthorityVerificationRejection::Authority)
+    let (ledger_chains, authority_digest) =
+        verify_host_promotion_authority_signatures(ledger_chains, &authority, now_boottime)
+            .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    let intent_and_lease = verify_host_promotion_intent_lease_and_key_proof(
+        &authority,
+        &ledger_chains.enrollment.root.local_anchor,
+    )
+    .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    Ok(VerifiedHostPromotionAuthoritySignatures {
+        ledger_chains,
+        authority_digest,
+        intent_and_lease,
+    })
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -7170,16 +7479,6 @@ mod verified_pre_marker_authority {
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/chaos/schema/campaign-lifecycle.v1.schema.json"
     ));
-    const CAMPAIGN_PROMOTION_INTENT_SCHEMA: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../src/chaos/schema/aimock-bootstrap-v2/campaign-promotion-intent.v2.schema.json"
-    ));
-    const EXCLUSIVE_HOST_PROMOTION_LEASE_SCHEMA: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../src/chaos/schema/aimock-bootstrap-v2/exclusive-host-promotion-lease.v2.schema.json"
-    ));
-    /// Maximum decoded byte length of a CampaignPromotionIntentV2 (its 16 KiB schema cap).
-    const MAX_CAMPAIGN_PROMOTION_INTENT_BYTES: usize = 16 * 1024;
 
     #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
     pub(super) enum VerifiedFenceRejectionCode {
@@ -8827,29 +9126,12 @@ mod verified_pre_marker_authority {
         })
     }
 
-    /// Decodes the HostPromotionAuthority's `campaignPromotionIntent` bytes and validates them
-    /// against the closed CampaignPromotionIntentV2 schema.
+    /// Projects the CampaignPromotionIntentV2 that `verify_host_promotion_authority` already
+    /// decoded and validated against its closed schema.
     fn decode_campaign_promotion_intent(
-        authority_value: &Value,
+        intent: &Value,
     ) -> Result<DecodedCampaignPromotionIntent, PreMarkerAuthorityBundleRejection> {
         let label = "CampaignPromotionIntent";
-        let decoded = decode_canonical_bytes(
-            decoded_field(
-                authority_value,
-                &["campaignPromotionIntent"],
-                "HostPromotionAuthority",
-            )?,
-            "chaos.campaign-promotion-intent/v2",
-            MAX_CAMPAIGN_PROMOTION_INTENT_BYTES,
-            "HostPromotionAuthority campaignPromotionIntent",
-        )?;
-        assert_closed_schema(
-            &decoded.value,
-            CAMPAIGN_PROMOTION_INTENT_SCHEMA,
-            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
-            label,
-        )?;
-        let intent = &decoded.value;
         Ok(DecodedCampaignPromotionIntent {
             campaign_id: decoded_text(intent, &["campaignId"], label)?,
             release_manifest_sha256: decoded_sha256(intent, &["releaseManifestSha256"], label)?,
@@ -8865,31 +9147,12 @@ mod verified_pre_marker_authority {
         })
     }
 
-    /// Decodes the HostPromotionAuthority's `exclusiveHostLease` bytes, the same bytes
-    /// HostLeaseAcquired must carry, and validates them against the closed lease schema.
+    /// Projects the ExclusiveHostPromotionLeaseV2 that `verify_host_promotion_authority` already
+    /// decoded and validated; HostLeaseAcquired must carry the same lease bytes.
     fn decode_exclusive_host_lease(
-        authority_value: &Value,
+        lease: &Value,
     ) -> Result<DecodedExclusiveHostLease, PreMarkerAuthorityBundleRejection> {
         let label = "ExclusiveHostPromotionLease";
-        // The lease has no decoded cap of its own, so the enclosing HostPromotionAuthority's cap
-        // bounds it.
-        let decoded = decode_canonical_bytes(
-            decoded_field(
-                authority_value,
-                &["exclusiveHostLease"],
-                "HostPromotionAuthority",
-            )?,
-            "chaos.exclusive-host-promotion-lease/v2",
-            MAX_HOST_PROMOTION_AUTHORITY_BYTES,
-            "HostPromotionAuthority exclusiveHostLease",
-        )?;
-        assert_closed_schema(
-            &decoded.value,
-            EXCLUSIVE_HOST_PROMOTION_LEASE_SCHEMA,
-            PreMarkerAuthorityBundleRejectionCode::SchemaViolation,
-            label,
-        )?;
-        let lease = &decoded.value;
         Ok(DecodedExclusiveHostLease {
             lease_id: decoded_text(lease, &["leaseId"], label)?,
             host: decoded_host_identity(lease, label)?,
@@ -8906,9 +9169,10 @@ mod verified_pre_marker_authority {
     fn verify_marker_and_lease_intent_joins(
         marker_value: &Value,
         authority_value: &Value,
+        intent_and_lease: &VerifiedHostPromotionIntentAndLease,
     ) -> Result<(), PreMarkerAuthorityBundleRejection> {
-        let intent = decode_campaign_promotion_intent(authority_value)?;
-        let lease = decode_exclusive_host_lease(authority_value)?;
+        let intent = decode_campaign_promotion_intent(&intent_and_lease.intent)?;
+        let lease = decode_exclusive_host_lease(&intent_and_lease.lease)?;
         let subject = decoded_host_identity(
             decoded_field(
                 authority_value,
@@ -9340,8 +9604,12 @@ mod verified_pre_marker_authority {
             &host_authority,
         )
         .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
-        verify_marker_and_lease_intent_joins(&marker_value, &host_authority_bytes.value)
-            .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
+        verify_marker_and_lease_intent_joins(
+            &marker_value,
+            &host_authority_bytes.value,
+            &host_authority.intent_and_lease,
+        )
+        .map_err(PreMarkerAuthorityVerificationRejection::Bundle)?;
         let mut records = parsed_records.into_iter().map(|record| record.reference);
         let position_vector: [MarkerAuthorityPositionEntryV2; 7] = position_vector
             .iter()
@@ -46230,6 +46498,7 @@ mod authority {
     #[derive(Clone)]
     struct HostPromotionAuthorityTestFixture {
         ledger: HostPromotionLedgerTestFixture,
+        admission_authority_key: EnrollmentRecipeTestSubjectKey,
         now_boottime: u64,
     }
 
@@ -46245,19 +46514,69 @@ mod authority {
             runner_key: EnrollmentRecipeTestSubjectKey,
             host_witness_key: EnrollmentRecipeTestSubjectKey,
         ) -> Self {
+            let admission_authority_key = EnrollmentRecipeTestSubjectKey::ed25519(74);
             let mut fixture = Self {
                 ledger: HostPromotionLedgerTestFixture::new_with_subject_keys(
                     1,
                     runner_key,
                     host_witness_key,
                 ),
+                admission_authority_key,
                 now_boottime: 15,
             };
-            fixture.resign();
+            fixture.ledger.authority["admissionAuthorityKey"] = fixture
+                .admission_authority_key
+                .key_value("AdmissionAuthority");
+            host_promotion_authority_test_bind_intent_and_lease(&mut fixture, &|_, _| {});
             fixture
         }
 
+        /// Re-signs the AdmissionAuthority key proof with the fixture's own AdmissionAuthority key,
+        /// then recomputes the authority digest and both authority signatures.
         fn resign(&mut self) {
+            let key = self.admission_authority_key.clone();
+            self.sign_admission_authority_key_proof_with(&key, &|_| {});
+            self.reseal();
+        }
+
+        /// Signs `admissionAuthorityKeyProof` with `key` over the registered seven-field preimage
+        /// after `edit` changes that preimage. The preimage is assembled here from the regate
+        /// text, independently of the production verifier.
+        fn sign_admission_authority_key_proof_with(
+            &mut self,
+            key: &EnrollmentRecipeTestSubjectKey,
+            edit: &dyn Fn(&mut Value),
+        ) {
+            let authority = &self.ledger.authority;
+            let host_lease_sha256 = authority["exclusiveHostLease"]["bytesBase64"]
+                .as_str()
+                .and_then(|encoded| BASE64.decode(encoded).ok())
+                .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
+                .map(|lease| lease["hostLeaseSha256"].clone())
+                .unwrap_or(Value::Null);
+            let mut preimage = json!({
+                "admissionAuthority": authority["admissionAuthority"],
+                "admissionAuthorityKey": authority["admissionAuthorityKey"],
+                "campaignPromotionIntentSha256": authority["campaignPromotionIntentSha256"],
+                "hostLeaseSha256": host_lease_sha256,
+                "machineEnrollmentRoot": authority["machineEnrollmentRoot"],
+                "provisioningAnchorSha256": authority["provisioningAnchorSha256"],
+                "validity": authority["validity"],
+            });
+            edit(&mut preimage);
+            let bytes = canonical(&preimage);
+            let mut signed =
+                b"cortexkit-chaos-host-promotion-admission-authority-key-pop/v2".to_vec();
+            signed.push(0);
+            signed.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+            signed.extend_from_slice(&bytes);
+            self.ledger.authority["admissionAuthorityKeyProof"] =
+                key.signature_value("AdmissionAuthority", &signed, 0);
+        }
+
+        /// Recomputes the authority digest and both authority signatures without touching the
+        /// AdmissionAuthority key proof.
+        fn reseal(&mut self) {
             let digest_preimage = host_promotion_authority_digest_preimage(&self.ledger.authority)
                 .expect("test authority digest preimage");
             self.ledger.authority["hostPromotionAuthoritySha256"] = Value::String(
@@ -46380,26 +46699,82 @@ mod authority {
         }
         lease["validity"] = authority["validity"].clone();
         edit(&mut intent, &mut lease, &mut subject);
-        lease["holder"] = subject.clone();
-        let mut lease_preimage = lease.as_object().expect("test lease object").clone();
-        lease_preimage.remove("hostLeaseSha256");
+        host_promotion_authority_test_seal_intent_and_lease(
+            host,
+            intent,
+            lease,
+            subject,
+            &|_, _| {},
+        );
+    }
+
+    fn host_promotion_authority_test_campaign_intent_sample() -> Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/campaign-promotion-intent.v2.valid.json"
+        )))
+        .expect("campaign intent sample")
+    }
+
+    fn host_promotion_authority_test_exclusive_lease_sample() -> Value {
+        serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/exclusive-host-promotion-lease.v2.valid.json"
+        )))
+        .expect("exclusive lease sample")
+    }
+
+    /// Recomputes the intent's trailing digest over its current fields.
+    fn host_promotion_authority_test_refresh_intent_digest(intent: &mut Value) {
+        let mut preimage = intent.as_object().expect("test intent object").clone();
+        preimage.remove("campaignPromotionIntentSha256");
+        intent["campaignPromotionIntentSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-campaign-promotion-intent-digest/v2",
+                &Value::Object(preimage),
+            )
+            .expect("test intent digest"),
+        );
+    }
+
+    /// Recomputes the lease's trailing digest, points the intent at it, and recomputes the intent
+    /// digest, so an edit to either value leaves both digests and the link between them correct.
+    fn host_promotion_authority_test_relink_intent_and_lease(
+        intent: &mut Value,
+        lease: &mut Value,
+    ) {
+        let mut preimage = lease.as_object().expect("test lease object").clone();
+        preimage.remove("hostLeaseSha256");
         lease["hostLeaseSha256"] = Value::String(
             domain_digest(
                 "cortexkit-chaos-host-promotion-exclusive-lease-digest/v2",
-                &Value::Object(lease_preimage),
+                &Value::Object(preimage),
             )
             .expect("test lease digest"),
         );
         intent["exclusiveHostLeaseSha256"] = lease["hostLeaseSha256"].clone();
-        let mut intent_preimage = intent.as_object().expect("test intent object").clone();
-        intent_preimage.remove("campaignPromotionIntentSha256");
-        intent["campaignPromotionIntentSha256"] = Value::String(
-            domain_digest(
-                "cortexkit-chaos-campaign-promotion-intent-digest/v2",
-                &Value::Object(intent_preimage),
-            )
-            .expect("test intent digest"),
-        );
+        host_promotion_authority_test_refresh_intent_digest(intent);
+    }
+
+    /// Makes `subject` the lease holder and the authority's AdmissionAuthority, computes the lease
+    /// and intent digests, applies `after_digests`, and stores the intent and lease in the
+    /// authority, whose intent digest alias takes the intent's stated digest. Then re-signs the
+    /// AdmissionAuthority key proof, the authority digest, and both authority signatures.
+    ///
+    /// `after_digests` lets a falsifying vector change a value after its digest is computed; a
+    /// vector that must keep the digests correct calls
+    /// `host_promotion_authority_test_relink_intent_and_lease` itself.
+    fn host_promotion_authority_test_seal_intent_and_lease(
+        host: &mut HostPromotionAuthorityTestFixture,
+        mut intent: Value,
+        mut lease: Value,
+        subject: Value,
+        after_digests: &dyn Fn(&mut Value, &mut Value),
+    ) {
+        lease["holder"] = subject.clone();
+        host_promotion_authority_test_relink_intent_and_lease(&mut intent, &mut lease);
+        after_digests(&mut intent, &mut lease);
+        let authority = &mut host.ledger.authority;
         authority["admissionAuthority"] = subject;
         authority["campaignPromotionIntentSha256"] =
             intent["campaignPromotionIntentSha256"].clone();
@@ -46412,6 +46787,34 @@ mod authority {
             &canonical(&lease),
         );
         host.resign();
+    }
+
+    /// Gives the authority a schema-valid intent and exclusive lease that name its own
+    /// AdmissionAuthority subject as host and holder, the test anchor's generation (1), and the
+    /// authority's validity; then seals them with `after_digests` as
+    /// `host_promotion_authority_test_seal_intent_and_lease` describes.
+    fn host_promotion_authority_test_bind_intent_and_lease(
+        host: &mut HostPromotionAuthorityTestFixture,
+        after_digests: &dyn Fn(&mut Value, &mut Value),
+    ) {
+        let subject = host.ledger.authority["admissionAuthority"].clone();
+        let mut intent = host_promotion_authority_test_campaign_intent_sample();
+        let mut lease = host_promotion_authority_test_exclusive_lease_sample();
+        intent["rootGeneration"] = json!(1);
+        lease["rootGeneration"] = json!(1);
+        lease["leaseId"] = intent["hostLeaseId"].clone();
+        for field in ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"] {
+            intent[field] = subject[field].clone();
+            lease[field] = subject[field].clone();
+        }
+        lease["validity"] = host.ledger.authority["validity"].clone();
+        host_promotion_authority_test_seal_intent_and_lease(
+            host,
+            intent,
+            lease,
+            subject,
+            after_digests,
+        );
     }
 
     fn pre_marker_test_receipt_and_head(
@@ -48564,11 +48967,23 @@ mod authority {
 
     #[test]
     fn pre_marker_intent_join_rejects_authority_without_intent_bytes() {
-        // Without `pre_marker_test_bind_campaign_intent`, the HostPromotionAuthority test fixture
-        // keeps the zero-length intent and lease byte fields of its schema sample. The
-        // HostPromotionAuthority verifier accepts them, so this checks that the pre-marker verifier
-        // decodes those bytes and rejects them instead of ignoring them.
-        let host = HostPromotionAuthorityTestFixture::new();
+        // The HostPromotionAuthority schema sample carries zero-length intent and lease byte
+        // fields. The HostPromotionAuthority verifier decodes its own intent and lease, so a
+        // pre-marker bundle whose authority carries those empty fields is refused there, before
+        // any pre-marker join could read them.
+        let mut host = HostPromotionAuthorityTestFixture::new();
+        let sample = provisioning_anchor_test_authority(&provisioning_anchor_test_bytes(1));
+        for field_name in ["campaignPromotionIntent", "exclusiveHostLease"] {
+            assert_eq!(sample[field_name]["byteLength"], json!(0));
+            host.ledger.authority[field_name] = sample[field_name].clone();
+        }
+        host.resign();
+        assert_eq!(
+            host.verdict(),
+            HostPromotionAuthorityTestVerdict::AuthorityRejected(
+                HostPromotionAuthorityRejectionCode::CampaignPromotionIntentMalformed
+            )
+        );
         let marker_bytes = active_campaign_marker_test_bytes("campaign");
         let bundle = pre_marker_test_bundle_value(&host, &marker_bytes);
         let fixture = PreMarkerAuthorityTestFixture {
@@ -48576,9 +48991,9 @@ mod authority {
             marker_bytes,
             bundle,
         };
-        assert_pre_marker_bundle_rejection(
-            &fixture,
-            PreMarkerAuthorityBundleRejectionCode::CanonicalBytesMismatch,
+        assert_eq!(
+            fixture.verdict(),
+            PreMarkerAuthorityTestVerdict::HostAuthorityRejected
         );
     }
 
@@ -48698,10 +49113,23 @@ mod authority {
 
     #[test]
     fn pre_marker_intent_join_rejects_lease_root_generation_against_intent() {
-        assert_pre_marker_intent_join_rejection(
-            &|_| {},
-            &|_, lease, _| lease["rootGeneration"] = json!(2),
-            PreMarkerAuthorityBundleRejectionCode::LeaseRootGenerationIntentMismatch,
+        // The intent's root generation equals the anchor generation, so a lease root generation
+        // that differs from the intent's also differs from the anchor's. The HostPromotionAuthority
+        // verifier compares the lease with the anchor and refuses it before the pre-marker join
+        // runs; the pre-marker comparison stays as a second guard for the same rule.
+        let fixture =
+            PreMarkerAuthorityTestFixture::new_with_intent_edits(&|_| {}, &|_, lease, _| {
+                lease["rootGeneration"] = json!(2)
+            });
+        assert_eq!(
+            fixture.host.verdict(),
+            HostPromotionAuthorityTestVerdict::AuthorityRejected(
+                HostPromotionAuthorityRejectionCode::LeaseRootGenerationAnchorMismatch
+            )
+        );
+        assert_eq!(
+            fixture.verdict(),
+            PreMarkerAuthorityTestVerdict::HostAuthorityRejected
         );
     }
 
@@ -49075,7 +49503,9 @@ mod authority {
         let mut fixture = HostPromotionAuthorityTestFixture::new();
         fixture.ledger.authority["admissionAuthorityKeyProof"]["role"] =
             Value::String("Runner".to_owned());
-        fixture.resign();
+        // `resign` would re-sign the key proof and restore its role, so only the digest and the
+        // authority signatures are recomputed.
+        fixture.reseal();
         assert_host_promotion_authority_rejection(
             &fixture,
             HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofRoleMismatch,
@@ -49218,6 +49648,219 @@ mod authority {
         );
     }
 
+    /// Builds the default authority fixture, then rebinds its intent and lease with
+    /// `after_digests` applied after their digests are computed. Every authority digest and
+    /// signature, including the AdmissionAuthority key proof, is recomputed afterwards.
+    fn host_promotion_authority_intent_vector(
+        after_digests: &dyn Fn(&mut Value, &mut Value),
+    ) -> HostPromotionAuthorityTestFixture {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        host_promotion_authority_test_bind_intent_and_lease(&mut fixture, after_digests);
+        fixture
+    }
+
+    #[test]
+    fn host_promotion_authority_intent_and_lease_positive_control_accepts() {
+        let fixture = host_promotion_authority_intent_vector(&|_, _| {});
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::Accepted
+        );
+        let verified = fixture.verify().expect("positive control verifies");
+        let lease_bytes = BASE64
+            .decode(
+                fixture.ledger.authority["exclusiveHostLease"]["bytesBase64"]
+                    .as_str()
+                    .expect("lease bytes"),
+            )
+            .expect("lease base64");
+        assert_eq!(
+            verified.intent_and_lease.lease,
+            serde_json::from_slice::<Value>(&lease_bytes).expect("lease JSON")
+        );
+        assert_eq!(
+            verified.intent_and_lease.intent["campaignPromotionIntentSha256"],
+            fixture.ledger.authority["campaignPromotionIntentSha256"]
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_zero_length_intent() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let sample = provisioning_anchor_test_authority(&provisioning_anchor_test_bytes(1));
+        assert_eq!(sample["campaignPromotionIntent"]["byteLength"], json!(0));
+        fixture.ledger.authority["campaignPromotionIntent"] =
+            sample["campaignPromotionIntent"].clone();
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::CampaignPromotionIntentMalformed,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_open_schema_intent() {
+        let fixture = host_promotion_authority_intent_vector(&|intent, _| {
+            intent["undeclaredIntentField"] = json!(true);
+            host_promotion_authority_test_refresh_intent_digest(intent);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::CampaignPromotionIntentMalformed,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_zero_length_lease() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let sample = provisioning_anchor_test_authority(&provisioning_anchor_test_bytes(1));
+        assert_eq!(sample["exclusiveHostLease"]["byteLength"], json!(0));
+        fixture.ledger.authority["exclusiveHostLease"] = sample["exclusiveHostLease"].clone();
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ExclusiveHostLeaseMalformed,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_stale_intent_digest() {
+        // The intent states a digest that is not over its own fields, and the authority repeats
+        // that same stated digest, so only the intent's own digest check can refuse it.
+        let fixture = host_promotion_authority_intent_vector(&|intent, _| {
+            intent["campaignPromotionIntentSha256"] = json!("e".repeat(64));
+        });
+        assert_eq!(
+            fixture.ledger.authority["campaignPromotionIntentSha256"],
+            json!("e".repeat(64))
+        );
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::CampaignPromotionIntentDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_authority_intent_digest_alias() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["campaignPromotionIntentSha256"] = json!("e".repeat(64));
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AuthorityIntentDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_stale_lease_digest() {
+        // The lease states a digest that is not over its own fields and the intent links that
+        // same stated digest, so only the lease's own digest check can refuse it.
+        let fixture = host_promotion_authority_intent_vector(&|intent, lease| {
+            lease["hostLeaseSha256"] = json!("e".repeat(64));
+            intent["exclusiveHostLeaseSha256"] = json!("e".repeat(64));
+            host_promotion_authority_test_refresh_intent_digest(intent);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ExclusiveHostLeaseDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_intent_linking_another_lease() {
+        let fixture = host_promotion_authority_intent_vector(&|intent, _| {
+            intent["exclusiveHostLeaseSha256"] = json!("e".repeat(64));
+            host_promotion_authority_test_refresh_intent_digest(intent);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::IntentExclusiveHostLeaseDigestMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_intent_root_generation_off_anchor() {
+        let fixture = host_promotion_authority_intent_vector(&|intent, _| {
+            intent["rootGeneration"] = json!(2);
+            host_promotion_authority_test_refresh_intent_digest(intent);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::IntentRootGenerationAnchorMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_lease_root_generation_off_anchor() {
+        let fixture = host_promotion_authority_intent_vector(&|intent, lease| {
+            lease["rootGeneration"] = json!(2);
+            host_promotion_authority_test_relink_intent_and_lease(intent, lease);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::LeaseRootGenerationAnchorMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_lease_holder_other_process() {
+        // The holder keeps the subject's machine, boot, node, and host incarnation and differs
+        // only in its process identity, which a comparison of host fields alone would miss.
+        let fixture = host_promotion_authority_intent_vector(&|intent, lease| {
+            lease["holder"]["process"]["hostPid"] = json!(7);
+            host_promotion_authority_test_relink_intent_and_lease(intent, lease);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::LeaseHolderSubjectMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_admission_authority_key_spki_digest() {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.ledger.authority["admissionAuthorityKey"]["spkiSha256"] = json!("e".repeat(64));
+        fixture.resign();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyMalformed,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_key_proof_by_another_key() {
+        // A different AdmissionAuthority key signs the exact registered preimage.
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.sign_admission_authority_key_proof_with(
+            &EnrollmentRecipeTestSubjectKey::ed25519(75),
+            &|_| {},
+        );
+        fixture.reseal();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofKeyMismatch,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_key_proof_over_other_preimage() {
+        // The authority's own AdmissionAuthority key signs, but over a preimage that omits one
+        // registered field, so the proof is not scoped to this authority's enrollment root.
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let key = fixture.admission_authority_key.clone();
+        fixture.sign_admission_authority_key_proof_with(&key, &|preimage| {
+            preimage
+                .as_object_mut()
+                .expect("key proof preimage object")
+                .remove("machineEnrollmentRoot");
+        });
+        fixture.reseal();
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofInvalid,
+        );
+    }
+
     #[test]
     fn host_promotion_authority_falsification_rejects_wrong_schema_or_tag() {
         for field_name in ["schemaVersion", "tag"] {
@@ -49234,8 +49877,8 @@ mod authority {
     }
 
     #[test]
-    fn host_promotion_authority_rejection_code_emitter_audit_reports_fifteen_emitters() {
-        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 15] = [
+    fn host_promotion_authority_rejection_code_emitter_audit_reports_twenty_seven_emitters() {
+        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 27] = [
             HostPromotionAuthorityRejectionCode::RunnerSignatureMissing,
             HostPromotionAuthorityRejectionCode::HostWitnessSignatureMissing,
             HostPromotionAuthorityRejectionCode::RunnerKeyNotEnrolled,
@@ -49251,6 +49894,18 @@ mod authority {
             HostPromotionAuthorityRejectionCode::AuthorityDigestMismatch,
             HostPromotionAuthorityRejectionCode::RunnerSignatureInvalid,
             HostPromotionAuthorityRejectionCode::HostWitnessSignatureInvalid,
+            HostPromotionAuthorityRejectionCode::CampaignPromotionIntentMalformed,
+            HostPromotionAuthorityRejectionCode::ExclusiveHostLeaseMalformed,
+            HostPromotionAuthorityRejectionCode::CampaignPromotionIntentDigestMismatch,
+            HostPromotionAuthorityRejectionCode::AuthorityIntentDigestMismatch,
+            HostPromotionAuthorityRejectionCode::ExclusiveHostLeaseDigestMismatch,
+            HostPromotionAuthorityRejectionCode::IntentExclusiveHostLeaseDigestMismatch,
+            HostPromotionAuthorityRejectionCode::IntentRootGenerationAnchorMismatch,
+            HostPromotionAuthorityRejectionCode::LeaseRootGenerationAnchorMismatch,
+            HostPromotionAuthorityRejectionCode::LeaseHolderSubjectMismatch,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyMalformed,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofKeyMismatch,
+            HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofInvalid,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("struct AcceptedCarrierEpochProjectionV2 {")
@@ -49269,7 +49924,7 @@ mod authority {
             .collect::<BTreeSet<_>>();
         assert_eq!(
             declared.len(),
-            15,
+            27,
             "declared authority rejection-code count drifted"
         );
         for code in ALL_CODES {
