@@ -9693,6 +9693,12 @@ const ROSTER_ROTATION_OLD_ADMISSION_SIGNER_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-bootstrap-roster-rotation-old-admission-signer/v2";
 const ROSTER_ROTATION_NEW_MARKER_CEREMONY_SIGNATURE_DOMAIN: &str =
     "cortexkit-chaos-bootstrap-roster-rotation-new-marker-ceremony/v2";
+// Controller proofs of possession. They prove the recipe's controller key is held by whoever wrote
+// the recipe; they are not authority signatures and count toward no roster threshold.
+const ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-genesis-controller-pop/v2";
+const ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-bootstrap-roster-rotation-new-controller-pop/v2";
 const CONTROL_ROOT_POLICY: &str = "CampaignControlRootsTwoOfTwoPlusNewMarkerCeremony/v2";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -12695,7 +12701,21 @@ struct VerifiedBootstrapTrustRoster {
     campaign_ca: VerifiedBootstrapControlRoot,
     admission_signer: VerifiedBootstrapControlRoot,
     admission_roots: Vec<VerifiedBootstrapControlRoot>,
+    // The controller of the latest verified roster record only. Genesis sets it and each verified
+    // rotation replaces it. Unlike `admission_roots`, no earlier controller is kept, because a
+    // control envelope signed by a rotated-out controller must not verify. Read it through
+    // `current_controller`.
+    controller: VerifiedBootstrapControlRoot,
     carrier_sha256: String,
+}
+
+impl VerifiedBootstrapTrustRoster {
+    /// The campaign controller's action-signing root named by the current roster. No production path
+    /// verifies controller-signed control envelopes yet; when one does, this is the only controller
+    /// key it may trust.
+    fn current_controller(&self) -> &TrustedBootstrapKey {
+        &self.controller
+    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -15026,9 +15046,36 @@ fn bootstrap_control_roots_are_duplicate(
         || campaign_ca.spki_sha256 == admission_signer.spki_sha256
 }
 
+// Controller, CampaignCa and AdmissionSigner are non-interchangeable roles, so one key may not hold
+// two of them in the same roster record. Each pair is compared separately so a refusal names the
+// root the controller collides with.
+fn require_distinct_controller_root(
+    controller: &VerifiedBootstrapControlRoot,
+    campaign_ca: &VerifiedBootstrapControlRoot,
+    admission_signer: &VerifiedBootstrapControlRoot,
+) -> Result<(), BootstrapTrustRosterRejection> {
+    if bootstrap_control_roots_are_duplicate(campaign_ca, controller) {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
+            "controller and campaign CA must be distinct public keys",
+        ));
+    }
+    if bootstrap_control_roots_are_duplicate(admission_signer, controller) {
+        return Err(trust_roster_rejection(
+            BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
+            "controller and admission signer must be distinct public keys",
+        ));
+    }
+    Ok(())
+}
+
+// The roster digest covers all three control roots. Downstream records name the roster only by
+// `rosterSha256` (through `CampaignScopeV2`), so two rosters that differ only in their controller
+// must not share one digest.
 fn expected_roster_digest(
     campaign_ca: &Value,
     admission_signer: &Value,
+    controller: &Value,
     policy: &str,
 ) -> Result<String, BootstrapTrustRosterRejection> {
     trust_roster_domain_digest(
@@ -15036,6 +15083,7 @@ fn expected_roster_digest(
         &json!({
             "campaignCa": campaign_ca,
             "admissionSigner": admission_signer,
+            "controller": controller,
             "policy": policy,
         }),
         BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
@@ -15436,17 +15484,21 @@ fn verify_bootstrap_trust_roster_genesis(
     })?;
     let campaign_ca = parse_bootstrap_control_root(campaign_ca_value, "CampaignCa")?;
     let admission_signer = parse_bootstrap_control_root(admission_signer_value, "AdmissionSigner")?;
-    // The controller root is parsed for shape, role, algorithm and SPKI only. Nothing yet checks its
-    // possession signature or its distinctness from the other two roots, and the verified roster
-    // does not carry it, so no caller can trust a controller key from this recipe.
-    parse_bootstrap_control_root(controller_value, "Controller")?;
+    // Parsing under the Controller role refuses any other role and any algorithm but Ed25519.
+    let controller = parse_bootstrap_control_root(controller_value, "Controller")?;
     if bootstrap_control_roots_are_duplicate(&campaign_ca, &admission_signer) {
         return Err(trust_roster_rejection(
             BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
             "campaign CA and admission signer must be distinct public keys",
         ));
     }
-    let roster_sha256 = expected_roster_digest(campaign_ca_value, admission_signer_value, policy)?;
+    require_distinct_controller_root(&controller, &campaign_ca, &admission_signer)?;
+    let roster_sha256 = expected_roster_digest(
+        campaign_ca_value,
+        admission_signer_value,
+        controller_value,
+        policy,
+    )?;
     if trust_roster_text(
         recipe,
         "rosterSha256",
@@ -15493,7 +15545,7 @@ fn verify_bootstrap_trust_roster_genesis(
         "admissionSignerSignature",
         BootstrapTrustRosterRejectionCode::MissingAdmissionSignerSignature,
     )?;
-    required_trust_roster_signature(
+    let controller_pop_signature = required_trust_roster_signature(
         recipe,
         "controllerPopSignature",
         BootstrapTrustRosterRejectionCode::MissingControllerPopSignature,
@@ -15522,6 +15574,17 @@ fn verify_bootstrap_trust_roster_genesis(
         &admission_signer,
         &trust_roster_signature_preimage(
             ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
+    // The controller's proof of possession covers the same preimage as the two authority signatures
+    // under its own domain. It proves the controller key is held; it authorizes nothing, and the
+    // 2-of-2 above stays the only genesis authority.
+    verify_control_root_signature(
+        controller_pop_signature,
+        &controller,
+        &trust_roster_signature_preimage(
+            ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
             &signed_recipe,
         )?,
     )?;
@@ -15554,6 +15617,7 @@ fn verify_bootstrap_trust_roster_genesis(
         campaign_ca,
         admission_roots: vec![admission_signer.clone()],
         admission_signer,
+        controller,
         carrier_sha256: carrier_sha256.to_owned(),
     })
 }
@@ -15618,7 +15682,7 @@ fn verify_bootstrap_trust_roster_rotation(
         "newMarkerCeremonySignature",
         BootstrapTrustRosterRejectionCode::MissingNewMarkerCeremonySignature,
     )?;
-    required_trust_roster_signature(
+    let new_controller_pop_signature = required_trust_roster_signature(
         recipe,
         "newControllerPopSignature",
         BootstrapTrustRosterRejectionCode::MissingNewControllerPopSignature,
@@ -15718,16 +15782,20 @@ fn verify_bootstrap_trust_roster_rotation(
     })?;
     let campaign_ca = parse_bootstrap_control_root(campaign_ca_value, "CampaignCa")?;
     let admission_signer = parse_bootstrap_control_root(admission_signer_value, "AdmissionSigner")?;
-    // As at genesis, the new controller root is parsed for shape only: its possession signature
-    // and distinctness are not checked yet, and the verified roster does not carry it.
-    parse_bootstrap_control_root(controller_value, "Controller")?;
+    let controller = parse_bootstrap_control_root(controller_value, "Controller")?;
     if bootstrap_control_roots_are_duplicate(&campaign_ca, &admission_signer) {
         return Err(trust_roster_rejection(
             BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
             "new campaign CA and admission signer must be distinct public keys",
         ));
     }
-    let roster_sha256 = expected_roster_digest(campaign_ca_value, admission_signer_value, policy)?;
+    require_distinct_controller_root(&controller, &campaign_ca, &admission_signer)?;
+    let roster_sha256 = expected_roster_digest(
+        campaign_ca_value,
+        admission_signer_value,
+        controller_value,
+        policy,
+    )?;
     if trust_roster_text(
         recipe,
         "newRosterSha256",
@@ -15798,9 +15866,20 @@ fn verify_bootstrap_trust_roster_rotation(
             &signed_recipe,
         )?,
     )?;
+    // The new controller proves possession of its key. The old controller signs nothing here, so
+    // losing it never blocks rotation, and this proof is not one of the rotation's authorities.
+    verify_control_root_signature(
+        new_controller_pop_signature,
+        &controller,
+        &trust_roster_signature_preimage(
+            ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            &signed_recipe,
+        )?,
+    )?;
 
     let mut admission_roots = prior.admission_roots;
     admission_roots.push(admission_signer.clone());
+    // `prior.controller` is dropped here: the new controller replaces it rather than joining a list.
     Ok(VerifiedBootstrapTrustRoster {
         roster_version: expected_version,
         active_marker_digest: active_marker_digest.to_owned(),
@@ -15808,6 +15887,7 @@ fn verify_bootstrap_trust_roster_rotation(
         campaign_ca,
         admission_signer,
         admission_roots,
+        controller,
         carrier_sha256: carrier_sha256.to_owned(),
     })
 }
@@ -50170,14 +50250,6 @@ mod authority {
         })
     }
 
-    // The production trust-roster verifier does not check controller possession signatures yet, so
-    // these two signature domains are defined only for tests. Test recipes still carry correctly
-    // signed proofs so that they remain valid once that check is added.
-    const TEST_ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN: &str =
-        "cortexkit-chaos-bootstrap-roster-genesis-controller-pop/v2";
-    const TEST_ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN: &str =
-        "cortexkit-chaos-bootstrap-roster-rotation-new-controller-pop/v2";
-
     fn trust_roster_test_digest(domain: &str, value: &Value) -> String {
         bootstrap_epoch_test_domain_digest(domain, value)
     }
@@ -50185,6 +50257,7 @@ mod authority {
     fn trust_roster_test_roster_digest(
         campaign_ca: &Value,
         admission_signer: &Value,
+        controller: &Value,
         policy: &str,
     ) -> String {
         trust_roster_test_digest(
@@ -50192,9 +50265,62 @@ mod authority {
             &json!({
                 "campaignCa": campaign_ca,
                 "admissionSigner": admission_signer,
+                "controller": controller,
                 "policy": policy,
             }),
         )
+    }
+
+    /// How a test roster recipe carries its controller root and the root's proof of possession. The
+    /// recipe builders recompute the roster digest, recipe digest and every signature around
+    /// whatever this names, so a recipe built from a non-default value differs from a valid one in
+    /// that value alone.
+    struct TrustRosterTestController {
+        root: Value,
+        /// Key that signs the possession proof; `None` leaves the proof out of the recipe.
+        pop_signer: Option<SigningKey>,
+        pop_domain: &'static str,
+        /// Role, key and algorithm fields the proof claims; `None` copies them from `root`.
+        pop_metadata: Option<Value>,
+    }
+
+    impl TrustRosterTestController {
+        fn genesis(keys: &TrustRosterTestKeys) -> Self {
+            Self {
+                root: trust_roster_test_control_root(
+                    &keys.controller,
+                    "Controller",
+                    "controller-1",
+                ),
+                pop_signer: Some(keys.controller.clone()),
+                pop_domain: ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
+                pop_metadata: None,
+            }
+        }
+
+        fn rotation(keys: &TrustRosterTestKeys) -> Self {
+            Self {
+                root: trust_roster_test_control_root(
+                    &keys.new_controller,
+                    "Controller",
+                    "controller-2",
+                ),
+                pop_signer: Some(keys.new_controller.clone()),
+                pop_domain: ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN,
+                pop_metadata: None,
+            }
+        }
+
+        fn root_field_mut(&mut self) -> &mut Map<String, Value> {
+            self.root.as_object_mut().expect("controller root object")
+        }
+
+        fn pop_signature(&self, signed_recipe: &Value) -> Option<Value> {
+            let metadata = self.pop_metadata.as_ref().unwrap_or(&self.root);
+            self.pop_signer.as_ref().map(|signer| {
+                trust_roster_test_signature(signer, metadata, self.pop_domain, signed_recipe)
+            })
+        }
     }
 
     fn trust_roster_test_marker() -> VerifiedLocalActiveCampaignMarker {
@@ -50218,6 +50344,18 @@ mod authority {
         keys: &TrustRosterTestKeys,
         active_marker_digest: &str,
     ) -> Value {
+        trust_roster_test_genesis_recipe_with_controller(
+            keys,
+            active_marker_digest,
+            &TrustRosterTestController::genesis(keys),
+        )
+    }
+
+    fn trust_roster_test_genesis_recipe_with_controller(
+        keys: &TrustRosterTestKeys,
+        active_marker_digest: &str,
+        controller: &TrustRosterTestController,
+    ) -> Value {
         let campaign_ca =
             trust_roster_test_control_root(&keys.old_campaign_ca, "CampaignCa", "campaign-ca-1");
         let admission_signer = trust_roster_test_control_root(
@@ -50225,10 +50363,12 @@ mod authority {
             "AdmissionSigner",
             "admission-signer-1",
         );
-        let controller =
-            trust_roster_test_control_root(&keys.controller, "Controller", "controller-1");
-        let roster_sha256 =
-            trust_roster_test_roster_digest(&campaign_ca, &admission_signer, CONTROL_ROOT_POLICY);
+        let roster_sha256 = trust_roster_test_roster_digest(
+            &campaign_ca,
+            &admission_signer,
+            &controller.root,
+            CONTROL_ROOT_POLICY,
+        );
         let mut recipe = json!({
             "schemaVersion": "chaos.bootstrap-trust-roster-genesis-recipe/v2",
             "tag": "BootstrapTrustRosterGenesisRecipe",
@@ -50236,7 +50376,7 @@ mod authority {
             "rosterVersion": 1,
             "campaignCa": campaign_ca,
             "admissionSigner": admission_signer,
-            "controller": controller,
+            "controller": controller.root,
             "policy": CONTROL_ROOT_POLICY,
             "observedPriorRosterReceipt": null,
             "observedPriorRosterHead": {
@@ -50266,19 +50406,16 @@ mod authority {
             ROSTER_GENESIS_ADMISSION_SIGNER_SIGNATURE_DOMAIN,
             &signed_recipe,
         );
-        let controller_pop_signature = trust_roster_test_signature(
-            &keys.controller,
-            recipe.get("controller").expect("controller root"),
-            TEST_ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
-            &signed_recipe,
-        );
+        let controller_pop_signature = controller.pop_signature(&signed_recipe);
         let object = recipe.as_object_mut().expect("genesis recipe object");
         object.insert("campaignCaSignature".to_owned(), campaign_signature);
         object.insert("admissionSignerSignature".to_owned(), admission_signature);
-        object.insert(
-            "controllerPopSignature".to_owned(),
-            controller_pop_signature,
-        );
+        if let Some(controller_pop_signature) = controller_pop_signature {
+            object.insert(
+                "controllerPopSignature".to_owned(),
+                controller_pop_signature,
+            );
+        }
         recipe
     }
 
@@ -50303,11 +50440,12 @@ mod authority {
         canonical_value(&wrapper).into_bytes()
     }
 
-    fn trust_roster_test_rotation_recipe(
+    fn trust_roster_test_rotation_recipe_with_controller(
         keys: &TrustRosterTestKeys,
         active_marker_digest: &str,
         genesis_recipe: &Value,
         genesis_frame: &[u8],
+        new_controller: &TrustRosterTestController,
     ) -> Value {
         let fixture_wrapper =
             bootstrap_epoch_test_wrapper(&bootstrap_epoch_fixture("roster-rotation"));
@@ -50327,11 +50465,10 @@ mod authority {
             "AdmissionSigner",
             "admission-signer-2",
         );
-        let new_controller =
-            trust_roster_test_control_root(&keys.new_controller, "Controller", "controller-2");
         let new_roster_sha256 = trust_roster_test_roster_digest(
             &new_campaign_ca,
             &new_admission_signer,
+            &new_controller.root,
             CONTROL_ROOT_POLICY,
         );
         let old_roster_sha256 = genesis_recipe
@@ -50354,7 +50491,7 @@ mod authority {
             "newActiveMarkerDigest": active_marker_digest,
             "newCampaignCa": new_campaign_ca,
             "newAdmissionSigner": new_admission_signer,
-            "newController": new_controller,
+            "newController": new_controller.root,
             "newPolicy": CONTROL_ROOT_POLICY,
             "newRosterSha256": new_roster_sha256,
             "observedPriorRosterReceipt": fixture_recipe
@@ -50400,12 +50537,7 @@ mod authority {
             ROSTER_ROTATION_NEW_MARKER_CEREMONY_SIGNATURE_DOMAIN,
             &signed_recipe,
         );
-        let new_controller_pop_signature = trust_roster_test_signature(
-            &keys.new_controller,
-            recipe.get("newController").expect("new controller root"),
-            TEST_ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN,
-            &signed_recipe,
-        );
+        let new_controller_pop_signature = new_controller.pop_signature(&signed_recipe);
         let object = recipe.as_object_mut().expect("rotation recipe object");
         object.insert("oldCampaignCaSignature".to_owned(), old_campaign_signature);
         object.insert(
@@ -50413,10 +50545,12 @@ mod authority {
             old_admission_signature,
         );
         object.insert("newMarkerCeremonySignature".to_owned(), marker_signature);
-        object.insert(
-            "newControllerPopSignature".to_owned(),
-            new_controller_pop_signature,
-        );
+        if let Some(new_controller_pop_signature) = new_controller_pop_signature {
+            object.insert(
+                "newControllerPopSignature".to_owned(),
+                new_controller_pop_signature,
+            );
+        }
         recipe
     }
 
@@ -50467,9 +50601,29 @@ mod authority {
         keys: TrustRosterTestKeys,
         with_rotation: bool,
     ) -> TrustRosterTestFixture {
+        let genesis_controller = TrustRosterTestController::genesis(&keys);
+        let rotation_controller = with_rotation.then(|| TrustRosterTestController::rotation(&keys));
+        trust_roster_test_fixture_with_controllers(
+            &keys,
+            &genesis_controller,
+            rotation_controller.as_ref(),
+        )
+    }
+
+    /// Builds a genesis, and a rotation when `rotation_controller` is given, around the named
+    /// controller roots and possession proofs, with every digest and signature recomputed.
+    fn trust_roster_test_fixture_with_controllers(
+        keys: &TrustRosterTestKeys,
+        genesis_controller: &TrustRosterTestController,
+        rotation_controller: Option<&TrustRosterTestController>,
+    ) -> TrustRosterTestFixture {
         let active_marker = trust_roster_test_marker();
         let active_marker_digest = active_marker.active_marker_digest.clone();
-        let genesis_recipe = trust_roster_test_genesis_recipe(&keys, &active_marker_digest);
+        let genesis_recipe = trust_roster_test_genesis_recipe_with_controller(
+            keys,
+            &active_marker_digest,
+            genesis_controller,
+        );
         let genesis_frame = trust_roster_test_frame("roster", &genesis_recipe);
         let mut prior = bootstrap_epoch_prior_frames();
         let genesis_index = prior
@@ -50477,12 +50631,13 @@ mod authority {
             .position(|frame| bootstrap_epoch_test_frame_kind(frame) == "RosterRecord")
             .expect("genesis roster position");
         prior[genesis_index] = genesis_frame.clone();
-        if with_rotation {
-            let rotation_recipe = trust_roster_test_rotation_recipe(
-                &keys,
+        if let Some(rotation_controller) = rotation_controller {
+            let rotation_recipe = trust_roster_test_rotation_recipe_with_controller(
+                keys,
                 &active_marker_digest,
                 &genesis_recipe,
                 &genesis_frame,
+                rotation_controller,
             );
             prior.insert(
                 genesis_index + 1,
@@ -50495,7 +50650,7 @@ mod authority {
         TrustRosterTestFixture {
             accumulated,
             active_marker,
-            marker_ceremony_key: trust_roster_test_marker_key(&keys),
+            marker_ceremony_key: trust_roster_test_marker_key(keys),
         }
     }
 
@@ -51045,8 +51200,9 @@ mod authority {
 
         let campaign = object.get("campaignCa").expect("campaign root");
         let admission = object.get("admissionSigner").expect("admission root");
+        let controller = object.get("controller").expect("controller root");
         let roster_sha256 =
-            trust_roster_test_roster_digest(campaign, admission, CONTROL_ROOT_POLICY);
+            trust_roster_test_roster_digest(campaign, admission, controller, CONTROL_ROOT_POLICY);
         object.insert("rosterSha256".to_owned(), roster_sha256.into());
         let mut digest_fields = object.clone();
         digest_fields.remove("rosterGenesisRecipeSha256");
@@ -51077,7 +51233,7 @@ mod authority {
         let controller_pop_signature = trust_roster_test_signature(
             &TrustRosterTestKeys::fixed().controller,
             signed_recipe.get("controller").expect("controller root"),
-            TEST_ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
             &signed_recipe,
         );
         object.insert("campaignCaSignature".to_owned(), campaign_signature);
@@ -54262,6 +54418,11 @@ mod authority {
                 campaign_ca,
                 admission_signer: admission_root.clone(),
                 admission_roots: vec![admission_root.clone()],
+                controller: hello_test_control_root(trusted_key(
+                    "Controller",
+                    "branch-controller",
+                    &test_signing_key(204),
+                )),
                 carrier_sha256: "33".repeat(32),
             },
             admission_root,
@@ -55241,6 +55402,11 @@ mod authority {
                 campaign_ca,
                 admission_signer: admission_signer.clone(),
                 admission_roots: vec![admission_signer],
+                controller: hello_test_control_root(trusted_key(
+                    "Controller",
+                    "hello-controller",
+                    &test_signing_key(85),
+                )),
                 carrier_sha256: "13".repeat(32),
             },
         };
@@ -57050,6 +57216,13 @@ mod authority {
         |recipe| {
             trust_roster_test_nested_object_mut(recipe, "controller")
                 .insert("keyId".to_owned(), "controller-substituted".into());
+            // The roster digest also covers the controller and is checked first, so it is
+            // recomputed here to leave the recipe digest as the only stale value.
+            trust_roster_test_refresh_roster_digest(
+                recipe,
+                ["campaignCa", "admissionSigner", "controller", "policy"],
+                "rosterSha256",
+            );
         }
     );
 
@@ -57116,8 +57289,461 @@ mod authority {
         |recipe| {
             trust_roster_test_nested_object_mut(recipe, "newController")
                 .insert("keyId".to_owned(), "controller-substituted".into());
+            trust_roster_test_refresh_roster_digest(
+                recipe,
+                [
+                    "newCampaignCa",
+                    "newAdmissionSigner",
+                    "newController",
+                    "newPolicy",
+                ],
+                "newRosterSha256",
+            );
         }
     );
+
+    fn trust_roster_test_refresh_roster_digest(
+        recipe: &mut Map<String, Value>,
+        [campaign_ca, admission_signer, controller, policy]: [&str; 4],
+        digest_field: &str,
+    ) {
+        let roster_sha256 = trust_roster_test_roster_digest(
+            &recipe[campaign_ca],
+            &recipe[admission_signer],
+            &recipe[controller],
+            recipe[policy].as_str().expect("roster policy"),
+        );
+        recipe.insert(digest_field.to_owned(), roster_sha256.into());
+    }
+
+    /// Verifies a genesis, and a rotation when one is named, built around the given controller
+    /// specifications. It calls the genesis and rotation verifiers directly so that each vector
+    /// reaches the semantic check it targets rather than stopping at the frame schema.
+    fn trust_roster_test_verify_controllers(
+        genesis_controller: &TrustRosterTestController,
+        rotation_controller: Option<&TrustRosterTestController>,
+    ) -> Result<VerifiedBootstrapTrustRoster, BootstrapTrustRosterRejectionCode> {
+        let keys = TrustRosterTestKeys::fixed();
+        let active_marker = trust_roster_test_marker();
+        let active_marker_digest = active_marker.active_marker_digest.clone();
+        let genesis_recipe = trust_roster_test_genesis_recipe_with_controller(
+            &keys,
+            &active_marker_digest,
+            genesis_controller,
+        );
+        let genesis_frame = trust_roster_test_frame("roster", &genesis_recipe);
+        let genesis = verify_bootstrap_trust_roster_genesis(
+            &genesis_recipe,
+            &bootstrap_epoch_test_hash(canonical_value(&genesis_recipe).as_bytes()),
+            &active_marker,
+        )
+        .map_err(|rejection| rejection.code)?;
+        let Some(rotation_controller) = rotation_controller else {
+            return Ok(genesis);
+        };
+        let rotation_recipe = trust_roster_test_rotation_recipe_with_controller(
+            &keys,
+            &active_marker_digest,
+            &genesis_recipe,
+            &genesis_frame,
+            rotation_controller,
+        );
+        verify_bootstrap_trust_roster_rotation(
+            genesis,
+            &rotation_recipe,
+            &bootstrap_epoch_test_hash(canonical_value(&rotation_recipe).as_bytes()),
+            &active_marker_digest,
+            &trust_roster_test_marker_key(&keys),
+        )
+        .map_err(|rejection| rejection.code)
+    }
+
+    fn trust_roster_test_controller_root_from_key(signing_key: &SigningKey) -> Value {
+        trust_roster_test_control_root(signing_key, "Controller", "controller-1")
+    }
+
+    // Positive controls for every controller vector below: the same builder with its default
+    // controller accepts, and the verified roster carries that controller as the current one.
+    #[test]
+    fn trust_roster_controller_builder_accepts_valid_genesis_and_rotation() {
+        let keys = TrustRosterTestKeys::fixed();
+        let genesis =
+            trust_roster_test_verify_controllers(&TrustRosterTestController::genesis(&keys), None)
+                .expect("valid genesis verifies through the controller builder");
+        assert_eq!(genesis.current_controller().role, "Controller");
+        assert_eq!(genesis.current_controller().key_id, "controller-1");
+        assert_eq!(
+            genesis.current_controller().spki_der,
+            trust_roster_test_spki(&keys.controller)
+        );
+        let rotated = trust_roster_test_verify_controllers(
+            &TrustRosterTestController::genesis(&keys),
+            Some(&TrustRosterTestController::rotation(&keys)),
+        )
+        .expect("valid rotation verifies through the controller builder");
+        assert_eq!(rotated.current_controller().key_id, "controller-2");
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_with_campaign_ca_role() {
+        let keys = TrustRosterTestKeys::fixed();
+        let mut controller = TrustRosterTestController::genesis(&keys);
+        controller
+            .root_field_mut()
+            .insert("role".to_owned(), "CampaignCa".into());
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_new_controller_with_campaign_ca_role() {
+        let keys = TrustRosterTestKeys::fixed();
+        let mut controller = TrustRosterTestController::rotation(&keys);
+        controller
+            .root_field_mut()
+            .insert("role".to_owned(), "CampaignCa".into());
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution)
+        );
+    }
+
+    // The controller root names a real P-256 key with its matching algorithm, so only the
+    // Controller role's Ed25519 restriction can refuse it.
+    fn trust_roster_test_p256_controller(
+        base: TrustRosterTestController,
+    ) -> TrustRosterTestController {
+        let spki = trust_roster_test_p256_spki(&trust_roster_test_p256_signing_key());
+        let mut controller = base;
+        let root = controller.root_field_mut();
+        root.insert("algorithm".to_owned(), "EcdsaP256Sha256LowS".into());
+        root.insert("spkiDerBase64".to_owned(), BASE64.encode(&spki).into());
+        root.insert(
+            "spkiSha256".to_owned(),
+            bootstrap_epoch_test_hash(&spki).into(),
+        );
+        controller
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_p256_controller() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller =
+            trust_roster_test_p256_controller(TrustRosterTestController::genesis(&keys));
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_p256_new_controller() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller =
+            trust_roster_test_p256_controller(TrustRosterTestController::rotation(&keys));
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch)
+        );
+    }
+
+    // A controller holding another root's key, with a possession proof that key really signed.
+    fn trust_roster_test_controller_reusing(
+        signing_key: &SigningKey,
+        base: TrustRosterTestController,
+    ) -> TrustRosterTestController {
+        TrustRosterTestController {
+            root: trust_roster_test_controller_root_from_key(signing_key),
+            pop_signer: Some(signing_key.clone()),
+            ..base
+        }
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_sharing_the_campaign_ca_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = trust_roster_test_controller_reusing(
+            &keys.old_campaign_ca,
+            TrustRosterTestController::genesis(&keys),
+        );
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::DuplicateControlRootKey)
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_sharing_the_admission_signer_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = trust_roster_test_controller_reusing(
+            &keys.old_admission_signer,
+            TrustRosterTestController::genesis(&keys),
+        );
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::DuplicateControlRootKey)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_new_controller_sharing_the_new_campaign_ca_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = trust_roster_test_controller_reusing(
+            &keys.new_campaign_ca,
+            TrustRosterTestController::rotation(&keys),
+        );
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::DuplicateControlRootKey)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_new_controller_sharing_the_new_admission_signer_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = trust_roster_test_controller_reusing(
+            &keys.new_admission_signer,
+            TrustRosterTestController::rotation(&keys),
+        );
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::DuplicateControlRootKey)
+        );
+    }
+
+    fn trust_roster_test_unrelated_key() -> SigningKey {
+        SigningKey::from_bytes(&[38; 32])
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_pop_signed_by_another_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = TrustRosterTestController {
+            pop_signer: Some(trust_roster_test_unrelated_key()),
+            ..TrustRosterTestController::genesis(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_new_controller_pop_signed_by_another_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        // The old controller is the most plausible wrong signer: it signs nothing in a rotation.
+        let controller = TrustRosterTestController {
+            pop_signer: Some(keys.controller.clone()),
+            ..TrustRosterTestController::rotation(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_pop_over_the_rotation_domain() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = TrustRosterTestController {
+            pop_domain: ROSTER_ROTATION_NEW_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            ..TrustRosterTestController::genesis(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_new_controller_pop_over_the_genesis_domain() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = TrustRosterTestController {
+            pop_domain: ROSTER_GENESIS_CONTROLLER_POP_SIGNATURE_DOMAIN,
+            ..TrustRosterTestController::rotation(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_pop_over_an_authority_domain() {
+        let keys = TrustRosterTestKeys::fixed();
+        // A controller signature made for the CampaignCa slot must not double as possession.
+        let controller = TrustRosterTestController {
+            pop_domain: ROSTER_GENESIS_CAMPAIGN_CA_SIGNATURE_DOMAIN,
+            ..TrustRosterTestController::genesis(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::SignatureVerificationFailed)
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_controller_pop_naming_another_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let mut controller = TrustRosterTestController::genesis(&keys);
+        controller.pop_metadata = Some(trust_roster_test_controller_root_from_key(
+            &trust_roster_test_unrelated_key(),
+        ));
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_new_controller_pop_naming_another_key() {
+        let keys = TrustRosterTestKeys::fixed();
+        let mut controller = TrustRosterTestController::rotation(&keys);
+        controller.pop_metadata =
+            Some(trust_roster_test_controller_root_from_key(&keys.controller));
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch)
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_refuses_missing_controller_pop() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = TrustRosterTestController {
+            pop_signer: None,
+            ..TrustRosterTestController::genesis(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(&controller, None).err(),
+            Some(BootstrapTrustRosterRejectionCode::MissingControllerPopSignature)
+        );
+    }
+
+    #[test]
+    fn trust_roster_rotation_refuses_missing_new_controller_pop() {
+        let keys = TrustRosterTestKeys::fixed();
+        let controller = TrustRosterTestController {
+            pop_signer: None,
+            ..TrustRosterTestController::rotation(&keys)
+        };
+        assert_eq!(
+            trust_roster_test_verify_controllers(
+                &TrustRosterTestController::genesis(&keys),
+                Some(&controller)
+            )
+            .err(),
+            Some(BootstrapTrustRosterRejectionCode::MissingNewControllerPopSignature)
+        );
+    }
+
+    #[test]
+    fn trust_roster_genesis_digest_distinguishes_rosters_differing_only_in_controller() {
+        let keys = TrustRosterTestKeys::fixed();
+        let first =
+            trust_roster_test_verify_controllers(&TrustRosterTestController::genesis(&keys), None)
+                .expect("genesis with the default controller verifies");
+        let other_key = trust_roster_test_unrelated_key();
+        let second = trust_roster_test_verify_controllers(
+            &TrustRosterTestController {
+                root: trust_roster_test_controller_root_from_key(&other_key),
+                pop_signer: Some(other_key),
+                ..TrustRosterTestController::genesis(&keys)
+            },
+            None,
+        )
+        .expect("genesis with another controller verifies");
+        assert_eq!(first.campaign_ca.spki_der, second.campaign_ca.spki_der);
+        assert_eq!(
+            first.admission_signer.spki_der,
+            second.admission_signer.spki_der
+        );
+        assert_eq!(
+            first.current_controller().key_id,
+            second.current_controller().key_id
+        );
+        assert_ne!(
+            first.current_controller().spki_der,
+            second.current_controller().spki_der
+        );
+        assert_ne!(first.roster_sha256, second.roster_sha256);
+    }
+
+    #[test]
+    fn trust_roster_rotation_digest_distinguishes_rosters_differing_only_in_new_controller() {
+        let keys = TrustRosterTestKeys::fixed();
+        let genesis = TrustRosterTestController::genesis(&keys);
+        let first = trust_roster_test_verify_controllers(
+            &genesis,
+            Some(&TrustRosterTestController::rotation(&keys)),
+        )
+        .expect("rotation with the default new controller verifies");
+        let other_key = trust_roster_test_unrelated_key();
+        let second = trust_roster_test_verify_controllers(
+            &genesis,
+            Some(&TrustRosterTestController {
+                root: trust_roster_test_control_root(&other_key, "Controller", "controller-2"),
+                pop_signer: Some(other_key),
+                ..TrustRosterTestController::rotation(&keys)
+            }),
+        )
+        .expect("rotation with another new controller verifies");
+        assert_eq!(first.campaign_ca.spki_der, second.campaign_ca.spki_der);
+        assert_ne!(
+            first.current_controller().spki_der,
+            second.current_controller().spki_der
+        );
+        assert_ne!(first.roster_sha256, second.roster_sha256);
+    }
+
+    #[test]
+    fn trust_roster_rotation_replaces_the_current_controller() {
+        let keys = TrustRosterTestKeys::fixed();
+        let old_controller_spki = trust_roster_test_spki(&keys.controller);
+        let new_controller_spki = trust_roster_test_spki(&keys.new_controller);
+        let genesis =
+            trust_roster_test_verify_controllers(&TrustRosterTestController::genesis(&keys), None)
+                .expect("genesis verifies");
+        assert_eq!(genesis.current_controller().spki_der, old_controller_spki);
+        let rotated = trust_roster_test_verify_controllers(
+            &TrustRosterTestController::genesis(&keys),
+            Some(&TrustRosterTestController::rotation(&keys)),
+        )
+        .expect("rotation verifies");
+        assert_eq!(rotated.current_controller().spki_der, new_controller_spki);
+        assert_ne!(rotated.current_controller().spki_der, old_controller_spki);
+        assert_eq!(rotated.current_controller().key_id, "controller-2");
+    }
     trust_roster_mutation_test!(
         trust_roster_rotation_names_duplicate_control_root_key,
         rotation = true,
