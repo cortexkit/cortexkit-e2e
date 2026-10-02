@@ -7178,7 +7178,7 @@ mod verified_pre_marker_authority {
         env!("CARGO_MANIFEST_DIR"),
         "/../../src/chaos/schema/aimock-bootstrap-v2/exclusive-host-promotion-lease.v2.schema.json"
     ));
-    /// CampaignPromotionIntentV2's decoded cap.
+    /// Maximum decoded byte length of a CampaignPromotionIntentV2 (its 16 KiB schema cap).
     const MAX_CAMPAIGN_PROMOTION_INTENT_BYTES: usize = 16 * 1024;
 
     #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -48484,8 +48484,10 @@ mod authority {
 
     #[test]
     fn pre_marker_intent_join_rejects_authority_without_intent_bytes() {
-        // The schema sample authority carries zero-length intent and lease bytes, which the
-        // verifier must now decode rather than ignore.
+        // Without `pre_marker_test_bind_campaign_intent`, the HostPromotionAuthority test fixture
+        // keeps the zero-length intent and lease byte fields of its schema sample. The
+        // HostPromotionAuthority verifier accepts them, so this checks that the pre-marker verifier
+        // decodes those bytes and rejects them instead of ignoring them.
         let host = HostPromotionAuthorityTestFixture::new();
         let marker_bytes = active_campaign_marker_test_bytes("campaign");
         let bundle = pre_marker_test_bundle_value(&host, &marker_bytes);
@@ -48601,8 +48603,9 @@ mod authority {
 
     #[test]
     fn pre_marker_intent_join_rejects_lease_host_incarnation_against_intent() {
-        // The marker also states the host incarnation and must keep equalling the intent, so the
-        // lease and the subject move together: only the lease-to-intent join can refuse this.
+        // The marker's host incarnation still equals the intent's, and the lease and the subject
+        // change together so the lease still equals the subject. The only remaining mismatch is the
+        // lease's host incarnation against the intent's, which this test checks is rejected.
         assert_pre_marker_intent_join_rejection(
             &|_| {},
             &|_, lease, subject| {
