@@ -267,9 +267,20 @@ jobs:
             --output "$SIBLING_LEDGER_CURRENT" \
             --summary "$GITHUB_STEP_SUMMARY"
 
+      # Two toolchains. cortexkit-e2e's own crate stays on the reviewed 1.96.0 that its
+      # rust-toolchain.toml names, which rustup selects inside that directory. The siblings
+      # sit beside it, outside that file's reach, and build with the default toolchain. They
+      # float on their default branches, and each sets its own minimum Rust version (callosum
+      # moved to 1.99 on 2026-10-02 and stopped building under 1.96.0), so the default is
+      # stable: it floats with them, and their minimums cannot exceed it. The stable step comes
+      # last because the action makes the toolchain it installs the default.
       - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
         with:
           toolchain: 1.96.0
+
+      - uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; floating stable for the siblings
+        with:
+          toolchain: stable
 
       # ck-subc (from the subc-core package) is the daemon the rig supervises.
       #
