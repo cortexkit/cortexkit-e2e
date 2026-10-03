@@ -4,7 +4,7 @@ use std::io::Write;
 use std::os::unix::net::UnixStream;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::time::Duration;
 
 use crate::aimock_v3_transport::{AUTHORITY_PROBE_SOCKET, SecureProbeListener};
@@ -70,10 +70,12 @@ impl AuthorityLifecyclePhase {
     }
 }
 
-/// The lifecycle and probe server share this cell, so a reply cannot observe a separately maintained readiness projection.
+/// The lifecycle and probe server share the authoritative phase. Serving failure only
+/// suppresses readiness; it cannot manufacture a journaled lifecycle transition.
 #[derive(Clone, Debug)]
 pub(crate) struct LiveAuthorityLifecyclePhase {
     phase: Arc<AtomicU8>,
+    serving_failed: Arc<AtomicBool>,
 }
 
 impl PartialEq<AuthorityLifecyclePhase> for LiveAuthorityLifecyclePhase {
@@ -86,6 +88,7 @@ impl LiveAuthorityLifecyclePhase {
     pub(crate) fn new(phase: AuthorityLifecyclePhase) -> Self {
         Self {
             phase: Arc::new(AtomicU8::new(phase as u8)),
+            serving_failed: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -97,10 +100,16 @@ impl LiveAuthorityLifecyclePhase {
         self.phase.store(phase as u8, Ordering::Release);
     }
 
+    pub(crate) fn mark_serving_failed(&self) {
+        self.serving_failed.store(true, Ordering::Release);
+    }
+
     #[cfg(any(target_os = "linux", test))]
     pub(crate) fn reply_line(&self) -> String {
         let phase = self.get();
-        let verdict = if phase == AuthorityLifecyclePhase::AuthorityReady {
+        let verdict = if phase == AuthorityLifecyclePhase::AuthorityReady
+            && !self.serving_failed.load(Ordering::Acquire)
+        {
             "ready"
         } else {
             "not-ready"

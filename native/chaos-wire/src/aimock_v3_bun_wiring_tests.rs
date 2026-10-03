@@ -506,7 +506,6 @@ fn bun_authority_accept_resource_errors_back_off_and_recover() {
         libc::ENFILE,
         libc::ENOBUFS,
         libc::ENOMEM,
-        libc::EINTR,
         libc::ECONNABORTED,
     ] {
         let (_store, shared) = ready_accept_fixture(&format!("resource-{errno}"));
@@ -562,7 +561,7 @@ impl BunSessionAcceptor for FailingAcceptor {
 }
 
 #[test]
-fn bun_authority_accept_listener_failure_revokes_readiness_and_ends_driver() {
+fn bun_authority_accept_listener_failure_disables_readiness_and_ends_driver() {
     use crate::aimock_v3_transport::TransportError;
     for error in [
         TransportError::AcceptIo(libc::EBADF),
@@ -626,17 +625,152 @@ fn bun_authority_accept_listener_failure_revokes_readiness_and_ends_driver() {
             "listener failure must end the accept loop"
         );
         assert!(shared.poisoned.load(AtomicOrdering::Acquire));
-        assert_eq!(phase.reply_line(), "not-ready Revoked\n");
+        assert_eq!(phase.get(), LifecyclePhase::AuthorityReady);
+        assert_eq!(phase.reply_line(), "not-ready AuthorityReady\n");
     }
 }
 
 #[test]
-fn bun_authority_accept_runner_loss_revokes_probe_readiness() {
+fn bun_authority_accept_runner_loss_disables_probe_readiness() {
     let mut wired = WiredDriver::start("runner-loss-readiness", false);
     wired.wait_for_factory();
     let phase = wired.shared.lifecycle_phase.clone();
     assert_eq!(phase.reply_line(), "ready AuthorityReady\n");
     wired.close_runner_and_join().unwrap_err();
     assert!(wired.shared.poisoned.load(AtomicOrdering::Acquire));
-    assert_eq!(phase.reply_line(), "not-ready Revoked\n");
+    assert_eq!(phase.get(), LifecyclePhase::AuthorityReady);
+    assert_eq!(phase.reply_line(), "not-ready AuthorityReady\n");
+}
+
+#[test]
+fn bun_authority_poison_preserves_phase_and_disables_readiness() {
+    let (_store, shared) = ready_accept_fixture("poison-phase");
+    let probe = shared.lifecycle_phase.clone();
+    let before = shared
+        .adapter
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .lifecycle
+        .phase
+        .get();
+    assert_eq!(probe.reply_line(), "ready AuthorityReady\n");
+    shared.poison();
+    assert_eq!(
+        shared
+            .adapter
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .lifecycle
+            .phase
+            .get(),
+        before,
+        "serving failure must not invent a journaled lifecycle transition"
+    );
+    assert_eq!(probe.get(), before);
+    assert_eq!(probe.reply_line(), "not-ready AuthorityReady\n");
+}
+
+#[test]
+fn bun_authority_driver_refuses_frame_queued_before_poison() {
+    let FreshLifecycleFixture {
+        fixture,
+        enrollment,
+        activation_envelope,
+        activation_receipt,
+        ..
+    } = fresh_lifecycle_fixture("queued-before-poison");
+    let AdapterFixture {
+        _cleanup,
+        root,
+        adapter,
+        runner_signing,
+        host_signing,
+        runner,
+        host,
+        admission,
+        initial_volume,
+        active_marker_digest,
+        ..
+    } = fixture;
+    let shared = SharedBunAuthority::new(adapter);
+    let factory_shared = shared.clone();
+    let factory_root = root.clone();
+    let (mut peer, stream) = UnixStream::pair().unwrap();
+    let result = drive_runner_lifecycle_events_with_bun_acceptor(
+        post_bootstrap_test_channel(stream),
+        shared.clone(),
+        Some(move || {
+            let readiness = authority_record_receipt_from_path(&factory_root, "AuthorityReadiness");
+            let mut revocation = sample_artifact(V3Schema::Revocation, "queued-before-poison");
+            patch_lifecycle_scope(&mut revocation, &admission);
+            revocation["activeMarkerDigest"] = Value::String(active_marker_digest);
+            patch_lifecycle_volume(&mut revocation, &initial_volume);
+            patch_lifecycle_validity(&mut revocation);
+            copy_receiver_identity(&mut revocation, &enrollment.payload);
+            revocation["receiverEnrollmentDigest"] = Value::String(digest(&enrollment.envelope));
+            revocation["processActivationDigest"] = Value::String(digest(&activation_envelope));
+            revocation["processActivationReceipt"] = activation_receipt.to_embedded_value();
+            revocation["reason"] = Value::String("RunnerRevoked".to_owned());
+            revocation["sequence"] = Value::String("1".to_owned());
+            revocation["priorRevocationDigest"] = Value::String(ZERO_SHA256.to_owned());
+            revocation["quiescenceEvidence"]["processActivationDigest"] =
+                revocation["processActivationDigest"].clone();
+            revocation["quiescenceEvidence"]["revocationReason"] = revocation["reason"].clone();
+            let mut quiescence = revocation["quiescenceEvidence"].clone();
+            quiescence
+                .as_object_mut()
+                .unwrap()
+                .remove("quiescenceEvidenceSha256");
+            revocation["quiescenceEvidence"]["quiescenceEvidenceSha256"] = Value::String(
+                domain_digest("cortexkit-chaos-aimock-quiescence-evidence/v1", &quiescence)
+                    .unwrap(),
+            );
+            revocation["finalAdmissionHeadDigest"] = Value::String(admission);
+            revocation["priorAuthorityReceipt"] = readiness.to_embedded_value();
+            let envelope = dual_envelope(
+                V3Schema::Revocation,
+                "Revocation",
+                "cortexkit-chaos-aimock-revocation/v1",
+                &revocation,
+                (&runner, &runner_signing),
+                (&host, &host_signing),
+            );
+            let frame = runner_event_frame(
+                "Revocation",
+                "DualSignerEnvelope",
+                V3Schema::Revocation,
+                "Revocation",
+                1,
+                &envelope,
+            );
+            // Queue a valid frame before shutdown; recvmsg can still return buffered bytes.
+            write_test_runner_frame(&mut peer, &frame).unwrap();
+            factory_shared.poison();
+            Ok(FailingAcceptor {
+                error: crate::aimock_v3_transport::TransportError::Io,
+                calls: std::sync::Arc::new(AtomicUsize::new(0)),
+                shared: factory_shared,
+            })
+        }),
+    );
+    let replay = authority_journal_replay_from_path(&root).unwrap();
+    assert_eq!(
+        replay.latest_receipt(),
+        Some(&authority_record_receipt_from_path(
+            &root,
+            "AuthorityReadiness"
+        )),
+        "poisoned driver must not append the queued revocation"
+    );
+    let rejection = result.unwrap_err();
+    assert_eq!(
+        rejection.code,
+        RunnerLifecycleAdmissionRejectionCode::TransportFailure
+    );
+    assert_eq!(rejection.detail, "authority is poisoned");
+    assert_eq!(shared.lifecycle_phase.get(), LifecyclePhase::AuthorityReady);
 }

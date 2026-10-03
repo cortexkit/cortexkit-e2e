@@ -3379,23 +3379,30 @@ mod platform {
     }
 
     fn accept_cloexec(listener: RawFd) -> Result<OwnedFd, TransportError> {
-        let descriptor = unsafe {
-            libc::accept4(
-                listener,
-                ptr::null_mut(),
-                ptr::null_mut(),
-                libc::SOCK_CLOEXEC,
-            )
-        };
-        if descriptor < 0 {
-            return Err(io::Error::last_os_error()
+        loop {
+            let descriptor = unsafe {
+                libc::accept4(
+                    listener,
+                    ptr::null_mut(),
+                    ptr::null_mut(),
+                    libc::SOCK_CLOEXEC,
+                )
+            };
+            if descriptor >= 0 {
+                let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
+                assert_cloexec(descriptor.as_raw_fd())?;
+                return Ok(descriptor);
+            }
+            let error = io::Error::last_os_error();
+            // Every listener caller must survive signals, including verified runner peers.
+            if error.raw_os_error() == Some(libc::EINTR) {
+                continue;
+            }
+            return Err(error
                 .raw_os_error()
                 .map(TransportError::AcceptIo)
                 .unwrap_or(TransportError::Io));
         }
-        let descriptor = unsafe { OwnedFd::from_raw_fd(descriptor) };
-        assert_cloexec(descriptor.as_raw_fd())?;
-        Ok(descriptor)
     }
 
     fn stat_at(directory: RawFd, name: &CStr) -> Result<libc::stat, TransportError> {
@@ -3532,6 +3539,98 @@ mod platform {
         use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
         use serde_json::{Value, json};
+
+        #[test]
+        fn accept_verified_peer_retries_eintr() {
+            const CHILD: &str = "CKE2E_ACCEPT_EINTR_CHILD";
+            if std::env::var_os(CHILD).is_none() {
+                // Signal dispositions are process-wide; isolate the handler from other tests.
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args([
+                        "--exact",
+                        "aimock_v3_transport::platform::tests::accept_verified_peer_retries_eintr",
+                        "--nocapture",
+                    ])
+                    .env(CHILD, "1")
+                    .output()
+                    .unwrap();
+                assert!(
+                    output.status.success(),
+                    "EINTR child failed:\n{}\n{}",
+                    String::from_utf8_lossy(&output.stdout),
+                    String::from_utf8_lossy(&output.stderr)
+                );
+                return;
+            }
+
+            static SIGNAL_SEEN: AtomicBool = AtomicBool::new(false);
+            extern "C" fn interrupted(_: libc::c_int) {
+                SIGNAL_SEEN.store(true, Ordering::Release);
+            }
+            let mut action: libc::sigaction = unsafe { zeroed() };
+            action.sa_sigaction = interrupted as *const () as usize;
+            // No SA_RESTART: the signal must interrupt the blocked accept4 syscall.
+            assert_eq!(unsafe { libc::sigemptyset(&mut action.sa_mask) }, 0);
+            assert_eq!(
+                unsafe { libc::sigaction(libc::SIGUSR1, &action, ptr::null_mut()) },
+                0
+            );
+            let root = temporary_directory("accept-eintr");
+            let path = root.join("listener.sock");
+            let listener = UnixListener::bind(&path).unwrap();
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            let (done_tx, done_rx) = std::sync::mpsc::channel();
+            let worker_listener = listener.try_clone().unwrap();
+            let worker = thread::spawn(move || {
+                let mut signals: libc::sigset_t = unsafe { zeroed() };
+                assert_eq!(unsafe { libc::sigemptyset(&mut signals) }, 0);
+                assert_eq!(unsafe { libc::sigaddset(&mut signals, libc::SIGUSR1) }, 0);
+                assert_eq!(
+                    unsafe { libc::pthread_sigmask(libc::SIG_UNBLOCK, &signals, ptr::null_mut()) },
+                    0
+                );
+                started_tx
+                    .send((unsafe { libc::pthread_self() }, unsafe {
+                        libc::syscall(libc::SYS_gettid)
+                    }))
+                    .unwrap();
+                done_tx
+                    .send(accept_verified_peer(&worker_listener, current_policy()))
+                    .unwrap();
+            });
+            let (pthread, tid) = started_rx.recv_timeout(Duration::from_secs(3)).unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            loop {
+                let syscall =
+                    std::fs::read_to_string(format!("/proc/self/task/{tid}/syscall")).unwrap();
+                if syscall.split_whitespace().next() == Some(libc::SYS_accept4.to_string().as_str())
+                {
+                    break;
+                }
+                assert!(
+                    Instant::now() < deadline,
+                    "worker never blocked in accept4: {syscall}"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            assert_eq!(unsafe { libc::pthread_kill(pthread, libc::SIGUSR1) }, 0);
+            while !SIGNAL_SEEN.load(Ordering::Acquire) {
+                assert!(
+                    Instant::now() < deadline,
+                    "accept worker did not receive the signal"
+                );
+                thread::sleep(Duration::from_millis(1));
+            }
+            let _peer = UnixStream::connect(&path).unwrap();
+            let accepted = done_rx
+                .recv_timeout(Duration::from_secs(3))
+                .unwrap()
+                .expect("accept_verified_peer must retry EINTR, not return it");
+            assert_cloexec(accepted.as_raw_fd()).unwrap();
+            worker.join().unwrap();
+            drop(listener);
+            std::fs::remove_dir_all(root).unwrap();
+        }
 
         #[test]
         fn bun_accept_preserves_listener_errno() {

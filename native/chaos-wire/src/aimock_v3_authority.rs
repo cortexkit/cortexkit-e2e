@@ -27974,8 +27974,8 @@ impl SharedBunAuthority {
     fn poison(&self) {
         self.poisoned
             .store(true, std::sync::atomic::Ordering::Release);
-        // The readiness probe reads lifecycle_phase directly; revoke it when serving fails.
-        self.lifecycle_phase.set(LifecyclePhase::Revoked);
+        // Transport failure makes serving unavailable, not a journaled Revocation.
+        self.lifecycle_phase.mark_serving_failed();
         #[cfg(target_os = "linux")]
         {
             // Wake the driver's idle receive so the sidecar exits through its normal error path.
@@ -28334,14 +28334,9 @@ fn run_bun_accept_loop<A: BunSessionAcceptor>(
             // This rejection closes only the accepted peer, not the listening socket.
             Err(TransportError::PeerCredentialPolicy) => continue,
             Err(TransportError::AcceptIo(
-                libc::EMFILE
-                | libc::ENFILE
-                | libc::ENOBUFS
-                | libc::ENOMEM
-                | libc::EINTR
-                | libc::ECONNABORTED,
+                libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM | libc::ECONNABORTED,
             )) => {
-                // Even repeatedly interrupted/aborted accepts must not consume a CPU core.
+                // Even repeatedly aborted accepts must not consume a CPU core.
                 std::thread::sleep(backoff);
                 backoff = (backoff * 2).min(Duration::from_secs(1));
                 continue;
@@ -28526,6 +28521,13 @@ where
                     "authority state lock poisoned",
                 )
             })?;
+            // Shutdown wakes an idle receive, but buffered frames can still be read afterward.
+            if shared.poisoned.load(std::sync::atomic::Ordering::Acquire) {
+                return Err(runner_lifecycle_rejection(
+                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,
+                    "authority is poisoned",
+                ));
+            }
             admit_runner_lifecycle_event(
                 &mut channel,
                 adapter.as_mut().expect("driver owns the adapter"),
