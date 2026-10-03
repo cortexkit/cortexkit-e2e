@@ -152,6 +152,12 @@ const CAMPAIGN_PROMOTION_INTENT_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-campaign-promotion-intent-digest/v2";
 const EXCLUSIVE_HOST_PROMOTION_LEASE_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-exclusive-lease-digest/v2";
+const HOST_PROMOTION_WITNESS_DIGEST_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-witness-digest/v2";
+const HOST_PROMOTION_RUNNER_WITNESS_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-runner-witness/v2";
+const HOST_PROMOTION_HOST_WITNESS_SIGNATURE_DOMAIN: &str =
+    "cortexkit-chaos-host-promotion-host-witness/v2";
 const PROVISIONER_KEY_DIGEST_DOMAIN: &str =
     "cortexkit-chaos-host-promotion-provisioner-key-digest/v2";
 const PROVISIONING_ANCHOR_DIGEST_DOMAIN: &str =
@@ -167,6 +173,10 @@ const HOST_PROMOTION_PROVISIONING_ANCHOR_SCHEMA: &str = include_str!(concat!(
 const HOST_PROMOTION_AUTHORITY_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-authority.v2.schema.json"
+));
+const HOST_PROMOTION_WITNESS_SCHEMA: &str = include_str!(concat!(
+    env!("CARGO_MANIFEST_DIR"),
+    "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-witness.v2.schema.json"
 ));
 const CAMPAIGN_PROMOTION_INTENT_SCHEMA: &str = include_str!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -4672,6 +4682,17 @@ enum HostPromotionAuthorityRejectionCode {
     AdmissionAuthorityKeyMalformed,
     AdmissionAuthorityKeyProofKeyMismatch,
     AdmissionAuthorityKeyProofInvalid,
+    WitnessSchemaViolation,
+    WitnessKeyNotEnrolled,
+    WitnessSubjectNotEnrolled,
+    WitnessProvisioningAnchorDigestMismatch,
+    WitnessIntentDigestMismatch,
+    WitnessLeaseDigestMismatch,
+    WitnessDigestMismatch,
+    WitnessSignatureKeyNotEnrolled,
+    WitnessSignatureInvalid,
+    ValidityIntersectionEmpty,
+    ValidityIntersectionMismatch,
 }
 
 #[derive(Debug)]
@@ -5236,6 +5257,168 @@ fn verify_host_promotion_intent_lease_and_key_proof(
     Ok(VerifiedHostPromotionIntentAndLease { intent, lease })
 }
 
+/// Verifies one HostPromotionWitnessV2 carried in the authority's `field_name` slot.
+///
+/// The enrollment-ledger step has already required the witness's `witnessRole` to be the slot's
+/// role, its long-lived enrollment record to be the slot's verified current record, and its
+/// Machine record and root to equal the authority's. This step checks the rest: the witness's
+/// closed schema, whose role arms also force `subject`, `key`, and `signature` to carry the
+/// witness role; its subject and key against those the slot's verified enrollment recipe
+/// enrolled; its provisioning-anchor, intent, and lease digests against the authority's own
+/// verified values; its recomputed witness digest; and its signature, which must be made by the
+/// enrolled key under the slot's own signature domain over every witness field except the
+/// signature. Returns the decoded witness so the caller can join its validity window.
+fn verify_host_promotion_witness(
+    authority: &Value,
+    field_name: &str,
+    signature_domain: &str,
+    enrolled_recipe: &Value,
+    enrolled_key: &TrustedBootstrapKey,
+    intent_and_lease: &VerifiedHostPromotionIntentAndLease,
+) -> Result<Value, HostPromotionAuthorityRejection> {
+    let witness = decode_host_promotion_authority_member(
+        authority,
+        field_name,
+        "chaos.host-promotion-witness/v2",
+        HOST_PROMOTION_WITNESS_SCHEMA,
+        MAX_HOST_PROMOTION_AUTHORITY_BYTES,
+        HostPromotionAuthorityRejectionCode::WitnessSchemaViolation,
+    )?;
+    let reject = |code: HostPromotionAuthorityRejectionCode, detail: &str| {
+        host_promotion_authority_rejection(code, format!("{field_name} {detail}"))
+    };
+    if Some(&witness["key"]) != enrolled_recipe.get("subjectKey") {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessKeyNotEnrolled,
+            "key is not the subject key its verified enrollment recipe enrolled",
+        ));
+    }
+    if Some(&witness["subject"]) != enrolled_recipe.get("subject") {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessSubjectNotEnrolled,
+            "subject is not the subject its verified enrollment recipe enrolled",
+        ));
+    }
+    if witness.get("provisioningAnchorSha256") != authority.get("provisioningAnchorSha256") {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessProvisioningAnchorDigestMismatch,
+            "provisioningAnchorSha256 is not the authority's verified anchor digest",
+        ));
+    }
+    if witness.get("campaignPromotionIntentSha256")
+        != intent_and_lease.intent.get("campaignPromotionIntentSha256")
+    {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessIntentDigestMismatch,
+            "campaignPromotionIntentSha256 is not the authority's verified intent digest",
+        ));
+    }
+    if witness.get("hostLeaseSha256") != intent_and_lease.lease.get("hostLeaseSha256") {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessLeaseDigestMismatch,
+            "hostLeaseSha256 is not the authority's verified exclusive lease digest",
+        ));
+    }
+    let mut digest_fields = witness.as_object().cloned().unwrap_or_default();
+    digest_fields.remove("hostPromotionWitnessSha256");
+    digest_fields.remove("signature");
+    let expected_digest = domain_digest(
+        HOST_PROMOTION_WITNESS_DIGEST_DOMAIN,
+        &Value::Object(digest_fields),
+    )
+    .ok();
+    if expected_digest.is_none()
+        || witness
+            .get("hostPromotionWitnessSha256")
+            .and_then(Value::as_str)
+            != expected_digest.as_deref()
+    {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessDigestMismatch,
+            "hostPromotionWitnessSha256 does not cover the witness fields before it",
+        ));
+    }
+    let signature = &witness["signature"];
+    if !authority_signature_joins_enrolled_key(signature, enrolled_key) {
+        return Err(reject(
+            HostPromotionAuthorityRejectionCode::WitnessSignatureKeyNotEnrolled,
+            "signature is not made by the key its verified enrollment recipe enrolled",
+        ));
+    }
+    // The signature covers every field but itself, so it covers the witness digest and through it
+    // the intent, lease, and anchor digests, the complete enrollment records, and the roots.
+    let mut signed_fields = witness.as_object().cloned().unwrap_or_default();
+    signed_fields.remove("signature");
+    let preimage = recipe_signature_preimage(signature_domain, &Value::Object(signed_fields))
+        .map_err(|error| {
+            reject(
+                HostPromotionAuthorityRejectionCode::WitnessSignatureInvalid,
+                &error.detail,
+            )
+        })?;
+    verify_subject_signature_crypto(signature, enrolled_key, &preimage).map_err(|error| {
+        reject(
+            HostPromotionAuthorityRejectionCode::WitnessSignatureInvalid,
+            &format!("signature does not verify: {}", error.detail),
+        )
+    })?;
+    Ok(witness)
+}
+
+/// Reads a ValidityWindowV2 as canonical boottime bounds, or None when either bound is absent or
+/// not a canonical decimal.
+fn host_promotion_validity_bounds(validity: Option<&Value>) -> Option<(u64, u64)> {
+    let bound = |name: &str| {
+        validity?
+            .get(name)?
+            .as_str()
+            .and_then(|value| canonical_decimal(value, name).ok())
+    };
+    Some((bound("notBeforeBoottime")?, bound("expiresAtBoottime")?))
+}
+
+/// Requires the authority's validity window to be exactly the intersection of the exclusive
+/// lease's and both witnesses' windows, and that intersection to be non-empty. An authority may
+/// therefore neither outlive nor start before any member it was assembled from, and members whose
+/// windows never overlap cannot be assembled into an authority at all.
+fn assert_host_promotion_validity_intersection(
+    authority: &Value,
+    lease: &Value,
+    runner_witness: &Value,
+    host_witness: &Value,
+) -> Result<(), HostPromotionAuthorityRejection> {
+    let mut not_before = 0_u64;
+    let mut expires_at = u64::MAX;
+    for (label, member) in [
+        ("exclusive lease", lease),
+        ("runnerWitness", runner_witness),
+        ("hostWitness", host_witness),
+    ] {
+        let (member_not_before, member_expires_at) =
+            host_promotion_validity_bounds(member.get("validity")).ok_or_else(|| {
+                host_promotion_authority_rejection(
+                    HostPromotionAuthorityRejectionCode::ValidityIntersectionMismatch,
+                    format!("{label} validity is not canonical boottime"),
+                )
+            })?;
+        not_before = not_before.max(member_not_before);
+        expires_at = expires_at.min(member_expires_at);
+    }
+    if not_before >= expires_at {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ValidityIntersectionEmpty,
+            "the exclusive lease and witness validity windows have no common instant",
+        ));
+    }
+    if host_promotion_validity_bounds(authority.get("validity")) != Some((not_before, expires_at)) {
+        return Err(host_promotion_authority_rejection(
+            HostPromotionAuthorityRejectionCode::ValidityIntersectionMismatch,
+            "authority validity is not the intersection of the exclusive lease and witness windows",
+        ));
+    }
+    Ok(())
+}
+
 fn verify_host_promotion_authority(
     local_anchor: VerifiedLocalProvisioningAnchor,
     authority_bytes: &[u8],
@@ -5254,16 +5437,14 @@ fn verify_host_promotion_authority(
         .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
     let root = verify_provisioning_anchor_convergence(local_anchor, authority_bytes)
         .map_err(HostPromotionAuthorityVerificationRejection::ProvisioningAnchor)?;
-    // The enrollment-ledger step extracts each witness's long-lived enrollment record and roots
-    // and requires its Machine record and root to equal the authority's. Known gap, unfinished
-    // rather than intended: the design requires, and this verifier does not yet check, for the
-    // decoded runnerWitness and hostWitness: their closed HostPromotionWitnessV2 schema; their
-    // campaignPromotionIntentSha256, hostLeaseSha256, provisioningAnchorSha256, and validity
-    // against this authority; their recomputed hostPromotionWitnessSha256
-    // (cortexkit-chaos-host-promotion-witness-digest/v2); and each witness signature
-    // (cortexkit-chaos-host-promotion-runner-witness/v2, cortexkit-chaos-host-promotion-host-witness/v2).
-    // Adding them also means the test fixtures' witnesses, which carry only witnessRole and the
-    // enrollment records and roots, must be rebuilt as complete signed witnesses.
+    // The witnesses are checked in two places. The enrollment-ledger step requires each witness's
+    // witnessRole to be its slot's role, extracts and verifies its long-lived enrollment record
+    // and root against the replayed ledger, and requires its Machine record and root to equal the
+    // authority's. After the authority's own intent and lease are verified,
+    // verify_host_promotion_witness checks each witness's closed schema, enrolled subject and
+    // key, anchor, intent, and lease digests, recomputed witness digest, and
+    // signature under its own role's domain; and the authority's validity must then be exactly
+    // the intersection of the lease's and both witnesses' windows.
     let ledger_chains = verify_host_promotion_enrollment_ledgers(root, replays)
         .map_err(HostPromotionAuthorityVerificationRejection::EnrollmentLedger)?;
     let now_boottime = clock
@@ -5275,6 +5456,32 @@ fn verify_host_promotion_authority(
     let intent_and_lease = verify_host_promotion_intent_lease_and_key_proof(
         &authority,
         &ledger_chains.enrollment.root.local_anchor,
+    )
+    .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    let enrollment = &ledger_chains.enrollment;
+    let runner_witness = verify_host_promotion_witness(
+        &authority,
+        "runnerWitness",
+        HOST_PROMOTION_RUNNER_WITNESS_SIGNATURE_DOMAIN,
+        &enrollment.runner_recipe,
+        &enrollment.runner_key,
+        &intent_and_lease,
+    )
+    .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    let host_witness = verify_host_promotion_witness(
+        &authority,
+        "hostWitness",
+        HOST_PROMOTION_HOST_WITNESS_SIGNATURE_DOMAIN,
+        &enrollment.host_witness_recipe,
+        &enrollment.host_witness_key,
+        &intent_and_lease,
+    )
+    .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
+    assert_host_promotion_validity_intersection(
+        &authority,
+        &intent_and_lease.lease,
+        &runner_witness,
+        &host_witness,
     )
     .map_err(HostPromotionAuthorityVerificationRejection::Authority)?;
     Ok(VerifiedHostPromotionAuthoritySignatures {
@@ -43283,27 +43490,117 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         (records, prior_head)
     }
 
+    /// The signature domain a witness in `kind`'s slot signs under, written out from the design's
+    /// signature-domain registry rather than read from the production constants.
+    fn host_promotion_test_witness_domain(kind: LongLivedRecipeKind) -> &'static str {
+        match kind {
+            LongLivedRecipeKind::Runner => "cortexkit-chaos-host-promotion-runner-witness/v2",
+            LongLivedRecipeKind::HostWitness => "cortexkit-chaos-host-promotion-host-witness/v2",
+            LongLivedRecipeKind::Machine => unreachable!("Machine fills no witness slot"),
+        }
+    }
+
+    /// Recomputes `witness`'s hostPromotionWitnessSha256 over every field except that digest and
+    /// the signature, then signs every field except the signature with `key`, stating `role`, under
+    /// `domain`. The digest and preimage follow the design's registry independently of the
+    /// production verifier.
+    fn host_promotion_test_sign_witness(
+        witness: &mut Value,
+        key: &EnrollmentRecipeTestSubjectKey,
+        role: &str,
+        domain: &str,
+    ) {
+        let mut digest_fields = witness.as_object().expect("test witness object").clone();
+        digest_fields.remove("hostPromotionWitnessSha256");
+        digest_fields.remove("signature");
+        witness["hostPromotionWitnessSha256"] = Value::String(
+            domain_digest(
+                "cortexkit-chaos-host-promotion-witness-digest/v2",
+                &Value::Object(digest_fields),
+            )
+            .expect("test witness digest"),
+        );
+        host_promotion_test_sign_witness_keeping_digest(witness, key, role, domain);
+    }
+
+    /// Signs every field of `witness` except the signature, leaving its stated
+    /// hostPromotionWitnessSha256 as it is.
+    fn host_promotion_test_sign_witness_keeping_digest(
+        witness: &mut Value,
+        key: &EnrollmentRecipeTestSubjectKey,
+        role: &str,
+        domain: &str,
+    ) {
+        let mut signed_fields = witness.as_object().expect("test witness object").clone();
+        signed_fields.remove("signature");
+        let bytes = canonical(&Value::Object(signed_fields));
+        let mut preimage = domain.as_bytes().to_vec();
+        preimage.push(0);
+        preimage.extend_from_slice(&u32::try_from(bytes.len()).unwrap().to_be_bytes());
+        preimage.extend_from_slice(&bytes);
+        witness["signature"] = key.signature_value(role, &preimage, 0);
+    }
+
+    /// Builds a complete, schema-valid HostPromotionWitnessV2 from the schema sample: the subject
+    /// and key are the ones `current_record`'s recipe enrolled, the enrollment records and roots
+    /// are the current ones, and the anchor digest and validity are given. The intent and lease
+    /// digests keep the sample's placeholders until an authority fixture binds its own intent and
+    /// lease. The witness digest and signature are then computed with `key`.
+    #[allow(clippy::too_many_arguments)]
     fn host_promotion_ledger_test_witness(
         kind: LongLivedRecipeKind,
+        key: &EnrollmentRecipeTestSubjectKey,
         current_record: &Value,
         current_root: &Value,
         machine_record: &Value,
         machine_root: &Value,
+        anchor_digest: &str,
+        validity: &Value,
     ) -> Value {
-        let witness = json!({
-            "witnessRole": kind.kind(),
-            "longLivedEnrollment": enrollment_recipe_test_wrapper(
-                kind.carrier_schema_version(),
-                &canonical(current_record),
-            ),
-            "longLivedEnrollmentRoot": current_root,
-            "machineEnrollment": enrollment_recipe_test_wrapper(
-                LongLivedRecipeKind::Machine.carrier_schema_version(),
-                &canonical(machine_record),
-            ),
-            "machineEnrollmentRoot": machine_root,
-        });
+        let recipe: Value = BASE64
+            .decode(
+                current_record["recipe"]["bytesBase64"]
+                    .as_str()
+                    .expect("current record recipe bytes"),
+            )
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .expect("current record recipe");
+        let mut witness: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../fixtures/chaos-wire/bootstrap-v2-schema/host-promotion-witness.v2.valid.json"
+        )))
+        .expect("host promotion witness sample");
+        witness["witnessRole"] = json!(kind.kind());
+        witness["subject"] = recipe["subject"].clone();
+        witness["key"] = recipe["subjectKey"].clone();
+        witness["longLivedEnrollment"] = enrollment_recipe_test_wrapper(
+            kind.carrier_schema_version(),
+            &canonical(current_record),
+        );
+        witness["longLivedEnrollmentRoot"] = current_root.clone();
+        witness["machineEnrollment"] = enrollment_recipe_test_wrapper(
+            LongLivedRecipeKind::Machine.carrier_schema_version(),
+            &canonical(machine_record),
+        );
+        witness["machineEnrollmentRoot"] = machine_root.clone();
+        witness["provisioningAnchorSha256"] = json!(anchor_digest);
+        witness["validity"] = validity.clone();
+        host_promotion_test_sign_witness(
+            &mut witness,
+            key,
+            kind.kind(),
+            host_promotion_test_witness_domain(kind),
+        );
         enrollment_recipe_test_wrapper("chaos.host-promotion-witness/v2", &canonical(&witness))
+    }
+
+    fn host_promotion_test_witness_field(kind: LongLivedRecipeKind) -> &'static str {
+        match kind {
+            LongLivedRecipeKind::Runner => "runnerWitness",
+            LongLivedRecipeKind::HostWitness => "hostWitness",
+            LongLivedRecipeKind::Machine => unreachable!("Machine fills no witness slot"),
+        }
     }
 
     impl HostPromotionLedgerTestFixture {
@@ -43367,24 +43664,30 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 &canonical(&current_records[0]),
             );
             authority["machineEnrollmentRoot"] = roots[0].clone();
-            authority["runnerWitness"] = host_promotion_ledger_test_witness(
-                LongLivedRecipeKind::Runner,
-                &current_records[1],
-                &roots[1],
-                &current_records[0],
-                &roots[0],
-            );
-            authority["hostWitness"] = host_promotion_ledger_test_witness(
-                LongLivedRecipeKind::HostWitness,
-                &current_records[2],
-                &roots[2],
-                &current_records[0],
-                &roots[0],
-            );
             authority["validity"] = json!({
                 "notBeforeBoottime": "10",
                 "expiresAtBoottime": "20",
             });
+            authority["runnerWitness"] = host_promotion_ledger_test_witness(
+                LongLivedRecipeKind::Runner,
+                &runner_key,
+                &current_records[1],
+                &roots[1],
+                &current_records[0],
+                &roots[0],
+                anchor_digest,
+                &authority["validity"],
+            );
+            authority["hostWitness"] = host_promotion_ledger_test_witness(
+                LongLivedRecipeKind::HostWitness,
+                &host_witness_key,
+                &current_records[2],
+                &roots[2],
+                &current_records[0],
+                &roots[0],
+                anchor_digest,
+                &authority["validity"],
+            );
             let replays = [
                 HostPromotionLedgerReplay {
                     kind: LongLivedRecipeKind::Machine,
@@ -43466,6 +43769,41 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             self.authority[field_name] = enrollment_recipe_test_wrapper(
                 "chaos.host-promotion-witness/v2",
                 &canonical(witness),
+            );
+        }
+
+        /// Applies `edit` to the witness in `kind`'s slot, then recomputes its digest and signs it
+        /// with `key`, stating `role`, under `domain`. A vector passes another role's key, role, or
+        /// domain here to differ from the positive control in exactly that.
+        fn sign_witness_with(
+            &mut self,
+            kind: LongLivedRecipeKind,
+            key: &EnrollmentRecipeTestSubjectKey,
+            role: &str,
+            domain: &str,
+            edit: &dyn Fn(&mut Value),
+        ) {
+            let field_name = host_promotion_test_witness_field(kind);
+            let mut witness = self.witness_value(field_name);
+            edit(&mut witness);
+            host_promotion_test_sign_witness(&mut witness, key, role, domain);
+            self.set_witness_value(field_name, &witness);
+        }
+
+        /// Applies `edit` to the witness in `kind`'s slot, then recomputes its digest and signs it
+        /// with that slot's own key, role, and domain.
+        fn resign_witness(&mut self, kind: LongLivedRecipeKind, edit: &dyn Fn(&mut Value)) {
+            let key = match kind {
+                LongLivedRecipeKind::Runner => self.runner_key.clone(),
+                LongLivedRecipeKind::HostWitness => self.host_witness_key.clone(),
+                LongLivedRecipeKind::Machine => unreachable!("Machine fills no witness slot"),
+            };
+            self.sign_witness_with(
+                kind,
+                &key,
+                kind.kind(),
+                host_promotion_test_witness_domain(kind),
+                edit,
             );
         }
 
@@ -46607,6 +46945,35 @@ mod authority {
             fixture
         }
 
+        /// Points both witnesses at `intent`'s and `lease`'s stated digests, the authority's anchor
+        /// digest, and the authority's validity, and re-signs each with its own key. The authority
+        /// itself is not resealed here.
+        fn bind_witnesses(&mut self, intent: &Value, lease: &Value) {
+            let intent_digest = intent["campaignPromotionIntentSha256"].clone();
+            let lease_digest = lease["hostLeaseSha256"].clone();
+            let anchor_digest = self.ledger.authority["provisioningAnchorSha256"].clone();
+            let validity = self.ledger.authority["validity"].clone();
+            for kind in [
+                LongLivedRecipeKind::Runner,
+                LongLivedRecipeKind::HostWitness,
+            ] {
+                self.ledger.resign_witness(kind, &|witness| {
+                    witness["campaignPromotionIntentSha256"] = intent_digest.clone();
+                    witness["hostLeaseSha256"] = lease_digest.clone();
+                    witness["provisioningAnchorSha256"] = anchor_digest.clone();
+                    witness["validity"] = validity.clone();
+                });
+            }
+        }
+
+        /// Applies `edit` to the witness in `kind`'s slot, recomputes that witness's digest and
+        /// signature with its own key, role, and domain, and re-signs the authority, so the vector
+        /// differs from the positive control only in the edit.
+        fn resign_witness(&mut self, kind: LongLivedRecipeKind, edit: &dyn Fn(&mut Value)) {
+            self.ledger.resign_witness(kind, edit);
+            self.resign();
+        }
+
         /// Re-signs the AdmissionAuthority key proof with the fixture's own AdmissionAuthority key,
         /// then recomputes the authority digest and both authority signatures.
         fn resign(&mut self) {
@@ -46853,6 +47220,9 @@ mod authority {
         lease["holder"] = subject.clone();
         host_promotion_authority_test_relink_intent_and_lease(&mut intent, &mut lease);
         after_digests(&mut intent, &mut lease);
+        // Both witnesses name the intent and lease digests exactly as stated, so a vector that
+        // breaks the intent or lease itself is refused by that check, not by a witness join.
+        host.bind_witnesses(&intent, &lease);
         let authority = &mut host.ledger.authority;
         authority["admissionAuthority"] = subject;
         authority["campaignPromotionIntentSha256"] =
@@ -49941,6 +50311,372 @@ mod authority {
         );
     }
 
+    const HOST_PROMOTION_TEST_WITNESS_KINDS: [LongLivedRecipeKind; 2] = [
+        LongLivedRecipeKind::Runner,
+        LongLivedRecipeKind::HostWitness,
+    ];
+
+    /// The role whose witness slot is not `kind`'s.
+    fn host_promotion_test_other_witness_kind(kind: LongLivedRecipeKind) -> LongLivedRecipeKind {
+        match kind {
+            LongLivedRecipeKind::Runner => LongLivedRecipeKind::HostWitness,
+            LongLivedRecipeKind::HostWitness => LongLivedRecipeKind::Runner,
+            LongLivedRecipeKind::Machine => unreachable!("Machine fills no witness slot"),
+        }
+    }
+
+    /// The default authority fixture with `edit` applied to the witness in `kind`'s slot, that
+    /// witness's digest and signature recomputed with its own key, and the authority re-signed.
+    fn host_promotion_authority_witness_vector(
+        kind: LongLivedRecipeKind,
+        edit: &dyn Fn(&mut Value),
+    ) -> HostPromotionAuthorityTestFixture {
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        fixture.resign_witness(kind, edit);
+        fixture
+    }
+
+    #[test]
+    fn host_promotion_authority_witness_positive_control_accepts_complete_bound_witnesses() {
+        let fixture = HostPromotionAuthorityTestFixture::new();
+        let lease: Value = serde_json::from_slice(
+            &BASE64
+                .decode(
+                    fixture.ledger.authority["exclusiveHostLease"]["bytesBase64"]
+                        .as_str()
+                        .expect("lease bytes"),
+                )
+                .expect("lease base64"),
+        )
+        .expect("lease JSON");
+        let schema: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../src/chaos/schema/aimock-bootstrap-v2/host-promotion-witness.v2.schema.json"
+        )))
+        .expect("witness schema");
+        let validator = jsonschema::draft7::new(&schema).expect("witness schema compiles");
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let witness = fixture
+                .ledger
+                .witness_value(host_promotion_test_witness_field(kind));
+            assert!(
+                validator.is_valid(&witness),
+                "{kind:?} witness is schema-valid"
+            );
+            assert_eq!(witness["witnessRole"], json!(kind.kind()));
+            assert_eq!(
+                witness["campaignPromotionIntentSha256"],
+                fixture.ledger.authority["campaignPromotionIntentSha256"]
+            );
+            assert_eq!(witness["hostLeaseSha256"], lease["hostLeaseSha256"]);
+            assert_eq!(
+                witness["provisioningAnchorSha256"],
+                fixture.ledger.authority["provisioningAnchorSha256"]
+            );
+            assert_eq!(witness["validity"], fixture.ledger.authority["validity"]);
+            assert_ne!(witness["hostPromotionWitnessSha256"], json!(ZERO_SHA256));
+        }
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::Accepted
+        );
+        // The resign path the falsifying vectors use accepts when its edit changes nothing.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            assert_eq!(
+                host_promotion_authority_witness_vector(kind, &|_| {}).verdict(),
+                HostPromotionAuthorityTestVerdict::Accepted
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_witness_positive_control_accepts_witness_windows_wider_than_the_authority()
+     {
+        // Exact intersection: a witness window that contains the authority's leaves the
+        // intersection equal to the authority's window, which the lease still bounds.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["validity"] = json!({"notBeforeBoottime": "5", "expiresAtBoottime": "25"});
+            });
+            assert_eq!(
+                fixture.verdict(),
+                HostPromotionAuthorityTestVerdict::Accepted
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witnesses_in_swapped_slots() {
+        // Both witnesses are complete and validly signed by their own keys, but each sits in the
+        // other's slot; the enrollment step refuses the slot whose witnessRole does not match.
+        let mut fixture = HostPromotionAuthorityTestFixture::new();
+        let runner_witness = fixture.ledger.authority["runnerWitness"].clone();
+        fixture.ledger.authority["runnerWitness"] = fixture.ledger.authority["hostWitness"].clone();
+        fixture.ledger.authority["hostWitness"] = runner_witness;
+        fixture.resign();
+        assert_eq!(
+            fixture.verdict(),
+            HostPromotionAuthorityTestVerdict::LedgerRejected(
+                HostPromotionLedgerRejectionCode::EnrollmentRecipeForged
+            )
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_open_schema() {
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["undeclaredWitnessField"] = json!(true);
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessSchemaViolation,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_key_not_enrolled() {
+        // The witness names and is validly signed by a key of its own role that its enrollment
+        // recipe never enrolled.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let mut fixture = HostPromotionAuthorityTestFixture::new();
+            let unenrolled = EnrollmentRecipeTestSubjectKey::ed25519(93);
+            let unenrolled_key = unenrolled.key_value(kind.kind());
+            fixture.ledger.sign_witness_with(
+                kind,
+                &unenrolled,
+                kind.kind(),
+                host_promotion_test_witness_domain(kind),
+                &|witness| witness["key"] = unenrolled_key.clone(),
+            );
+            fixture.resign();
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessKeyNotEnrolled,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_subject_not_enrolled() {
+        // The subject keeps its role and host and differs from the enrolled subject only in its
+        // process identity.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["subject"]["process"]["hostPid"] = json!(7);
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessSubjectNotEnrolled,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_naming_another_anchor() {
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["provisioningAnchorSha256"] = json!("e".repeat(64));
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessProvisioningAnchorDigestMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_naming_another_intent() {
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["campaignPromotionIntentSha256"] = json!("e".repeat(64));
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessIntentDigestMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_naming_another_lease() {
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["hostLeaseSha256"] = json!("e".repeat(64));
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessLeaseDigestMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_stale_witness_digest() {
+        // The witness states a digest that is not over its own fields, and its own enrolled key
+        // signs that stated digest, so only the witness digest check can refuse it.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let mut fixture = HostPromotionAuthorityTestFixture::new();
+            let field_name = host_promotion_test_witness_field(kind);
+            let key = match kind {
+                LongLivedRecipeKind::Runner => fixture.ledger.runner_key.clone(),
+                _ => fixture.ledger.host_witness_key.clone(),
+            };
+            let mut witness = fixture.ledger.witness_value(field_name);
+            witness["hostPromotionWitnessSha256"] = json!("e".repeat(64));
+            host_promotion_test_sign_witness_keeping_digest(
+                &mut witness,
+                &key,
+                kind.kind(),
+                host_promotion_test_witness_domain(kind),
+            );
+            fixture.ledger.set_witness_value(field_name, &witness);
+            fixture.resign();
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessDigestMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_signed_by_the_other_role_key() {
+        // The other role's enrolled key signs the correct preimage under this slot's own domain
+        // and states this slot's role, so the signature names a key this slot never enrolled.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let mut fixture = HostPromotionAuthorityTestFixture::new();
+            let other_key = match host_promotion_test_other_witness_kind(kind) {
+                LongLivedRecipeKind::Runner => fixture.ledger.runner_key.clone(),
+                _ => fixture.ledger.host_witness_key.clone(),
+            };
+            fixture.ledger.sign_witness_with(
+                kind,
+                &other_key,
+                kind.kind(),
+                host_promotion_test_witness_domain(kind),
+                &|_| {},
+            );
+            fixture.resign();
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessSignatureKeyNotEnrolled,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_signature_bytes_from_the_other_role_key()
+     {
+        // The signature states this slot's enrolled key, but its bytes were made by the other
+        // role's enrolled key over the correct preimage and domain.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let mut fixture = HostPromotionAuthorityTestFixture::new();
+            let other_key = match host_promotion_test_other_witness_kind(kind) {
+                LongLivedRecipeKind::Runner => fixture.ledger.runner_key.clone(),
+                _ => fixture.ledger.host_witness_key.clone(),
+            };
+            let field_name = host_promotion_test_witness_field(kind);
+            let mut witness = fixture.ledger.witness_value(field_name);
+            let honest_signature = witness["signature"].clone();
+            host_promotion_test_sign_witness(
+                &mut witness,
+                &other_key,
+                kind.kind(),
+                host_promotion_test_witness_domain(kind),
+            );
+            let mut forged = honest_signature;
+            forged["signatureBase64"] = witness["signature"]["signatureBase64"].clone();
+            witness["signature"] = forged;
+            fixture.ledger.set_witness_value(field_name, &witness);
+            fixture.resign();
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessSignatureInvalid,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_witness_signed_over_the_other_witness_domain()
+    {
+        // The slot's own enrolled key signs the correct preimage, but under the other witness
+        // role's signature domain.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let mut fixture = HostPromotionAuthorityTestFixture::new();
+            let key = match kind {
+                LongLivedRecipeKind::Runner => fixture.ledger.runner_key.clone(),
+                _ => fixture.ledger.host_witness_key.clone(),
+            };
+            fixture.ledger.sign_witness_with(
+                kind,
+                &key,
+                kind.kind(),
+                host_promotion_test_witness_domain(host_promotion_test_other_witness_kind(kind)),
+                &|_| {},
+            );
+            fixture.resign();
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessSignatureInvalid,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_disjoint_witness_validity() {
+        // Each witness window is well formed but shares no instant with the authority's and the
+        // lease's window.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["validity"] = json!({"notBeforeBoottime": "30", "expiresAtBoottime": "40"});
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::ValidityIntersectionEmpty,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_disjoint_lease_validity() {
+        let fixture = host_promotion_authority_intent_vector(&|intent, lease| {
+            lease["validity"] = json!({"notBeforeBoottime": "30", "expiresAtBoottime": "40"});
+            host_promotion_authority_test_relink_intent_and_lease(intent, lease);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ValidityIntersectionEmpty,
+        );
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_authority_outliving_a_witness() {
+        // The witness window ends before the authority's, so the authority would stay valid after
+        // the witness that vouched for it expired.
+        for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
+            let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
+                witness["validity"] = json!({"notBeforeBoottime": "10", "expiresAtBoottime": "18"});
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::ValidityIntersectionMismatch,
+            );
+        }
+    }
+
+    #[test]
+    fn host_promotion_authority_falsification_rejects_authority_starting_before_the_lease() {
+        let fixture = host_promotion_authority_intent_vector(&|intent, lease| {
+            lease["validity"] = json!({"notBeforeBoottime": "12", "expiresAtBoottime": "20"});
+            host_promotion_authority_test_relink_intent_and_lease(intent, lease);
+        });
+        assert_host_promotion_authority_rejection(
+            &fixture,
+            HostPromotionAuthorityRejectionCode::ValidityIntersectionMismatch,
+        );
+    }
+
     #[test]
     fn host_promotion_authority_falsification_rejects_wrong_schema_or_tag() {
         for field_name in ["schemaVersion", "tag"] {
@@ -49957,8 +50693,8 @@ mod authority {
     }
 
     #[test]
-    fn host_promotion_authority_rejection_code_emitter_audit_reports_twenty_seven_emitters() {
-        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 27] = [
+    fn host_promotion_authority_rejection_code_emitter_audit_reports_thirty_eight_emitters() {
+        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 38] = [
             HostPromotionAuthorityRejectionCode::RunnerSignatureMissing,
             HostPromotionAuthorityRejectionCode::HostWitnessSignatureMissing,
             HostPromotionAuthorityRejectionCode::RunnerKeyNotEnrolled,
@@ -49986,6 +50722,17 @@ mod authority {
             HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyMalformed,
             HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofKeyMismatch,
             HostPromotionAuthorityRejectionCode::AdmissionAuthorityKeyProofInvalid,
+            HostPromotionAuthorityRejectionCode::WitnessSchemaViolation,
+            HostPromotionAuthorityRejectionCode::WitnessKeyNotEnrolled,
+            HostPromotionAuthorityRejectionCode::WitnessSubjectNotEnrolled,
+            HostPromotionAuthorityRejectionCode::WitnessProvisioningAnchorDigestMismatch,
+            HostPromotionAuthorityRejectionCode::WitnessIntentDigestMismatch,
+            HostPromotionAuthorityRejectionCode::WitnessLeaseDigestMismatch,
+            HostPromotionAuthorityRejectionCode::WitnessDigestMismatch,
+            HostPromotionAuthorityRejectionCode::WitnessSignatureKeyNotEnrolled,
+            HostPromotionAuthorityRejectionCode::WitnessSignatureInvalid,
+            HostPromotionAuthorityRejectionCode::ValidityIntersectionEmpty,
+            HostPromotionAuthorityRejectionCode::ValidityIntersectionMismatch,
         ];
         let production_source = include_str!("aimock_v3_authority.rs")
             .split_once("struct AcceptedCarrierEpochProjectionV2 {")
@@ -50004,7 +50751,7 @@ mod authority {
             .collect::<BTreeSet<_>>();
         assert_eq!(
             declared.len(),
-            27,
+            38,
             "declared authority rejection-code count drifted"
         );
         for code in ALL_CODES {
