@@ -4685,6 +4685,7 @@ enum HostPromotionAuthorityRejectionCode {
     WitnessSchemaViolation,
     WitnessKeyNotEnrolled,
     WitnessSubjectNotEnrolled,
+    WitnessHostIdentityMismatch,
     WitnessProvisioningAnchorDigestMismatch,
     WitnessIntentDigestMismatch,
     WitnessLeaseDigestMismatch,
@@ -5298,6 +5299,14 @@ fn verify_host_promotion_witness(
             HostPromotionAuthorityRejectionCode::WitnessSubjectNotEnrolled,
             "subject is not the subject its verified enrollment recipe enrolled",
         ));
+    }
+    for host_field in ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"] {
+        if witness["subject"].get(host_field) != intent_and_lease.intent.get(host_field) {
+            return Err(reject(
+                HostPromotionAuthorityRejectionCode::WitnessHostIdentityMismatch,
+                &format!("subject {host_field} is not the promotion intent's {host_field}"),
+            ));
+        }
     }
     if witness.get("provisioningAnchorSha256") != authority.get("provisioningAnchorSha256") {
         return Err(reject(
@@ -42034,7 +42043,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         recipe["machineIdSha256"] = anchor["machineIdSha256"].clone();
         recipe["bootId"] = Value::String("boot-71".to_owned());
         recipe["nodeUid"] = Value::String("node-71".to_owned());
-        recipe["hostIncarnation"] = Value::String("host-71".to_owned());
+        // The same host incarnation the active-campaign marker fixture leases, so an authority
+        // assembled from these enrollments can name one host throughout.
+        recipe["hostIncarnation"] = Value::String("host-incarnation".to_owned());
         recipe["enrollmentId"] = Value::String(
             match kind {
                 LongLivedRecipeKind::Machine => "a",
@@ -46941,6 +46952,13 @@ mod authority {
             fixture.ledger.authority["admissionAuthorityKey"] = fixture
                 .admission_authority_key
                 .key_value("AdmissionAuthority");
+            // The AdmissionAuthority runs on the host the long-lived enrollments name, so the
+            // intent and lease built from its subject name that same host.
+            let runner_subject = fixture.ledger.witness_value("runnerWitness")["subject"].clone();
+            for field in ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"] {
+                fixture.ledger.authority["admissionAuthority"][field] =
+                    runner_subject[field].clone();
+            }
             host_promotion_authority_test_bind_intent_and_lease(&mut fixture, &|_, _| {});
             fixture
         }
@@ -49520,27 +49538,44 @@ mod authority {
 
     #[test]
     fn pre_marker_intent_join_rejects_lease_machine_id_against_intent() {
+        // The lease and the subject change together, and the intent keeps naming the host both
+        // witnesses enrolled on, so the only mismatch left is the lease's machine against the
+        // intent's. (Editing the intent instead would be refused earlier, by the HostPromotion
+        // authority's witness host-identity check.)
         assert_pre_marker_intent_join_rejection(
             &|_| {},
-            &|intent, _, _| intent["machineIdSha256"] = json!("9".repeat(64)),
+            &|_, lease, subject| {
+                lease["machineIdSha256"] = json!("9".repeat(64));
+                subject["machineIdSha256"] = json!("9".repeat(64));
+            },
             PreMarkerAuthorityBundleRejectionCode::LeaseMachineIdIntentMismatch,
         );
     }
 
     #[test]
     fn pre_marker_intent_join_rejects_lease_boot_id_against_intent() {
+        // Built like the machine-ID vector above: only the lease's boot ID differs from the
+        // intent's.
         assert_pre_marker_intent_join_rejection(
             &|_| {},
-            &|intent, _, _| intent["bootId"] = json!("other-boot"),
+            &|_, lease, subject| {
+                lease["bootId"] = json!("other-boot");
+                subject["bootId"] = json!("other-boot");
+            },
             PreMarkerAuthorityBundleRejectionCode::LeaseBootIdIntentMismatch,
         );
     }
 
     #[test]
     fn pre_marker_intent_join_rejects_lease_node_uid_against_intent() {
+        // Built like the machine-ID vector above: only the lease's node UID differs from the
+        // intent's.
         assert_pre_marker_intent_join_rejection(
             &|_| {},
-            &|intent, _, _| intent["nodeUid"] = json!("other-node"),
+            &|_, lease, subject| {
+                lease["nodeUid"] = json!("other-node");
+                subject["nodeUid"] = json!("other-node");
+            },
             PreMarkerAuthorityBundleRejectionCode::LeaseNodeUidIntentMismatch,
         );
     }
@@ -50474,6 +50509,28 @@ mod authority {
     }
 
     #[test]
+    fn host_promotion_authority_falsification_rejects_intent_naming_another_host_than_the_witnesses()
+     {
+        // The intent names another machine, boot, node, or host incarnation than the one both
+        // witnesses enrolled on; its digest and every link to it are recomputed, so only the
+        // witness host-identity join can refuse it.
+        for host_field in ["machineIdSha256", "bootId", "nodeUid", "hostIncarnation"] {
+            let fixture = host_promotion_authority_intent_vector(&|intent, _| {
+                intent[host_field] = if host_field == "machineIdSha256" {
+                    json!("9".repeat(64))
+                } else {
+                    json!("other-host")
+                };
+                host_promotion_authority_test_refresh_intent_digest(intent);
+            });
+            assert_host_promotion_authority_rejection(
+                &fixture,
+                HostPromotionAuthorityRejectionCode::WitnessHostIdentityMismatch,
+            );
+        }
+    }
+
+    #[test]
     fn host_promotion_authority_falsification_rejects_witness_naming_another_anchor() {
         for kind in HOST_PROMOTION_TEST_WITNESS_KINDS {
             let fixture = host_promotion_authority_witness_vector(kind, &|witness| {
@@ -50693,8 +50750,8 @@ mod authority {
     }
 
     #[test]
-    fn host_promotion_authority_rejection_code_emitter_audit_reports_thirty_eight_emitters() {
-        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 38] = [
+    fn host_promotion_authority_rejection_code_emitter_audit_reports_thirty_nine_emitters() {
+        const ALL_CODES: [HostPromotionAuthorityRejectionCode; 39] = [
             HostPromotionAuthorityRejectionCode::RunnerSignatureMissing,
             HostPromotionAuthorityRejectionCode::HostWitnessSignatureMissing,
             HostPromotionAuthorityRejectionCode::RunnerKeyNotEnrolled,
@@ -50725,6 +50782,7 @@ mod authority {
             HostPromotionAuthorityRejectionCode::WitnessSchemaViolation,
             HostPromotionAuthorityRejectionCode::WitnessKeyNotEnrolled,
             HostPromotionAuthorityRejectionCode::WitnessSubjectNotEnrolled,
+            HostPromotionAuthorityRejectionCode::WitnessHostIdentityMismatch,
             HostPromotionAuthorityRejectionCode::WitnessProvisioningAnchorDigestMismatch,
             HostPromotionAuthorityRejectionCode::WitnessIntentDigestMismatch,
             HostPromotionAuthorityRejectionCode::WitnessLeaseDigestMismatch,
@@ -50751,7 +50809,7 @@ mod authority {
             .collect::<BTreeSet<_>>();
         assert_eq!(
             declared.len(),
-            38,
+            39,
             "declared authority rejection-code count drifted"
         );
         for code in ALL_CODES {
