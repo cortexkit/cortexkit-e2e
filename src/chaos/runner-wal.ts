@@ -15,6 +15,22 @@ const FRAMING_VERSION = 1;
 // every record as an unknown version. The version byte here selects a frame SHAPE, not a revision.
 const LINEAGE_FRAMING_VERSION = 2;
 const LINEAGE_PAYLOAD_LEN = 16;
+// A third frame kind (broca crates/broca-wal/src/framing.rs, GATED_FRAMING_VERSION): an ordinary
+// record, consuming a sequence number exactly like version 1, whose payload wraps the record as
+// {"requires": [...], "record": ...}. Broca writes it only when a record needs a feature an older
+// reader lacks (a record with nothing required is still written as version 1), and a broca reader
+// that does not know every name in `requires` refuses the frame instead of misreading it.
+//
+// This reader does not mirror broca's table of known feature names. That table changes with every
+// broca release, and a copy here would go stale without anything noticing, turning each new broca
+// feature into a failure of the chaos run that reads this WAL, for a reason unrelated to what that
+// run checks. What this reader interprets is narrow
+// (record type, run_id, reason and the run lifecycle), so it decodes the wrapped record, checks the
+// envelope's shape as broca writes it, and returns `requires` with the record so any evidence built
+// from it shows which features the writer declared.
+const GATED_FRAMING_VERSION = 3;
+// Broca's capability grammar for a feature name (framing.rs is_feature_name): [a-z0-9-]+/v<number>.
+const FEATURE_NAME = /^[a-z0-9-]+\/v[0-9]+$/;
 export const MAX_RUNNER_WAL_BYTES = 64 * 1024 * 1024;
 export const MAX_RUNNER_WAL_FRAMES = 10_000;
 export const MAX_RUNNER_WAL_PAYLOAD_BYTES = 8 * 1024 * 1024;
@@ -23,6 +39,8 @@ export interface DecodedWalRecord {
   seq: bigint;
   fence: bigint;
   record: JsonRecord;
+  /** The feature names a version-3 (gated) frame declared; absent for a version-1 frame. */
+  requires?: string[];
 }
 
 export type RunnerWalLifecycle = "active" | "settled";
@@ -54,6 +72,31 @@ function validateRecord(parsed: unknown, seq: bigint): JsonRecord {
   if (type === "run_started") canonicalText(record.run_id, `run_id at sequence ${seq}`, 1_024);
   if (type === "run_finished") canonicalText(record.reason, `reason at sequence ${seq}`, 256);
   return record;
+}
+
+// Broca writes a gated payload's names sorted and deduplicated, and never writes a gated frame with
+// nothing required (that record is written as version 1), so any other shape is not broca's.
+function unwrapGatedPayload(parsed: unknown, seq: bigint): { requires: string[]; record: unknown } {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    throw new Error(`WAL gated frame at sequence ${seq} is not a JSON object`);
+  }
+  const envelope = parsed as Record<string, unknown>;
+  const requires = envelope.requires;
+  if (!Array.isArray(requires) || requires.length === 0) {
+    throw new Error(`WAL gated frame at sequence ${seq} has no requires list`);
+  }
+  for (const [index, name] of requires.entries()) {
+    if (typeof name !== "string" || !FEATURE_NAME.test(name)) {
+      throw new Error(`WAL gated frame at sequence ${seq} has an invalid feature name at requires[${index}]`);
+    }
+    if (index > 0 && !((requires[index - 1] as string) < name)) {
+      throw new Error(`WAL gated frame at sequence ${seq} requires list is not sorted and unique`);
+    }
+  }
+  if (!Object.hasOwn(envelope, "record")) {
+    throw new Error(`WAL gated frame at sequence ${seq} has no record`);
+  }
+  return { requires: requires as string[], record: envelope.record };
 }
 
 /** Decode a complete WAL. Sequences start at 1; lease-epoch fences may stay equal or increase, but never decrease. */
@@ -120,7 +163,9 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
       offset += lineageTotal;
       continue;
     }
-    if (version !== FRAMING_VERSION) throw new Error(`unsupported WAL framing version ${version}`);
+    if (version !== FRAMING_VERSION && version !== GATED_FRAMING_VERSION) {
+      throw new Error(`unsupported WAL framing version ${version}`);
+    }
     const seq = readU64Le(bytes, offset + 5);
     const fence = readU64Le(bytes, offset + 13);
     if (seq !== expectedSeq) {
@@ -157,7 +202,12 @@ export function decodeRunnerWal(bytes: Buffer): DecodedWalRecord[] {
     } catch {
       throw new Error(`WAL payload at sequence ${seq} is not valid JSON`);
     }
-    records.push({ seq, fence, record: validateRecord(parsed, seq) });
+    if (version === GATED_FRAMING_VERSION) {
+      const { requires, record } = unwrapGatedPayload(parsed, seq);
+      records.push({ seq, fence, record: validateRecord(record, seq), requires });
+    } else {
+      records.push({ seq, fence, record: validateRecord(parsed, seq) });
+    }
     expectedSeq += 1n;
     offset += total;
   }

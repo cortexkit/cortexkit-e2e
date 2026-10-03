@@ -409,3 +409,86 @@ describe("broca lineage frames", () => {
     expect(() => decodeRunnerWal(wal)).toThrow(/names lineage cdcd.*already named abab/);
   });
 });
+
+// A third frame kind (broca framing.rs, GATED_FRAMING_VERSION = 3): an ordinary record that
+// consumes a sequence number like version 1, with its payload wrapped as
+// {"requires": [...], "record": ...}. Before this decoder knew it, every WAL broca wrote with one
+// was refused as `unsupported WAL framing version 3`, which made the local chaos run (C03) that
+// reads broca's WAL fail.
+function gatedFrame(
+  seq: bigint,
+  fence: bigint,
+  envelope: unknown,
+  digestVersion = 3,
+): Buffer {
+  const payload = Buffer.from(JSON.stringify(envelope));
+  const header = Buffer.alloc(53);
+  header.writeUInt32LE(payload.length, 0);
+  header[4] = 3;
+  header.writeBigUInt64LE(seq, 5);
+  header.writeBigUInt64LE(fence, 13);
+  const digest = createHash("sha256")
+    .update(Buffer.from([digestVersion]))
+    .update(header.subarray(5, 13))
+    .update(header.subarray(13, 21))
+    .update(payload)
+    .digest();
+  digest.copy(header, 21);
+  return Buffer.concat([header, payload]);
+}
+
+describe("broca gated frames", () => {
+  const requires = ["dispatch-module/v1", "scope/v1"];
+
+  test("a gated record is unwrapped, keeps its sequence slot and reports what it requires", () => {
+    // Interleaved with version-1 records: if a gated frame did not consume a sequence number, or
+    // consumed two, the contiguity check would reject the record after it.
+    const wal = Buffer.concat([
+      gatedFrame(1n, 7n, { requires, record: { type: "run_started", run_id: "run-1" } }),
+      frame(2n, 7n, { type: "model_step_finished", run_id: "run-1" }),
+      frame(3n, 7n, {
+        type: "run_finished",
+        reason: "completed",
+        ts_ms: 1_700_000_000_000,
+        usage: { input_tokens: 1, output_tokens: 1 },
+        retries_used: 0,
+      }),
+    ]);
+    const decoded = decodeRunnerWal(wal);
+    expect(decoded.map((entry) => entry.seq)).toEqual([1n, 2n, 3n]);
+    expect(decoded[0]!.record).toEqual({ type: "run_started", run_id: "run-1" });
+    expect(decoded[0]!.requires).toEqual(requires);
+    expect(decoded[1]!.requires).toBeUndefined();
+    // The run lifecycle is read from the unwrapped record, so a gated run_started still opens it.
+    expect(summarizeSingleRunWal(wal, "run-1")).toMatchObject({ runId: "run-1", runFinishReasons: ["completed"] });
+  });
+
+  test("a gated frame whose digest was computed as version 1 is rejected", () => {
+    // Version 3 is the first hashed byte. A decoder hashing 1 would accept a frame whose version
+    // byte was changed after signing, so the digest must be checked with the frame's own version.
+    const wal = gatedFrame(1n, 7n, { requires, record: { type: "run_started", run_id: "run-1" } }, 1);
+    expect(() => decodeRunnerWal(wal)).toThrow(/digest mismatch at sequence 1/);
+  });
+
+  test("gated envelopes that broca never writes are rejected", () => {
+    const record = { type: "run_started", run_id: "run-1" };
+    const cases: Array<[unknown, RegExp]> = [
+      [{ requires: [], record }, /no requires list/],
+      [{ record }, /no requires list/],
+      [{ requires: ["scope/v1", "dispatch-module/v1"], record }, /not sorted and unique/],
+      [{ requires: ["scope/v1", "scope/v1"], record }, /not sorted and unique/],
+      [{ requires: ["Scope"], record }, /invalid feature name at requires\[0\]/],
+      [{ requires }, /has no record/],
+      [[requires, record], /is not a JSON object/],
+    ];
+    for (const [envelope, error] of cases) {
+      expect(() => decodeRunnerWal(gatedFrame(1n, 7n, envelope))).toThrow(error);
+    }
+  });
+
+  test("an unwrapped record still gets the version-1 record checks", () => {
+    expect(() => decodeRunnerWal(gatedFrame(1n, 7n, { requires, record: ["not", "an", "object"] }))).toThrow(
+      /WAL record 1 is not a JSON object/,
+    );
+  });
+});
