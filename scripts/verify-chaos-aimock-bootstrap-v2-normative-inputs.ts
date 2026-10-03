@@ -210,7 +210,7 @@ const DESIGN_CONTENT_COMMIT = "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74";
 const AUTHORIZATION_COMMIT = "3cd333305918da3cffb5def7e10ea9756b589f72";
 const CARGO_LOCK_SHA256 = "96a194dc7cc6ce00efb6730f7efba5a85bcc744e326724ad99c7ad899c5af995";
 const BUN_LOCK_SHA256 = "32d1de799d3b385c19ecd9fabd389912c200d27b1f2656495951ded20b375523";
-const NORMATIVE_INDEX_SHA256 = "c63e026bda1baa5d4dfaa4883e38dd738b7cceb4850f0a76ca5ea174c7861605";
+const NORMATIVE_INDEX_SHA256 = "1d056ffd7d0a3cd46b34d2bd7b2fe67e352d9e45c9075eda817214f3470377c1";
 const SELECTED_VALUES_RULING = "pm_01825a7a";
 const SELECTED_VALUES_OBLIGATION_RULING = "pm_01825a7a";
 const SECCOMP_RULING = "pm_739fb07c";
@@ -243,7 +243,7 @@ const NORMATIVE_SOURCE_PINS = [
   { path: "docs/chaos-aimock-bootstrap-v2-dispatch-amendment.md", rawFileSha256: "80ecfbdaf377a484c2fdb2e44503ae24ced5c7a3eebbd88d1ff51223c038bc89" },
   { path: "docs/chaos-aimock-bootstrap-v2-graph-quotient-amendment.md", rawFileSha256: "f29e677627a76b433e5225bb46cf16871825dad6c6c3b0dbbe8cd2165ec9ad5c" },
   { path: "docs/chaos-aimock-bootstrap-v2-post-append-carriage.md", rawFileSha256: "48b93d9e97eff8ea96a51715e123c366bd0d63de403edd0e12e3168fddc6b640" },
-  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "10dde415bf8ad63ad7f96bd48911a4f8f9807d47157d3a14bbcffdafd29a1b08" },
+  { path: "docs/chaos-aimock-bootstrap-v2-regate.md", rawFileSha256: "ef6fa4f6e29f2b227a352337fa240dd957cdea76c78375cb6cfbfaeccd073d4a" },
   { path: "docs/chaos-aimock-bootstrap-v2-schema-definition-amendment.md", rawFileSha256: "651374461e4763c45f6d74d93b58d01824726997d9496a50be5fcbcc26b7ef47" },
 ] as const;
 const EXPECTED_EMPTY_REGISTRATION_ASSIGNMENTS: readonly string[] = [];
