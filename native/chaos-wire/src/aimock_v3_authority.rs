@@ -25357,6 +25357,11 @@ impl AuthorityContext {
         let payload = BASE64.decode(payload_base64).map_err(|error| {
             controller_signature_rejection(ControllerSignatureRejectionCode::PayloadEncoding, error)
         })?;
+        // docs/chaos-suite-design.md L793 caps the decoded payload at 192 KiB. Today this guard
+        // cannot fire: the catalog caps the whole envelope at 192 KiB too (MAX_SIGNED_ARTIFACT_BYTES),
+        // and base64 makes the payload a third larger inside it, so the parse above refuses any
+        // envelope whose payload could exceed 192 KiB. It stays as the L793 rule itself, so the
+        // limit still holds if the envelope cap is raised to admit a full 192 KiB payload.
         if payload.len() > 192 * 1024 {
             return Err(controller_signature_rejection(
                 ControllerSignatureRejectionCode::PayloadCap,
