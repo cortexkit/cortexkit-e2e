@@ -3399,12 +3399,9 @@ fn payload_limit_from_bytes(payload: &[u8]) -> Result<usize, WireError> {
     let (_, cap) = catalog_entry(schema)?;
     cap_for_name(&cap)
 }
-pub(crate) fn parse_v3_closed_schema(
-    bytes: &[u8],
-    schema: V3Schema,
-    maximum: usize,
-) -> Result<Value, WireError> {
-    let (schema_value, _) = catalog_entry(schema)?;
+pub fn parse_v3_artifact_for_parity(bytes: &[u8], schema: V3Schema) -> Result<Value, WireError> {
+    let (schema_value, cap) = catalog_entry(schema)?;
+    let maximum = cap_for_name(&cap)?;
     if bytes.len() > maximum {
         return Err(error("v3 artifact exceeds exact inclusive cap"));
     }
@@ -3421,13 +3418,6 @@ pub(crate) fn parse_v3_closed_schema(
             errors.join("; ")
         )));
     }
-    Ok(value)
-}
-
-pub fn parse_v3_artifact_for_parity(bytes: &[u8], schema: V3Schema) -> Result<Value, WireError> {
-    let (_, cap) = catalog_entry(schema)?;
-    let maximum = cap_for_name(&cap)?;
-    let value = parse_v3_closed_schema(bytes, schema, maximum)?;
     assert_embedded_bytes(&value, maximum, "payload")?;
     scan_encoded_self_reference(&value, "payload", false)?;
     recursive_semantics(&value, "payload")?;
@@ -3566,10 +3556,7 @@ fn envelope_payload(object: &Map<String, Value>) -> Result<Vec<u8>, WireError> {
     }
     Ok(bytes)
 }
-pub fn signed_control_preimage_v3_for_offline_parity(
-    envelope: &Value,
-    payload: &[u8],
-) -> Result<Vec<u8>, WireError> {
+pub fn signed_control_preimage_v3(envelope: &Value, payload: &[u8]) -> Result<Vec<u8>, WireError> {
     let object = require_object(envelope, "signed control envelope")?;
     let mut preimage = b"cortexkit-chaos-control-envelope/v3\0".to_vec();
     for field in [
@@ -3615,7 +3602,7 @@ pub fn verify_signed_control_envelope_v3_against_supplied_keys(
         string(object, "signerKeyId")?,
         string(object, "signerSpkiSha256")?,
     )?;
-    let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &payload)?;
+    let preimage = signed_control_preimage_v3(&envelope, &payload)?;
     verify_signature(key, &preimage, string(object, "signatureBase64")?)?;
     Ok(CryptographicallyVerifiedAgainstSuppliedKeys {
         bytes: bytes.to_vec(),

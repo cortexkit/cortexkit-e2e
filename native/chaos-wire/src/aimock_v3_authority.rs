@@ -53,8 +53,7 @@ use crate::aimock_v3::{
     build_pre_recovery_journal_inventory_root_for_parity,
     build_pre_recovery_physical_inventory_root_for_parity, canonicalize_v3_bytes,
     encode_native_store_frame_v3, enforce_pre_recovery_embedded_inventory_cap_for_parity,
-    parse_v3_artifact_for_parity, parse_v3_closed_schema,
-    signed_control_preimage_v3_for_offline_parity,
+    parse_v3_artifact_for_parity, signed_control_preimage_v3,
     verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
@@ -25333,14 +25332,13 @@ impl AuthorityContext {
                 error.0,
             )
         })?;
-        // Allow base64 expansion plus bounded envelope metadata; the decoded cap is checked below.
-        let envelope = parse_v3_closed_schema(bytes, V3Schema::SignedControlEnvelope, 264 * 1024)
+        let envelope = parse_v3_artifact_for_parity(bytes, V3Schema::SignedControlEnvelope)
             .map_err(|error| {
-            controller_signature_rejection(
-                ControllerSignatureRejectionCode::EnvelopeSchema,
-                error.0,
-            )
-        })?;
+                controller_signature_rejection(
+                    ControllerSignatureRejectionCode::EnvelopeSchema,
+                    error.0,
+                )
+            })?;
         if envelope["payloadType"] != "action-identity" {
             return Err(controller_signature_rejection(
                 ControllerSignatureRejectionCode::PayloadType,
@@ -25403,7 +25401,7 @@ impl AuthorityContext {
                 error,
             )
         })?;
-        let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &payload)
+        let preimage = signed_control_preimage_v3(&envelope, &payload)
             .expect("closed envelope fields fit the v3 preimage");
         // This key comes from the verified roster's Ed25519 controller root, not subject enrollment.
         let public: [u8; 32] = controller.spki_der[SPKI_PREFIX.len()..]
@@ -40347,7 +40345,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     fn controller_test_sign(envelope: &mut Value, payload: &[u8], key: &SigningKey) {
-        let preimage = signed_control_preimage_v3_for_offline_parity(envelope, payload).unwrap();
+        let preimage = signed_control_preimage_v3(envelope, payload).unwrap();
         envelope["signatureBase64"] = json!(BASE64.encode(key.sign(&preimage).to_bytes()));
     }
 
@@ -40456,6 +40454,11 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 let payload = canonical(&sample_artifact(schema, "wrong-type"));
                 let mut other = controller_test_envelope(&f.context, &payload);
                 other["payloadType"] = json!(payload_type);
+                other["signerRole"] = json!(if payload_type == "aimock-witness" {
+                    "host-witness"
+                } else {
+                    "admission-signer"
+                });
                 controller_test_sign(
                     &mut other,
                     &payload,
@@ -40467,19 +40470,24 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                     ControllerSignatureRejectionCode::PayloadType,
                 );
             }
+            let payload = canonical(&sample_artifact(V3Schema::AimockWitness, "wrong-type"));
+            e["payloadBase64"] = json!(BASE64.encode(&payload));
+            e["payloadSha256"] = json!(digest(&payload));
             e["payloadType"] = json!("aimock-witness");
-            controller_test_sign(&mut e, &p, &TrustRosterTestKeys::fixed().controller);
+            e["signerRole"] = json!("host-witness");
+            controller_test_sign(&mut e, &payload, &TrustRosterTestKeys::fixed().controller);
+            let _ = &p;
             let _ = &mut f;
         }
     );
-    controller_signature_vector!(controller_signature_vector_role, SignerRole, f, e, p, {
+    controller_signature_vector!(controller_signature_vector_role, EnvelopeSchema, f, e, p, {
         e["signerRole"] = json!("host-witness");
         controller_test_sign(&mut e, &p, &TrustRosterTestKeys::fixed().controller);
         let _ = &mut f;
     });
     controller_signature_vector!(
         controller_signature_vector_payload_encoding,
-        PayloadEncoding,
+        EnvelopeSchema,
         f,
         e,
         p,
@@ -40490,7 +40498,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     );
     controller_signature_vector!(
         controller_signature_vector_payload_cap,
-        PayloadCap,
+        EnvelopeSchema,
         f,
         e,
         p,
@@ -40503,7 +40511,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     );
     controller_signature_vector!(
         controller_signature_vector_payload_digest,
-        PayloadDigest,
+        EnvelopeSchema,
         f,
         e,
         p,
@@ -40544,7 +40552,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     });
     controller_signature_vector!(
         controller_signature_vector_signature_encoding,
-        SignatureEncoding,
+        EnvelopeSchema,
         f,
         e,
         p,
@@ -40566,7 +40574,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     });
     controller_signature_vector!(
         controller_signature_vector_action_schema,
-        ActionSchema,
+        EnvelopeSchema,
         f,
         e,
         p,

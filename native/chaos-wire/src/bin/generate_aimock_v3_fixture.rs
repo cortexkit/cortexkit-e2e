@@ -15,7 +15,7 @@ use chaos_wire::aimock_v3::{
     build_pre_recovery_physical_inventory_root_for_parity, canonicalize_v3_value_for_testing,
     classified_encoded_inner_schema_for_offline_parity, encode_native_store_frame_v3,
     parse_v3_artifact_for_parity, receiver_attestation_preimage_v3_for_offline_parity,
-    signed_control_preimage_v3_for_offline_parity, validate_command_family_v3_for_parity,
+    signed_control_preimage_v3, validate_command_family_v3_for_parity,
     verify_client_death_attested_against_supplied_keys,
     verify_client_death_envelope_signed_against_supplied_keys,
     verify_client_replacement_eligibility_against_supplied_keys,
@@ -1411,7 +1411,7 @@ fn recompute_normalized_digests(value: &mut Value) {
             .unwrap();
         object.insert("payloadSha256".to_owned(), Value::String(digest(&payload)));
         let envelope = Value::Object(object.clone());
-        let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &payload).unwrap();
+        let preimage = signed_control_preimage_v3(&envelope, &payload).unwrap();
         let signature = signing.sign(&preimage);
         signing
             .verifying_key()
@@ -4576,7 +4576,7 @@ fn generate() -> Value {
     let mut spki = hex::decode("302a300506032b6570032100").unwrap();
     spki.extend_from_slice(&public);
     let mut envelope = json!({"schemaVersion":"chaos.signed-control-envelope/v3","protocolVersion":3,"payloadType":"action-identity","signerRole":"controller","signerKeyId":"deterministic-controller","signerSpkiSha256":digest(&spki),"payloadBase64":b64(&action_bytes),"payloadSha256":digest(&action_bytes),"signatureBase64":""});
-    let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &action_bytes).unwrap();
+    let preimage = signed_control_preimage_v3(&envelope, &action_bytes).unwrap();
     envelope["signatureBase64"] = Value::String(b64(&signing_key.sign(&preimage).to_bytes()));
     let envelope_bytes = canonical(&envelope);
     let supplied = deterministic_supplied_keys();
