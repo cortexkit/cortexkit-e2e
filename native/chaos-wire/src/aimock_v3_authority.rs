@@ -53,7 +53,9 @@ use crate::aimock_v3::{
     build_pre_recovery_journal_inventory_root_for_parity,
     build_pre_recovery_physical_inventory_root_for_parity, canonicalize_v3_bytes,
     encode_native_store_frame_v3, enforce_pre_recovery_embedded_inventory_cap_for_parity,
-    parse_v3_artifact_for_parity, verify_dual_signer_envelope_against_supplied_keys,
+    parse_v3_artifact_for_parity, parse_v3_closed_schema,
+    signed_control_preimage_v3_for_offline_parity,
+    verify_dual_signer_envelope_against_supplied_keys,
     verify_single_signer_envelope_against_supplied_keys,
 };
 use crate::authority_probe::{
@@ -10945,6 +10947,7 @@ fn bootstrap_epoch_accumulator_verdict(frames: &[Vec<u8>]) -> BootstrapEpochAccu
 }
 
 struct VerifiedBootstrapEpochAuthorityParts {
+    current_controller: TrustedBootstrapKey,
     accepted: AcceptedCarrierEpochProjectionV2,
     pre_marker_bundle: PreMarkerAuthorityBundleV2,
     manifest_members: [CanonicalBytesV2<
@@ -10987,6 +10990,7 @@ mod verified_bootstrap_epoch {
     /// The fields remain private to this submodule so sibling code cannot mint an epoch from parsed
     /// or caller-supplied values. The module's projection function is the sole production entry.
     pub(super) struct VerifiedBootstrapEpoch {
+        current_controller: TrustedBootstrapKey,
         local_provisioning_anchor: CanonicalBytesV2<
             HostPromotionProvisioningAnchorV2,
             CanonicalJsonV2,
@@ -11075,6 +11079,7 @@ mod verified_bootstrap_epoch {
     impl VerifiedBootstrapEpoch {
         pub(super) fn into_authority_parts(self) -> VerifiedBootstrapEpochAuthorityParts {
             let Self {
+                current_controller,
                 local_provisioning_anchor: _,
                 local_provisioning_anchor_descriptor: _,
                 accepted,
@@ -11103,6 +11108,7 @@ mod verified_bootstrap_epoch {
                 branch: _,
             } = self;
             VerifiedBootstrapEpochAuthorityParts {
+                current_controller,
                 accepted,
                 pre_marker_bundle,
                 manifest_members,
@@ -11148,7 +11154,7 @@ mod verified_bootstrap_epoch {
         let VerifiedBootstrapRosterCarrierVectors {
             roster_carriers,
             roster_carrier_digests,
-            ..
+            final_roster,
         } = roster;
         let VerifiedBootstrapStatusCarrierVectors {
             status_carriers,
@@ -11174,6 +11180,7 @@ mod verified_bootstrap_epoch {
 
         (
             VerifiedBootstrapEpoch {
+                current_controller: final_roster.current_controller().clone(),
                 local_provisioning_anchor,
                 local_provisioning_anchor_descriptor,
                 accepted,
@@ -19901,6 +19908,7 @@ mod projected_authority_anchors {
     /// to this submodule so sibling code cannot construct anchors directly with a struct literal.
     #[derive(Clone)]
     pub(super) struct VerifiedAuthorityAnchors {
+        current_controller: TrustedBootstrapKey,
         pre_lock_session_hello_bytes: Vec<u8>,
         active_campaign_bytes: Vec<u8>,
         host_witness_enrollment_bytes: Vec<u8>,
@@ -19930,6 +19938,7 @@ mod projected_authority_anchors {
         verified_local_marker: VerifiedLocalActiveCampaignMarker,
     ) -> VerifiedAuthorityAnchors {
         let VerifiedBootstrapEpochAuthorityParts {
+            current_controller,
             accepted,
             pre_marker_bundle,
             manifest_members,
@@ -19985,6 +19994,7 @@ mod projected_authority_anchors {
         } = current_volume_head.verified_projection;
 
         VerifiedAuthorityAnchors {
+            current_controller,
             pre_lock_session_hello_bytes: hello.bytes,
             active_campaign_bytes: verified_local_marker.exact_fixed_bytes,
             host_witness_enrollment_bytes,
@@ -20008,6 +20018,10 @@ mod projected_authority_anchors {
     }
 
     impl VerifiedAuthorityAnchors {
+        pub(super) fn current_controller(&self) -> &TrustedBootstrapKey {
+            &self.current_controller
+        }
+
         pub(super) fn pre_lock_session_hello_bytes(&self) -> &[u8] {
             &self.pre_lock_session_hello_bytes
         }
@@ -25233,6 +25247,54 @@ impl ReceiverSecret {
     }
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ControllerSignatureRejectionCode {
+    ContextNotCurrent,
+    EnvelopeSchema,
+    PayloadType,
+    SignerRole,
+    PayloadEncoding,
+    PayloadCap,
+    PayloadDigest,
+    ControllerKeyId,
+    ControllerSpki,
+    SignatureEncoding,
+    Signature,
+    ActionSchema,
+}
+
+#[derive(Debug)]
+struct ControllerSignatureRejection {
+    code: ControllerSignatureRejectionCode,
+    detail: String,
+}
+
+fn controller_signature_rejection(
+    code: ControllerSignatureRejectionCode,
+    detail: impl ToString,
+) -> ControllerSignatureRejection {
+    ControllerSignatureRejection {
+        code,
+        detail: detail.to_string(),
+    }
+}
+
+/// Signature evidence only, with no conversion into authorization.
+/// References below are to docs/chaos-suite-design.md: the live cut is the sidecar's current
+/// independently verified authority state, not facts supplied by the action's signer.
+/// The L791 ActionAuthorityJoin check against the live cut is not built because the design does
+/// not yet map each join field to a live fact (phaseAdmissionSha256, scenarioId and universe have
+/// no sidecar source). The full L815 verifier must add it before AcceptControlCommand consumes
+/// this value; dispatch does not call it yet.
+struct ControllerSignedActionIdentity {
+    action_identity: Value,
+    envelope_sha256: String,
+    payload_sha256: String,
+    controller_key_id: String,
+    controller_spki_sha256: String,
+    controller_spki_der: Vec<u8>,
+}
+
 struct AuthorityContext {
     receiver_secret: ReceiverSecret,
     roots: VerifiedAuthorityAnchors,
@@ -25254,6 +25316,120 @@ struct AuthorityContext {
 }
 
 impl AuthorityContext {
+    /// Signature stage only: verified but not yet called: `AcceptControlCommand` dispatch is unbuilt.
+    /// References below are to docs/chaos-suite-design.md; live facts mean independently verified
+    /// current authority state, which this signature stage does not compare with the signed action.
+    /// The L791 ActionAuthorityJoin check against the live cut is not built because the design does
+    /// not yet map each join field to a live fact (phaseAdmissionSha256, scenarioId and universe have
+    /// no sidecar source). The full L815 verifier must add it before AcceptControlCommand consumes
+    /// this value; dispatch does not call it yet.
+    fn controller_signed_action_identity(
+        &self,
+        bytes: &[u8],
+    ) -> Result<ControllerSignedActionIdentity, ControllerSignatureRejection> {
+        self.assert_current().map_err(|error| {
+            controller_signature_rejection(
+                ControllerSignatureRejectionCode::ContextNotCurrent,
+                error.0,
+            )
+        })?;
+        // Allow base64 expansion plus bounded envelope metadata; the decoded cap is checked below.
+        let envelope = parse_v3_closed_schema(bytes, V3Schema::SignedControlEnvelope, 264 * 1024)
+            .map_err(|error| {
+            controller_signature_rejection(
+                ControllerSignatureRejectionCode::EnvelopeSchema,
+                error.0,
+            )
+        })?;
+        if envelope["payloadType"] != "action-identity" {
+            return Err(controller_signature_rejection(
+                ControllerSignatureRejectionCode::PayloadType,
+                &envelope["payloadType"],
+            ));
+        }
+        if envelope["signerRole"] != "controller" {
+            return Err(controller_signature_rejection(
+                ControllerSignatureRejectionCode::SignerRole,
+                &envelope["signerRole"],
+            ));
+        }
+        let payload_base64 = envelope["payloadBase64"]
+            .as_str()
+            .expect("closed schema string");
+        let payload = BASE64.decode(payload_base64).map_err(|error| {
+            controller_signature_rejection(ControllerSignatureRejectionCode::PayloadEncoding, error)
+        })?;
+        if payload.len() > 192 * 1024 {
+            return Err(controller_signature_rejection(
+                ControllerSignatureRejectionCode::PayloadCap,
+                "payload exceeds 192 KiB",
+            ));
+        }
+        let payload_sha256 = digest(&payload);
+        if envelope["payloadSha256"] != payload_sha256 {
+            return Err(controller_signature_rejection(
+                ControllerSignatureRejectionCode::PayloadDigest,
+                "payload digest mismatch",
+            ));
+        }
+        let controller = self.roots.current_controller();
+        if envelope["signerKeyId"] != controller.key_id {
+            return Err(controller_signature_rejection(
+                ControllerSignatureRejectionCode::ControllerKeyId,
+                "signer is not the current controller",
+            ));
+        }
+        if envelope["signerSpkiSha256"] != controller.spki_sha256 {
+            return Err(controller_signature_rejection(
+                ControllerSignatureRejectionCode::ControllerSpki,
+                "signer SPKI is not the current controller",
+            ));
+        }
+        let signature_bytes = BASE64
+            .decode(
+                envelope["signatureBase64"]
+                    .as_str()
+                    .expect("closed schema string"),
+            )
+            .map_err(|error| {
+                controller_signature_rejection(
+                    ControllerSignatureRejectionCode::SignatureEncoding,
+                    error,
+                )
+            })?;
+        let signature = Signature::from_slice(&signature_bytes).map_err(|error| {
+            controller_signature_rejection(
+                ControllerSignatureRejectionCode::SignatureEncoding,
+                error,
+            )
+        })?;
+        let preimage = signed_control_preimage_v3_for_offline_parity(&envelope, &payload)
+            .expect("closed envelope fields fit the v3 preimage");
+        // This key comes from the verified roster's Ed25519 controller root, not subject enrollment.
+        let public: [u8; 32] = controller.spki_der[SPKI_PREFIX.len()..]
+            .try_into()
+            .expect("verified controller Ed25519 SPKI width");
+        let key = VerifyingKey::from_bytes(&public).expect("verified controller Ed25519 key");
+        key.verify_strict(&preimage, &signature).map_err(|error| {
+            controller_signature_rejection(ControllerSignatureRejectionCode::Signature, error)
+        })?;
+        let action_identity = parse_v3_artifact_for_parity(&payload, V3Schema::ActionIdentity)
+            .map_err(|error| {
+                controller_signature_rejection(
+                    ControllerSignatureRejectionCode::ActionSchema,
+                    error.0,
+                )
+            })?;
+        Ok(ControllerSignedActionIdentity {
+            action_identity,
+            envelope_sha256: digest(bytes),
+            payload_sha256,
+            controller_key_id: controller.key_id.clone(),
+            controller_spki_sha256: controller.spki_sha256.clone(),
+            controller_spki_der: controller.spki_der.clone(),
+        })
+    }
+
     fn assert_current(&self) -> Result<(), WireError> {
         self.assert_current_at_phase(LifecyclePhase::AuthorityReady)
     }
@@ -31663,6 +31839,7 @@ mod tests {
         connection_attempt_id: String,
         connection_challenge: [u8; 32],
         trusted_keys: Vec<TrustedBootstrapKey>,
+        rotated_controller: bool,
     }
 
     fn test_canonical_bytes<Schema, Encoding, VerifiedProjection>(
@@ -31853,6 +32030,7 @@ mod tests {
             connection_attempt_id,
             connection_challenge,
             trusted_keys,
+            rotated_controller,
         } = sources;
 
         let marker = active_campaign_marker_test_local(&active_campaign_bytes);
@@ -31897,7 +32075,7 @@ mod tests {
                 RosterCarrierAuthorityProjection,
             )]),
             roster_carrier_digests: test_verified_vector(vec![Sha256([0; 32])]),
-            final_roster: trust_roster_test_fixture(false)
+            final_roster: trust_roster_test_fixture(rotated_controller)
                 .verify()
                 .expect("verified test roster"),
         };
@@ -32036,6 +32214,7 @@ mod tests {
             connection_attempt_id: "4".repeat(64),
             connection_challenge: [0_u8; 32],
             trusted_keys: keys,
+            rotated_controller: false,
         }
     }
 
@@ -32043,7 +32222,8 @@ mod tests {
         test_roots_from_sources(default_test_anchor_sources(keys))
     }
 
-    const VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY: [&str; 26] = [
+    const VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY: [&str; 27] = [
+        "current_controller",
         "local_provisioning_anchor",
         "local_provisioning_anchor_descriptor",
         "accepted",
@@ -32079,7 +32259,13 @@ mod tests {
         producer_output_arity: &'static str,
     }
 
-    const VERIFIED_BOOTSTRAP_EPOCH_DERIVATION: [EpochFieldDerivation; 26] = [
+    const VERIFIED_BOOTSTRAP_EPOCH_DERIVATION: [EpochFieldDerivation; 27] = [
+        EpochFieldDerivation {
+            field: "current_controller",
+            declared_arity: "1",
+            producer: "verify_bootstrap_roster_carriers.final_roster.current_controller",
+            producer_output_arity: "1",
+        },
         EpochFieldDerivation {
             field: "local_provisioning_anchor",
             declared_arity: "1",
@@ -32247,14 +32433,15 @@ mod tests {
     fn verified_bootstrap_epoch_mint_contract_verdict(
         authority_bearing_rows: usize,
     ) -> VerifiedBootstrapEpochMintVerdict {
-        if authority_bearing_rows == 25 {
+        if authority_bearing_rows == 26 {
             VerifiedBootstrapEpochMintVerdict::Accepted
         } else {
             VerifiedBootstrapEpochMintVerdict::Rejected
         }
     }
 
-    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 15] = [
+    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 16] = [
+        ("current_controller", "epoch.current_controller"),
         ("pre_lock_session_hello_bytes", "epoch.hello"),
         (
             "active_campaign_bytes",
@@ -32359,7 +32546,7 @@ mod tests {
 
     #[test]
     fn verified_bootstrap_epoch_derivation_table_covers_all_fields_and_arities() {
-        assert_eq!(VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.len(), 26);
+        assert_eq!(VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.len(), 27);
         assert_eq!(
             VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.map(|row| row.field),
             VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
@@ -32393,10 +32580,11 @@ mod tests {
     }
 
     #[test]
-    fn verified_bootstrap_epoch_has_the_normative_twenty_six_fields() {
+    fn verified_bootstrap_epoch_retains_normative_fields_and_current_controller() {
         assert_eq!(
             VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
             [
+                "current_controller",
                 "local_provisioning_anchor",
                 "local_provisioning_anchor_descriptor",
                 "accepted",
@@ -32480,11 +32668,11 @@ mod tests {
     #[test]
     fn verified_bootstrap_epoch_mint_verdict_has_named_both_direction_mutation_survivors() {
         assert_eq!(
-            verified_bootstrap_epoch_mint_contract_verdict(25),
+            verified_bootstrap_epoch_mint_contract_verdict(26),
             VerifiedBootstrapEpochMintVerdict::Accepted,
         );
         assert_eq!(
-            verified_bootstrap_epoch_mint_contract_verdict(24),
+            verified_bootstrap_epoch_mint_contract_verdict(25),
             VerifiedBootstrapEpochMintVerdict::Rejected,
         );
     }
@@ -32644,6 +32832,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         assert_eq!(
             AUTHORITY_ANCHOR_SOURCE_TRACE,
             [
+                ("current_controller", "epoch.current_controller"),
                 ("pre_lock_session_hello_bytes", "epoch.hello"),
                 (
                     "active_campaign_bytes",
@@ -32669,7 +32858,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .iter()
                 .filter(|(_, source)| source.starts_with("epoch."))
                 .count(),
-            14
+            15
         );
     }
 
@@ -33282,6 +33471,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             connection_attempt_id: "4".repeat(64),
             connection_challenge: [0_u8; 32],
             trusted_keys: vec![host.clone(), runner.clone()],
+            rotated_controller: false,
         });
         let hardening = InheritedFdProcessHardeningProof {
             sidecar_process: sidecar_process.clone(),
@@ -40133,6 +40323,294 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         );
         parse_v3_artifact_for_parity(&record, V3Schema::AuthorityRecord).unwrap();
         journal.append_and_sync(&record).unwrap()
+    }
+
+    fn controller_test_envelope(context: &AuthorityContext, payload: &[u8]) -> Value {
+        let controller = context.roots.current_controller();
+        let mut envelope = json!({
+            "schemaVersion": "chaos.signed-control-envelope/v3",
+            "protocolVersion": 3,
+            "payloadType": "action-identity",
+            "signerRole": "controller",
+            "signerKeyId": controller.key_id,
+            "signerSpkiSha256": controller.spki_sha256,
+            "payloadBase64": BASE64.encode(payload),
+            "payloadSha256": digest(payload),
+            "signatureBase64": "",
+        });
+        controller_test_sign(
+            &mut envelope,
+            payload,
+            &TrustRosterTestKeys::fixed().controller,
+        );
+        envelope
+    }
+
+    fn controller_test_sign(envelope: &mut Value, payload: &[u8], key: &SigningKey) {
+        let preimage = signed_control_preimage_v3_for_offline_parity(envelope, payload).unwrap();
+        envelope["signatureBase64"] = json!(BASE64.encode(key.sign(&preimage).to_bytes()));
+    }
+
+    fn controller_test_rejection(
+        context: &AuthorityContext,
+        envelope: &Value,
+        code: ControllerSignatureRejectionCode,
+    ) {
+        match context.controller_signed_action_identity(&canonical(envelope)) {
+            Ok(_) => panic!("expected {code:?}, accepted instead"),
+            Err(error) => {
+                assert_eq!(error.code, code, "{}", error.detail);
+                assert!(!error.detail.is_empty());
+            }
+        }
+    }
+
+    #[test]
+    fn controller_signature_vector_accepts_current_genesis_and_rotated_controller() {
+        for rotated in [false, true] {
+            let mut fixture = authority_fixture("controller-positive");
+            let mut sources = default_test_anchor_sources(vec![]);
+            sources.rotated_controller = rotated;
+            fixture.context.roots = test_roots_from_sources(sources);
+            let payload = canonical(&sample_artifact(V3Schema::ActionIdentity, "signed-action"));
+            let mut envelope = controller_test_envelope(&fixture.context, &payload);
+            if rotated {
+                controller_test_sign(
+                    &mut envelope,
+                    &payload,
+                    &TrustRosterTestKeys::fixed().new_controller,
+                );
+            }
+            let bytes = canonical(&envelope);
+            let result = fixture
+                .context
+                .controller_signed_action_identity(&bytes)
+                .unwrap_or_else(|error| panic!("{error:?}"));
+            assert_eq!(
+                result.action_identity,
+                serde_json::from_slice::<Value>(&payload).unwrap()
+            );
+            assert_eq!(result.payload_sha256, digest(&payload));
+            assert_eq!(result.envelope_sha256, digest(&bytes));
+            assert_eq!(
+                result.controller_key_id,
+                fixture.context.roots.current_controller().key_id
+            );
+            assert_eq!(
+                result.controller_spki_sha256,
+                fixture.context.roots.current_controller().spki_sha256
+            );
+            assert_eq!(
+                result.controller_spki_der,
+                fixture.context.roots.current_controller().spki_der
+            );
+        }
+    }
+
+    macro_rules! controller_signature_vector {
+        ($name:ident, $code:ident, $fixture:ident, $envelope:ident, $payload:ident, $body:block) => {
+            #[test]
+            fn $name() {
+                let mut $fixture = authority_fixture(stringify!($name));
+                let $payload = canonical(&sample_artifact(V3Schema::ActionIdentity, "signed-action"));
+                let mut $envelope = controller_test_envelope(&$fixture.context, &$payload);
+                $body
+                controller_test_rejection(&$fixture.context, &$envelope, ControllerSignatureRejectionCode::$code);
+            }
+        };
+    }
+
+    controller_signature_vector!(
+        controller_signature_vector_context,
+        ContextNotCurrent,
+        f,
+        e,
+        p,
+        {
+            f.now.store(100, Ordering::SeqCst);
+            let _ = (&mut f, &mut e, &p);
+        }
+    );
+    controller_signature_vector!(
+        controller_signature_vector_envelope_schema,
+        EnvelopeSchema,
+        f,
+        e,
+        p,
+        {
+            e["extra"] = json!(true);
+            let _ = (&mut f, &p);
+        }
+    );
+    controller_signature_vector!(
+        controller_signature_vector_payload_type,
+        PayloadType,
+        f,
+        e,
+        p,
+        {
+            for (schema, payload_type) in [
+                (V3Schema::AimockWitness, "aimock-witness"),
+                (V3Schema::AimockFreshnessLease, "aimock-freshness-lease"),
+            ] {
+                let payload = canonical(&sample_artifact(schema, "wrong-type"));
+                let mut other = controller_test_envelope(&f.context, &payload);
+                other["payloadType"] = json!(payload_type);
+                controller_test_sign(
+                    &mut other,
+                    &payload,
+                    &TrustRosterTestKeys::fixed().controller,
+                );
+                controller_test_rejection(
+                    &f.context,
+                    &other,
+                    ControllerSignatureRejectionCode::PayloadType,
+                );
+            }
+            e["payloadType"] = json!("aimock-witness");
+            controller_test_sign(&mut e, &p, &TrustRosterTestKeys::fixed().controller);
+            let _ = &mut f;
+        }
+    );
+    controller_signature_vector!(controller_signature_vector_role, SignerRole, f, e, p, {
+        e["signerRole"] = json!("host-witness");
+        controller_test_sign(&mut e, &p, &TrustRosterTestKeys::fixed().controller);
+        let _ = &mut f;
+    });
+    controller_signature_vector!(
+        controller_signature_vector_payload_encoding,
+        PayloadEncoding,
+        f,
+        e,
+        p,
+        {
+            e["payloadBase64"] = json!("AB==");
+            let _ = (&mut f, &p);
+        }
+    );
+    controller_signature_vector!(
+        controller_signature_vector_payload_cap,
+        PayloadCap,
+        f,
+        e,
+        p,
+        {
+            let oversized = vec![b' '; 192 * 1024 + 1];
+            assert_eq!(e["payloadType"], "action-identity");
+            e = controller_test_envelope(&f.context, &oversized);
+            let _ = (&mut f, &p);
+        }
+    );
+    controller_signature_vector!(
+        controller_signature_vector_payload_digest,
+        PayloadDigest,
+        f,
+        e,
+        p,
+        {
+            e["payloadSha256"] = json!("0".repeat(64));
+            let _ = (&mut f, &p);
+        }
+    );
+    controller_signature_vector!(
+        controller_signature_vector_noncurrent_key_id,
+        ControllerKeyId,
+        f,
+        e,
+        p,
+        {
+            let keys = TrustRosterTestKeys::fixed();
+            let roster = trust_roster_test_fixture(false).verify().unwrap();
+            let admission = &roster.admission_signer;
+            e["signerKeyId"] = json!(admission.key_id);
+            e["signerSpkiSha256"] = json!(admission.spki_sha256);
+            controller_test_sign(&mut e, &p, &keys.old_admission_signer);
+            controller_test_rejection(
+                &f.context,
+                &e,
+                ControllerSignatureRejectionCode::ControllerKeyId,
+            );
+            let previous = controller_test_envelope(&f.context, &p);
+            let mut sources = default_test_anchor_sources(vec![]);
+            sources.rotated_controller = true;
+            f.context.roots = test_roots_from_sources(sources);
+            e = previous;
+        }
+    );
+    controller_signature_vector!(controller_signature_vector_spki, ControllerSpki, f, e, p, {
+        e["signerSpkiSha256"] = json!("0".repeat(64));
+        controller_test_sign(&mut e, &p, &TrustRosterTestKeys::fixed().controller);
+        let _ = &mut f;
+    });
+    controller_signature_vector!(
+        controller_signature_vector_signature_encoding,
+        SignatureEncoding,
+        f,
+        e,
+        p,
+        {
+            e["signatureBase64"] = json!(BASE64.encode([0; 63]));
+            let _ = (&mut f, &p);
+        }
+    );
+    controller_signature_vector!(controller_signature_vector_signature, Signature, f, e, p, {
+        e["signatureBase64"] = json!(
+            BASE64.encode(
+                TrustRosterTestKeys::fixed()
+                    .controller
+                    .sign(b"different preimage")
+                    .to_bytes()
+            )
+        );
+        let _ = (&mut f, &p);
+    });
+    controller_signature_vector!(
+        controller_signature_vector_action_schema,
+        ActionSchema,
+        f,
+        e,
+        p,
+        {
+            let invalid = canonical(&json!({"schemaVersion": "chaos.action-identity/v3"}));
+            assert_eq!(e["payloadType"], "action-identity");
+            e = controller_test_envelope(&f.context, &invalid);
+            let _ = (&mut f, &p);
+        }
+    );
+
+    #[test]
+    fn controller_signature_rejection_emitter_audit() {
+        let production = include_str!("aimock_v3_authority.rs")
+            .split_once("#[cfg(test)]\nmod tests {")
+            .unwrap()
+            .0;
+        let declaration = production
+            .split_once("enum ControllerSignatureRejectionCode {")
+            .unwrap()
+            .1
+            .split_once("}\n")
+            .unwrap()
+            .0;
+        let declared: Vec<_> = declaration
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty())
+            .map(|line| line.trim_end_matches(','))
+            .collect();
+        assert_eq!(declared.len(), 12);
+        let method = production
+            .split_once("    fn controller_signed_action_identity(")
+            .unwrap()
+            .1
+            .split_once("    fn assert_current(")
+            .unwrap()
+            .0;
+        for code in declared {
+            assert!(
+                method.contains(&format!("ControllerSignatureRejectionCode::{code}")),
+                "missing production emitter for {code}"
+            );
+        }
     }
 
     fn authority_fixture(label: &str) -> AuthorityFixture {
