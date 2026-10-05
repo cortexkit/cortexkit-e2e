@@ -25281,10 +25281,10 @@ fn controller_signature_rejection(
 /// Signature evidence only, with no conversion into authorization.
 /// References below are to docs/chaos-suite-design.md: the live cut is the sidecar's current
 /// independently verified authority state, not facts supplied by the action's signer.
-/// The L791 ActionAuthorityJoin check against the live cut is not built because the design does
-/// not yet map each join field to a live fact (phaseAdmissionSha256, scenarioId and universe have
-/// no sidecar source). The full L815 verifier must add it before AcceptControlCommand consumes
-/// this value; dispatch does not call it yet.
+/// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
+/// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes, and
+/// signingAdmissionHeadDigest names signed bytes, not the retained receipt checksum.
+/// scenarioId/universe are verified roots; the full L815 join is required before dispatch.
 struct ControllerSignedActionIdentity {
     action_identity: Value,
     envelope_sha256: String,
@@ -25318,10 +25318,10 @@ impl AuthorityContext {
     /// Signature stage only: verified but not yet called: `AcceptControlCommand` dispatch is unbuilt.
     /// References below are to docs/chaos-suite-design.md; live facts mean independently verified
     /// current authority state, which this signature stage does not compare with the signed action.
-    /// The L791 ActionAuthorityJoin check against the live cut is not built because the design does
-    /// not yet map each join field to a live fact (phaseAdmissionSha256, scenarioId and universe have
-    /// no sidecar source). The full L815 verifier must add it before AcceptControlCommand consumes
-    /// this value; dispatch does not call it yet.
+    /// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
+    /// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes, and
+    /// signingAdmissionHeadDigest names signed bytes, not the retained receipt checksum.
+    /// scenarioId/universe are verified roots; the full L815 join is required before dispatch.
     fn controller_signed_action_identity(
         &self,
         bytes: &[u8],
