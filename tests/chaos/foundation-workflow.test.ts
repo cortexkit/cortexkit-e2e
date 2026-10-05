@@ -1081,12 +1081,13 @@ function outsideRepoPathDependencies(manifestPath: string, manifestText: string,
       if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) found.push(`${manifestPath}: ${[...trail, name].join(".")} -> ${target}`);
     }
   };
-  // Dependency tables can sit at the top level, under `workspace` or `target.<cfg>`, and every
-  // registry table under `patch` holds dependency specs too.
+  // Dependency tables can sit at the top level, under `workspace` or `target.<cfg>`. Every
+  // registry table under `patch`, and the deprecated top-level `replace` table, hold dependency
+  // specs too. These are read from the manifest because an unused patch never reaches Cargo.lock.
   const visit = (node: unknown, trail: string[]) => {
     for (const [key, value] of Object.entries(record(node, trail.join(".") || manifestPath))) {
       if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
-      if (CARGO_DEPENDENCY_TABLES.has(key) || trail.at(-1) === "patch") check(value, [...trail, key]);
+      if (CARGO_DEPENDENCY_TABLES.has(key) || trail.at(-1) === "patch" || (key === "replace" && trail.length === 0)) check(value, [...trail, key]);
       else visit(value, [...trail, key]);
     }
   };
@@ -1118,7 +1119,7 @@ test("the Rust workspace takes no path dependency from outside the repository", 
   expect(sourcelessLockPackages(readFileSync("Cargo.lock", "utf8"))).toEqual(memberNames.sort());
 });
 
-test("the path-dependency checks refuse sibling paths, including [patch], and accept in-repo paths", () => {
+test("the path-dependency checks refuse sibling paths, including [patch] and [replace], and accept in-repo paths", () => {
   const repoRoot = "/repo";
   const manifest = "/repo/native/crate/Cargo.toml";
   const refused = outsideRepoPathDependencies(
@@ -1130,6 +1131,8 @@ test("the path-dependency checks refuse sibling paths, including [patch], and ac
       'cortexkit-store = { path = "../../../commons/crates/cortexkit-store" }',
       "[patch.crates-io]",
       'subc-os = { path = "../../../subconscious/crates/subc-os" }',
+      "[replace]",
+      '"subc-jsonc:0.1.2" = { path = "../../../subconscious/crates/subc-jsonc" }',
     ].join("\n"),
     repoRoot,
   );
@@ -1137,6 +1140,7 @@ test("the path-dependency checks refuse sibling paths, including [patch], and ac
     "/repo/native/crate/Cargo.toml: dependencies.subc-protocol -> /subconscious/crates/subc-protocol",
     "/repo/native/crate/Cargo.toml: target.cfg(unix).dev-dependencies.cortexkit-store -> /commons/crates/cortexkit-store",
     "/repo/native/crate/Cargo.toml: patch.crates-io.subc-os -> /subconscious/crates/subc-os",
+    "/repo/native/crate/Cargo.toml: replace.subc-jsonc:0.1.2 -> /subconscious/crates/subc-jsonc",
   ]);
   const inRepo = ['[dependencies]', 'sibling-member = { path = "../other" }', 'registry-crate = "1.0"'].join("\n");
   expect(outsideRepoPathDependencies(manifest, inRepo, repoRoot)).toEqual([]);
