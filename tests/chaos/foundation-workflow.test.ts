@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { parse as parseYaml } from "yaml";
 
 import { foundationExcludedTests, foundationTestInventory } from '../../scripts/chaos-foundation-test-inventory.js';
@@ -1059,4 +1059,93 @@ test("Synapse fixture caches include the pinned generation GGUF and four sidecar
   expect(provision).toContain('decode_revision="23749fefcc72300e3a2ad315e1317431b06b590a"');
   expect(provision).toContain('https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/$decode_revision/Qwen3-0.6B-Q8_0.gguf');
   expect(provision).toContain('"$decode_dir/Qwen3-0.6B-Q8_0.gguf" \\\n  "$decode_sha"');
+});
+
+// Sibling repositories release independently. Cargo.lock records the exact version of every
+// dependency, including a crate taken by `path =` from another repository. When that repository
+// bumps the crate's version, the committed lock no longer matches the manifest it resolves, and
+// every `--locked` build fails with no change in this repository. The fleet hit this repeatedly;
+// docs/fleet-lock-wave-journal.md records the waves.
+// The fleet takes sibling crates from crates.io, or as a git dependency pinned to a full commit,
+// never by path. The Rust workspace here has never had a path dependency; these checks keep it
+// from drifting into one, `[patch]` tables included.
+const CARGO_DEPENDENCY_TABLES = new Set(["dependencies", "dev-dependencies", "build-dependencies"]);
+
+function outsideRepoPathDependencies(manifestPath: string, manifestText: string, repoRoot: string): string[] {
+  const found: string[] = [];
+  const check = (table: unknown, trail: string[]) => {
+    for (const [name, spec] of Object.entries(record(table, trail.join(".")))) {
+      if (spec === null || typeof spec !== "object" || typeof (spec as { path?: unknown }).path !== "string") continue;
+      const target = resolve(dirname(manifestPath), (spec as { path: string }).path);
+      const fromRoot = relative(repoRoot, target);
+      if (fromRoot.startsWith("..") || isAbsolute(fromRoot)) found.push(`${manifestPath}: ${[...trail, name].join(".")} -> ${target}`);
+    }
+  };
+  // Dependency tables can sit at the top level, under `workspace` or `target.<cfg>`, and every
+  // registry table under `patch` holds dependency specs too.
+  const visit = (node: unknown, trail: string[]) => {
+    for (const [key, value] of Object.entries(record(node, trail.join(".") || manifestPath))) {
+      if (value === null || typeof value !== "object" || Array.isArray(value)) continue;
+      if (CARGO_DEPENDENCY_TABLES.has(key) || trail.at(-1) === "patch") check(value, [...trail, key]);
+      else visit(value, [...trail, key]);
+    }
+  };
+  visit(Bun.TOML.parse(manifestText), []);
+  return found;
+}
+
+// Cargo.lock records a `source` for every registry or git package. A package without one is a
+// path package, so the sourceless set must be exactly the workspace's own members.
+function sourcelessLockPackages(lockText: string): string[] {
+  const packages = record(Bun.TOML.parse(lockText), "Cargo.lock").package as Array<Record<string, unknown>>;
+  return packages.filter((entry) => entry.source === undefined).map((entry) => String(entry.name)).sort();
+}
+
+test("the Rust workspace takes no path dependency from outside the repository", () => {
+  const repoRoot = resolve(".");
+  const rootManifest = record(Bun.TOML.parse(readFileSync("Cargo.toml", "utf8")), "Cargo.toml");
+  const members = record(rootManifest.workspace, "workspace").members as string[];
+  expect(members.length).toBeGreaterThan(0);
+  const manifests = ["Cargo.toml", ...members.map((member) => join(member, "Cargo.toml"))];
+  const memberNames: string[] = [];
+  for (const manifest of manifests) {
+    const text = readFileSync(manifest, "utf8");
+    expect(outsideRepoPathDependencies(resolve(manifest), text, repoRoot)).toEqual([]);
+    const parsed = record(Bun.TOML.parse(text), manifest);
+    if (parsed.package) memberNames.push(String(record(parsed.package, `${manifest} package`).name));
+  }
+  expect(memberNames).toEqual(["chaos-wire"]);
+  expect(sourcelessLockPackages(readFileSync("Cargo.lock", "utf8"))).toEqual(memberNames.sort());
+});
+
+test("the path-dependency checks refuse sibling paths, including [patch], and accept in-repo paths", () => {
+  const repoRoot = "/repo";
+  const manifest = "/repo/native/crate/Cargo.toml";
+  const refused = outsideRepoPathDependencies(
+    manifest,
+    [
+      "[dependencies]",
+      'subc-protocol = { path = "../../../subconscious/crates/subc-protocol" }',
+      "[target.'cfg(unix)'.dev-dependencies]",
+      'cortexkit-store = { path = "../../../commons/crates/cortexkit-store" }',
+      "[patch.crates-io]",
+      'subc-os = { path = "../../../subconscious/crates/subc-os" }',
+    ].join("\n"),
+    repoRoot,
+  );
+  expect(refused).toEqual([
+    "/repo/native/crate/Cargo.toml: dependencies.subc-protocol -> /subconscious/crates/subc-protocol",
+    "/repo/native/crate/Cargo.toml: target.cfg(unix).dev-dependencies.cortexkit-store -> /commons/crates/cortexkit-store",
+    "/repo/native/crate/Cargo.toml: patch.crates-io.subc-os -> /subconscious/crates/subc-os",
+  ]);
+  const inRepo = ['[dependencies]', 'sibling-member = { path = "../other" }', 'registry-crate = "1.0"'].join("\n");
+  expect(outsideRepoPathDependencies(manifest, inRepo, repoRoot)).toEqual([]);
+
+  const lock = [
+    "version = 4",
+    '[[package]]\nname = "chaos-wire"\nversion = "0.1.0"',
+    '[[package]]\nname = "subc-protocol"\nversion = "0.29.1"',
+    '[[package]]\nname = "hex"\nversion = "0.4.3"\nsource = "registry+https://github.com/rust-lang/crates.io-index"',
+  ].join("\n");
+  expect(sourcelessLockPackages(lock)).toEqual(["chaos-wire", "subc-protocol"]);
 });
