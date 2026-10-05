@@ -502,7 +502,7 @@ jobs:
         uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.CKE2E_ARTIFACT_CACHE }}/synapse
-          key: synapse-fixtures-v2-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662-9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+          key: synapse-fixtures-v3-${{ runner.os }}-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
 
       - name: Provision SHA-verified Synapse fixtures
         working-directory: cortexkit-e2e
@@ -638,7 +638,7 @@ jobs:
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
         with:
           path: ${{ env.CKE2E_ARTIFACT_CACHE }}/synapse
-          key: synapse-fixtures-v2-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662-9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
+          key: synapse-fixtures-v3-${{ runner.os }}-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031
 
       - name: Re-provision restored read-only fixtures
         working-directory: cortexkit-e2e
@@ -651,8 +651,8 @@ jobs:
           fi
           shopt -s globstar nullglob
           sidecars=("$CKE2E_ARTIFACT_CACHE"/synapse/**/*.sha256)
-          if [ "${#sidecars[@]}" -ne 4 ]; then
-            echo "expected four restored checksum sidecars, found ${#sidecars[@]}" >&2
+          if [ "${#sidecars[@]}" -ne 2 ]; then
+            echo "expected two restored checksum sidecars, found ${#sidecars[@]}" >&2
             exit 1
           fi
           for sidecar in "${sidecars[@]}"; do

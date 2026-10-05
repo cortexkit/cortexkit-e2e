@@ -24,9 +24,9 @@ const DECODE_SNAPSHOT =
   process.env.SYNAPSE_DECODE_GGUF_SNAPSHOT ??
   join(homedir(), ".cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots", "23749fefcc72300e3a2ad315e1317431b06b590a");
 const ARTIFACT_CACHE_ROOT = process.env.CKE2E_ARTIFACT_CACHE ?? join(homedir(), ".cache/cortexkit-e2e/artifacts");
-const ONNX_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "minilm-onnx", "bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5");
+const TOKENIZER_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "minilm-tokenizer", TOKENIZER_SHA256);
 const DECODE_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "qwen3-decode-gguf", DECODE_SHA256);
-const STAGED_TOKENIZER = join(ONNX_CACHE_DIR, "tokenizer.json");
+const STAGED_TOKENIZER = join(TOKENIZER_CACHE_DIR, "tokenizer.json");
 const STAGED_DECODE = join(DECODE_CACHE_DIR, "Qwen3-0.6B-Q8_0.gguf");
 
 const SYNAPSE_BIN = synapseBin();
