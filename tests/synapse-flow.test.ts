@@ -7,7 +7,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 
-import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
@@ -212,9 +212,7 @@ interface PollOptions {
 
 // These framework guards exceed every sequential startup, request, poll, and teardown deadline in each scenario.
 // Inner deadlines therefore produce the evidence-rich error instead of Bun preempting the test with a generic timeout.
-const STARTUP_TEST_TIMEOUT_MS = 180_000;
 const SHORT_SCENARIO_TIMEOUT_MS = 180_000;
-const ONNX_SCENARIO_TIMEOUT_MS = 1_800_000;
 const LLAMA_SCENARIO_TIMEOUT_MS = 2_000_000;
 
 function errorMessage(error: unknown): string {
@@ -275,47 +273,6 @@ async function probeModels(started: StartedSynapse, requestKey: string, models: 
   return waitForProbe(started, accepted.job_id as string, returnFailure);
 }
 
-async function waitForEmbedPage(
-  started: StartedSynapse,
-  jobId: string,
-  page = 0,
-  options: PollOptions = {},
-): Promise<JsonObject> {
-  const deadlineMs = options.deadlineMs ?? 30_000;
-  const deadline = Date.now() + deadlineMs;
-  let lastResult: JsonObject | undefined;
-  while (Date.now() < deadline) {
-    try {
-      lastResult = resultOf(await rpc(started, "embed.result", { job_id: jobId, page }, options.requestTimeoutMs));
-    } catch (error) {
-      throw pollingError(started, `embed.result request failed: ${errorMessage(error)}`, lastResult, error);
-    }
-    if (lastResult.state === "done") return lastResult;
-    if (lastResult.state === "failed_transient" || lastResult.state === "failed_permanent") {
-      throw pollingError(started, "embed.batch failed", lastResult);
-    }
-    await Bun.sleep(100);
-  }
-  throw pollingError(started, `embed.batch ${jobId} did not finish within ${deadlineMs}ms`, lastResult);
-}
-
-async function completedEmbedPages(started: StartedSynapse, jobId: string): Promise<JsonObject[]> {
-  const firstPage = await waitForEmbedPage(started, jobId);
-  expect(firstPage.state).toBe("done");
-  expect(Number.isInteger(firstPage.page_count)).toBe(true);
-  expect(firstPage.page_count as number).toBeGreaterThan(0);
-  expect(firstPage.pages_available).toBe(firstPage.page_count);
-  const pages = [firstPage];
-  for (let page = 1; page < (firstPage.page_count as number); page++) {
-    try {
-      pages.push(resultOf(await rpc(started, "embed.result", { job_id: jobId, page })));
-    } catch (error) {
-      throw pollingError(started, `embed.result page ${page} request failed: ${errorMessage(error)}`, pages.at(-1), error);
-    }
-  }
-  return pages;
-}
-
 function assertEnvelope(result: JsonObject, engine: string): void {
   expect(typeof result.fingerprint).toBe("string");
   expect((result.fingerprint as string).length).toBeGreaterThan(0);
@@ -343,19 +300,6 @@ function assertVectors(result: JsonObject, expectedCount?: number, expectedDims 
   return vectors as JsonObject[];
 }
 
-function cosineSimilarity(left: number[], right: number[]): number {
-  expect(left).toHaveLength(right.length);
-  let dot = 0;
-  let leftNorm = 0;
-  let rightNorm = 0;
-  for (let index = 0; index < left.length; index++) {
-    dot += left[index]! * right[index]!;
-    leftNorm += left[index]! ** 2;
-    rightNorm += right[index]! ** 2;
-  }
-  return dot / Math.sqrt(leftNorm * rightNorm);
-}
-
 function assertContentHashes(result: JsonObject, textsById: Map<string, string>): void {
   const vectors = result.vectors as JsonObject[];
   expect(Array.isArray(vectors)).toBe(true);
@@ -370,194 +314,55 @@ function shellQuote(path: string): string {
   return `'${path.replaceAll("'", `'"'"'`)}'`;
 }
 
-gatedDescribe("Synapse ONNX flow through real subc", [...BASE_DEPENDENCIES, ...ONNX_DEPENDENCIES], () => {
-  let fixtures: OnnxFixtures;
-  let mainRoot: string;
-  let main: StartedSynapse;
-  let completed = false;
-
-  beforeAll(async () => {
-    fixtures = stageOnnxFixtures();
-    mainRoot = mkdtempSync(join(tmpdir(), "cke2e-synapse-flow-"));
-    main = await startSynapse("synapse-flow", mainRoot, {
-      inline: { max_items: 2 },
-      jobs: {
-        execution_ttl_ms: 180_000,
-        result_retention_ttl_ms: 180_000,
-        resume_deadline_ms: 60_000,
-        result_page_bytes: 4_096,
-        bulk_quantum_tokens: 16,
-      },
-    });
-  }, STARTUP_TEST_TIMEOUT_MS);
-
-  afterAll(async () => {
-    let stopped = false;
+gatedDescribe("Synapse GPU-free catalog through real subc", BASE_DEPENDENCIES, () => {
+  test("lists catalog entries and refuses unavailable embedding", async () => {
+    const root = mkdtempSync(join(tmpdir(), "cke2e-synapse-catalog-"));
+    let started: StartedSynapse | undefined;
+    let completed = false;
     try {
-      await stopSynapse(main);
-      stopped = true;
+      started = await startSynapse("synapse-catalog", root, {});
+      const listed = resultOf(await rpc(started, "models.catalog"));
+      expect(Array.isArray(listed.models)).toBe(true);
+      expect(listed.models.length).toBeGreaterThan(0);
+      for (const entry of listed.models as JsonObject[]) {
+        expect(typeof entry.id).toBe("string");
+        expect(entry.id.length).toBeGreaterThan(0);
+        expect(entry.install_state).toBe("not_installed");
+        expect(Array.isArray(entry.backends)).toBe(true);
+      }
+      // Real embedding needs a GPU host and is not covered by this GPU-free gate.
+      // Synapse lib.rs:21093 exposes backend runnable status; lib.rs:22150-22169
+      // checks availability before installation. Entries may have no backends
+      // (lib.rs:21083-21095); only the default embed entry determines this request.
+      const defaultEmbed = (listed.models as JsonObject[]).find((entry) => entry.task === "embed" && entry.default_for_task);
+      expect(defaultEmbed).toBeDefined();
+      const runnable = (defaultEmbed!.backends as JsonObject[]).some((backend) => backend.runnable === true);
+      const missingModelCode = runnable ? "model_not_installed" : "backend_unavailable";
+      console.error(`[synapse-flow] ${process.platform} default embed contract: ${missingModelCode} (runnable=${runnable})`);
+      const query = resultOf(await rpc(started, "embed.query", { text: "uninstalled catalog model" }, 5_000));
+      expect(query.error).toMatchObject({ code: missingModelCode, class: "permanent" });
+      expect(query.error.code).not.toBe("model_loading");
+      expect(query.state).not.toBe("model_loading");
+      const refused = rpc(started, "model.load", {
+        source: "file",
+        path: pathToFileURL(root).href,
+        files: { model: "model.onnx", tokenizer: "tokenizer.json" },
+        engine: "ort",
+        task: "embed",
+        model_id: "retired-ort",
+        request_key: "retired-ort-load",
+      });
+      await expect(refused).rejects.toMatchObject({
+        code: "invalid_request",
+        message: "engine 'ort' is not an owned embed/rerank engine",
+      });
+      completed = true;
     } finally {
-      if (completed && stopped) rmSync(mainRoot, { recursive: true, force: true });
-      else console.error(`Synapse ONNX failure specimen retained at ${mainRoot}`);
+      await stopSynapse(started);
+      if (completed) rmSync(root, { recursive: true, force: true });
+      else console.error(`Synapse catalog failure specimen retained at ${root}`);
     }
   }, SHORT_SCENARIO_TIMEOUT_MS);
-
-  test("boots, loads, certifies, embeds inline and by idempotent job", async () => {
-    const catalog = await main.client.catalogList();
-    const registered = catalog.find((entry) => entry.module_id === "synapse");
-    expect(registered).toBeDefined();
-    expect((registered!.roles as Array<{ role: string }>).some((role) => role.role === "management_surface")).toBe(true);
-
-    const emptyModels = resultOf(await rpc(main, "models.list"));
-    expect(emptyModels.module_generation).toBe(1);
-    expect(emptyModels.models).toEqual([]);
-
-    const accepted = resultOf(
-      await rpc(main, "model.load", {
-        source: "file",
-        path: pathToFileURL(ONNX_CACHE_DIR).href,
-        files: { model: "model.onnx", tokenizer: "tokenizer.json" },
-        expected_digest: `sha256:${MODEL_SHA256}`,
-        engine: "ort",
-        pooling: "mean",
-        task: "embed",
-        pin: true,
-        request_key: "synapse-flow-model-load",
-        model_id: "minilm-e2e",
-      }),
-    );
-    expect(typeof accepted.job_id).toBe("string");
-    const ready = await waitForModelReady(main, accepted.job_id as string);
-    expect(ready.state).toBe("ready");
-    expect(ready.model_id).toBe("minilm-e2e");
-
-    const listed = resultOf(await rpc(main, "models.list"));
-    const model = (listed.models as JsonObject[]).find((entry) => entry.model_id === ready.model_id);
-    expect(model).toMatchObject({ model_id: "minilm-e2e", state: "ready" });
-    const ingestMeta = JSON.parse(readFileSync(join(mainRoot, "model-cache", "meta", `${MODEL_SHA256}.json`), "utf8")) as JsonObject;
-    expect(ingestMeta.digest).toBe(`sha256:${MODEL_SHA256}`);
-    expect(readFileSync(`${fixtures.model}.sha256`, "utf8").trim()).toBe(ingestMeta.digest);
-    expect(readFileSync(`${fixtures.tokenizer}.sha256`, "utf8").trim()).toBe(`sha256:${TOKENIZER_SHA256}`);
-
-    const probe = await probeModels(main, "synapse-flow-probe", [ready.model_id as string]);
-    const probeLane = (probe.lanes as JsonObject[]).find((lane) => lane.model_id === ready.model_id);
-    expect(probeLane).toMatchObject({ status: "certified" });
-
-    const report = resultOf(await rpc(main, "probe.report"));
-    const reportLane = (report.lanes as JsonObject[]).find((lane) => lane.model_id === ready.model_id);
-    expect(reportLane).toMatchObject({
-      certified: true,
-      blocking_reason: null,
-    });
-    expect(reportLane!.certification).toMatchObject({
-      assurance_class: "measured",
-      stale: false,
-    });
-    expect((report.knob_assignments as JsonObject[]).some((row) => row.model_id === ready.model_id)).toBe(true);
-
-    const queryText = "the quick brown fox crosses the Synapse wire";
-    const query = resultOf(
-      await rpc(main, "embed.query", {
-        model: ready.model_id,
-        id: "query-0",
-        text: queryText,
-      }),
-    );
-    assertEnvelope(query, "ort");
-    assertVectors(query, 1);
-
-    const items = [
-      { id: "batch-0", text: "first durable embedding" },
-      { id: "batch-1", text: "second durable embedding" },
-      { id: "batch-2", text: "third durable embedding" },
-    ];
-    const textsById = new Map(items.map((item) => [item.id, item.text]));
-    const inlineVectors = new Map<string, number[]>();
-    for (const item of items) {
-      const inline = resultOf(
-        await rpc(main, "embed.query", {
-          model: ready.model_id,
-          id: item.id,
-          text: item.text,
-        }),
-      );
-      assertEnvelope(inline, "ort");
-      const [vector] = assertVectors(inline, 1);
-      assertContentHashes(inline, textsById);
-      inlineVectors.set(item.id, vector!.vector as number[]);
-    }
-
-    const batchParams = {
-      model: ready.model_id,
-      request_key: "synapse-flow-batch",
-      items,
-    };
-    const batch = resultOf(await rpc(main, "embed.batch", batchParams));
-    expect(typeof batch.job_id).toBe("string");
-    expect(["queued", "running", "done"]).toContain(batch.state);
-    const duplicate = resultOf(await rpc(main, "embed.batch", batchParams));
-    expect(duplicate.job_id).toBe(batch.job_id);
-
-    const pages = await completedEmbedPages(main, batch.job_id as string);
-    const jobVectors: JsonObject[] = [];
-    for (const page of pages) {
-      expect(page.state).toBe("done");
-      assertEnvelope(page, "ort");
-      jobVectors.push(...assertVectors(page));
-      assertContentHashes(page, textsById);
-    }
-    expect(jobVectors.map((vector) => vector.id)).toEqual(items.map((item) => item.id));
-    expect(jobVectors).toHaveLength(items.length);
-    for (const vector of jobVectors) {
-      const inline = inlineVectors.get(vector.id as string);
-      expect(inline).toBeDefined();
-      expect(cosineSimilarity(vector.vector as number[], inline!)).toBeGreaterThanOrEqual(0.999_999_999_999);
-    }
-
-    const replay = resultOf(await rpc(main, "embed.batch", batchParams));
-    expect(replay).toMatchObject({ job_id: batch.job_id, state: "done" });
-    const replayedPages = await completedEmbedPages(main, replay.job_id as string);
-    expect(replayedPages).toEqual(pages);
-    for (const page of replayedPages) {
-      assertVectors(page);
-      assertContentHashes(page, textsById);
-    }
-
-    const changedItems = items.map((item, index) => (index === 0 ? { ...item, text: "changed durable embedding" } : item));
-    const conflict = resultOf(await rpc(main, "embed.batch", { ...batchParams, items: changedItems }));
-    expect(conflict.error).toMatchObject({
-      code: "idempotency_conflict",
-      class: "permanent",
-    });
-
-    // The shipped fixtures are embedding-only, so these surfaces must reject with a typed
-    // model/task error rather than pretending to exercise rerank or generation inference.
-    const rerank = resultOf(
-      await rpc(main, "rerank.score", {
-        model: ready.model_id,
-        query: "best candidate",
-        candidates: ["candidate one", "candidate two"],
-      }),
-    );
-    expect(rerank.error).toMatchObject({
-      code: "artifact_invalid",
-      class: "permanent",
-    });
-    const microllm = resultOf(
-      await rpc(main, "microllm.oneshot", {
-        model: ready.model_id,
-        prompt: "Answer yes or no",
-        max_tokens: 4,
-      }),
-    );
-    expect(microllm.error).toMatchObject({
-      code: "artifact_invalid",
-      class: "permanent",
-    });
-
-    assertContentHashes(query, new Map([["query-0", queryText]]));
-    completed = true;
-  }, ONNX_SCENARIO_TIMEOUT_MS);
 });
 
 gatedDescribe("Synapse polling diagnostics through real subc", BASE_DEPENDENCIES, () => {
