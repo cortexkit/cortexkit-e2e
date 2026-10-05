@@ -710,3 +710,81 @@ test("InspectSuccess missing clientBindingId is rejected", () => {
   delete (value.result as Record<string, unknown>).clientBindingId;
   expect(() => validateVersionedDocument(value, "chaos.aimock-inspect-response/v1")).toThrow();
 });
+
+function witnessForOperation(operation: "ArmLatch" | "ReleaseLatch" | "AbortLatch"): Record<string, unknown> {
+  const root = schema("chaos.aimock-witness/v3");
+  const value = sample(root, root, "witness-bound-client") as Record<string, unknown>;
+  value.operation = operation;
+  value.providerRequestIdentitySha256 = operation === "ReleaseLatch" ? "a".repeat(64) : null;
+  value.boundClient = operation === "ArmLatch" ? {
+    schemaVersion: "chaos.aimock-episode-nested/v1", tag: "WitnessBoundClient",
+    boundClientRef: "bound-client", clientBindingId: "binding", clientRef: "client",
+    clientIncarnationRef: "incarnation", clientHostPid: 1, clientHostStart: "1",
+    processRef: "process", processHostPid: 2, processHostStart: "2",
+  } : null;
+  return value;
+}
+function checkWitness(value: Record<string, unknown>): void {
+  validateVersionedDocument(value, "chaos.aimock-witness/v3");
+  parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(value)), "chaos.aimock-witness/v3");
+}
+describe("witness bound client", () => {
+  test("witness ArmLatch refuses null boundClient", () => {
+    const value = witnessForOperation("ArmLatch");
+    value.boundClient = null;
+    expect(() => validateVersionedDocument(value, "chaos.aimock-witness/v3")).toThrow();
+    expect(() => parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(value)), "chaos.aimock-witness/v3")).toThrow();
+  });
+  test("witness ReleaseLatch and AbortLatch refuse non-null boundClient", () => {
+    for (const operation of ["ReleaseLatch", "AbortLatch"] as const) {
+      const value = witnessForOperation(operation);
+      value.boundClient = witnessForOperation("ArmLatch").boundClient;
+      expect(() => validateVersionedDocument(value, "chaos.aimock-witness/v3")).toThrow();
+      expect(() => parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(value)), "chaos.aimock-witness/v3")).toThrow();
+    }
+  });
+  test("witness boundClient refuses extra and every missing field", () => {
+    const value = witnessForOperation("ArmLatch");
+    const client = value.boundClient as Record<string, unknown>;
+    for (const field of Object.keys(client)) {
+      const changed = { ...client }; delete changed[field];
+      const invalid = { ...value, boundClient: changed };
+      expect(() => validateVersionedDocument(invalid, "chaos.aimock-witness/v3"), field).toThrow();
+      expect(() => parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(invalid)), "chaos.aimock-witness/v3"), field).toThrow();
+    }
+    const invalid = { ...value, boundClient: { ...client, unexpected: true } };
+    expect(() => validateVersionedDocument(invalid, "chaos.aimock-witness/v3")).toThrow();
+    expect(() => parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(invalid)), "chaos.aimock-witness/v3")).toThrow();
+  });
+  test("witness accepts conforming boundClient for each operation", () => {
+    for (const operation of ["ArmLatch", "ReleaseLatch", "AbortLatch"] as const) {
+      expect(() => checkWitness(witnessForOperation(operation)), operation).not.toThrow();
+    }
+  });
+});
+
+test("witness maximum canonical size includes the ArmLatch bound client", () => {
+  const root = schema("chaos.aimock-witness/v3");
+  function maximum(node: Record<string, unknown>): unknown {
+    if (typeof node.$ref === "string") return maximum(resolve(root, node.$ref));
+    if ("const" in node) return node.const;
+    if (Array.isArray(node.enum)) return [...node.enum].sort((a, b) => String(b).length - String(a).length)[0];
+    if (Array.isArray(node.anyOf)) return maximum(node.anyOf[0] as Record<string, unknown>);
+    if (node.type === "object") return Object.fromEntries(Object.entries(node.properties as Record<string, Record<string, unknown>>).map(([key, child]) => [key, maximum(child)]));
+    if (node.type === "integer") return node.maximum;
+    if (node.type === "null") return null;
+    if (node.type === "string") {
+      if (node.maxLength === 512) return "\u0000".repeat(512);
+      if (node.maxLength === 20) return "18446744073709551615";
+      return "a".repeat(Number(node.maxLength));
+    }
+    throw new Error(`unsupported maximum node ${JSON.stringify(node)}`);
+  }
+  const sizes = (root.oneOf as Record<string, unknown>[]).map(arm => {
+    const value = maximum(arm) as Record<string, unknown>;
+    checkWitness(value);
+    return Buffer.byteLength(canonicalAimockV3Json(value));
+  });
+  console.log(`witness canonical maxima: ArmLatch=${sizes[0]}, ReleaseLatch=${sizes[1]}`);
+  expect(sizes).toEqual([6893, 5296]);
+});
