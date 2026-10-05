@@ -1041,3 +1041,22 @@ test("invokes the reviewed authenticated AFT acquisition outside the private App
   expect(JSON.stringify(e2e)).not.toContain("gh release download");
   expect(readFileSync(".github/workflows/e2e.yml", "utf8")).not.toContain("latest");
 });
+
+test("Synapse fixture caches include the pinned generation GGUF and four sidecars", () => {
+  const e2e = workflow(".github/workflows/e2e.yml");
+  const jobs = record(e2e.jobs, "E2E jobs");
+  const expectedKey = "synapse-fixtures-v2-${{ runner.os }}-bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5-da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0-797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662-9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031";
+  for (const jobId of ["ship-gate", "synapse-fixture-cache-hit"]) {
+    const steps = record(jobs[jobId], jobId).steps as Array<Record<string, unknown>>;
+    const cache = steps.find((step) => record(step.with ?? {}, "step inputs").path === "${{ env.CKE2E_ARTIFACT_CACHE }}/synapse");
+    expect(cache, `${jobId} fixture cache`).toBeDefined();
+    expect(record(cache!.with, "fixture cache inputs").key).toBe(expectedKey);
+  }
+  const steps = record(jobs["synapse-fixture-cache-hit"], "cache-hit job").steps as Array<Record<string, unknown>>;
+  expect(String(steps.find((step) => step.name === "Re-provision restored read-only fixtures")?.run)).toContain('"${#sidecars[@]}" -ne 4');
+  const provision = readFileSync("scripts/provision-synapse-fixtures.sh", "utf8");
+  expect(provision).toContain('decode_sha="9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031"');
+  expect(provision).toContain('decode_revision="23749fefcc72300e3a2ad315e1317431b06b590a"');
+  expect(provision).toContain('https://huggingface.co/Qwen/Qwen3-0.6B-GGUF/resolve/$decode_revision/Qwen3-0.6B-Q8_0.gguf');
+  expect(provision).toContain('"$decode_dir/Qwen3-0.6B-Q8_0.gguf" \\\n  "$decode_sha"');
+});

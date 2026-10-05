@@ -15,41 +15,37 @@ import { Rig, subcCoreBin } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { settleCleanup } from './helpers/cleanup.js';
 
-const MODEL_SHA256 = "bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5";
 const TOKENIZER_SHA256 = "da0e79933b9ed51798a3ae27893d3c5fa4a201126cef75586296df9b4d2c62a0";
-const GGUF_SHA256 = "797b70c4edf85907fe0a49eb85811256f65fa0f7bf52166b147fd16be2be4662";
+const DECODE_SHA256 = "9465e63a22add5354d9bb4b99e90117043c7124007664907259bd16d043bb031";
 
 const ONNX_SNAPSHOT =
   process.env.SYNAPSE_MINILM_ONNX_SNAPSHOT ?? join(homedir(), ".cache/huggingface/hub/models--Qdrant--all-MiniLM-L6-v2-onnx/snapshots/manual");
-const GGUF_SNAPSHOT =
-  process.env.SYNAPSE_MINILM_GGUF_SNAPSHOT ??
-  join(homedir(), ".cache/huggingface/hub/models--second-state--All-MiniLM-L6-v2-Embedding-GGUF/snapshots", "544f204f2eaa2d71361ffc74d6df7170285b286a");
+const DECODE_SNAPSHOT =
+  process.env.SYNAPSE_DECODE_GGUF_SNAPSHOT ??
+  join(homedir(), ".cache/huggingface/hub/models--Qwen--Qwen3-0.6B-GGUF/snapshots", "23749fefcc72300e3a2ad315e1317431b06b590a");
 const ARTIFACT_CACHE_ROOT = process.env.CKE2E_ARTIFACT_CACHE ?? join(homedir(), ".cache/cortexkit-e2e/artifacts");
-const ONNX_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "minilm-onnx", MODEL_SHA256);
-const GGUF_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "minilm-gguf", GGUF_SHA256);
-const STAGED_MODEL = join(ONNX_CACHE_DIR, "model.onnx");
+const ONNX_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "minilm-onnx", "bbd7b466f6d58e646fdc2bd5fd67b2f5e93c0b687011bd4548c420f7bd46f0c5");
+const DECODE_CACHE_DIR = join(ARTIFACT_CACHE_ROOT, "synapse", "qwen3-decode-gguf", DECODE_SHA256);
 const STAGED_TOKENIZER = join(ONNX_CACHE_DIR, "tokenizer.json");
-const STAGED_GGUF = join(GGUF_CACHE_DIR, "all-MiniLM-L6-v2-ggml-model-f16.gguf");
+const STAGED_DECODE = join(DECODE_CACHE_DIR, "Qwen3-0.6B-Q8_0.gguf");
 
 const SYNAPSE_BIN = synapseBin();
 const LLAMA_WORKER_BIN = synapseLlamaWorkerBin();
 const SUBC_CORE_BIN = subcCoreBin();
 type Dependency = readonly [name: string, path: string, present: boolean];
 
-const ONNX_MODEL_SOURCE = join(ONNX_SNAPSHOT, "model.onnx");
 const ONNX_TOKENIZER_SOURCE = join(ONNX_SNAPSHOT, "tokenizer.json");
-const GGUF_SOURCE = join(GGUF_SNAPSHOT, "all-MiniLM-L6-v2-ggml-model-f16.gguf");
+const DECODE_SOURCE = join(DECODE_SNAPSHOT, "Qwen3-0.6B-Q8_0.gguf");
 const BASE_DEPENDENCIES: Dependency[] = [
   ["ck-synapse", SYNAPSE_BIN, binExists(SYNAPSE_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
 ];
-const ONNX_DEPENDENCIES: Dependency[] = [
-  ["MiniLM ONNX", `${STAGED_MODEL} or ${ONNX_MODEL_SOURCE}`, existsSync(STAGED_MODEL) || existsSync(ONNX_MODEL_SOURCE)],
+const TOKENIZER_DEPENDENCIES: Dependency[] = [
   ["MiniLM tokenizer", `${STAGED_TOKENIZER} or ${ONNX_TOKENIZER_SOURCE}`, existsSync(STAGED_TOKENIZER) || existsSync(ONNX_TOKENIZER_SOURCE)],
 ];
-const GGUF_DEPENDENCIES: Dependency[] = [
+const DECODE_DEPENDENCIES: Dependency[] = [
   ["ck-synapse-worker-llama", LLAMA_WORKER_BIN, binExists(LLAMA_WORKER_BIN)],
-  ["MiniLM GGUF", `${STAGED_GGUF} or ${GGUF_SOURCE}`, existsSync(STAGED_GGUF) || existsSync(GGUF_SOURCE)],
+  ["Qwen3 generation GGUF", `${STAGED_DECODE} or ${DECODE_SOURCE}`, existsSync(STAGED_DECODE) || existsSync(DECODE_SOURCE)],
 ];
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
 
@@ -74,11 +70,6 @@ function gatedDescribe(name: string, dependencies: Dependency[], body: () => voi
   // eslint-disable-next-line no-console
   console.warn(`[synapse-flow] skipping locally: ${tableName}`);
   describe.skip(tableName, body);
-}
-
-interface OnnxFixtures {
-  model: string;
-  tokenizer: string;
 }
 
 interface StartedSynapse {
@@ -113,17 +104,6 @@ function stageArtifact(source: string, destination: string, expectedSha256: stri
   chmodSync(sidecar, 0o444);
 }
 
-function stageOnnxFixtures(): OnnxFixtures {
-  stageArtifact(ONNX_MODEL_SOURCE, STAGED_MODEL, MODEL_SHA256);
-  stageArtifact(ONNX_TOKENIZER_SOURCE, STAGED_TOKENIZER, TOKENIZER_SHA256);
-  return { model: STAGED_MODEL, tokenizer: STAGED_TOKENIZER };
-}
-
-function stageGgufFixture(): string {
-  stageArtifact(GGUF_SOURCE, STAGED_GGUF, GGUF_SHA256);
-  return STAGED_GGUF;
-}
-
 async function startSynapse(tag: string, root: string, config: JsonObject): Promise<StartedSynapse> {
   const leaseRoot = join(root, "leases");
   const configPath = join(root, "synapse.jsonc");
@@ -139,6 +119,8 @@ async function startSynapse(tag: string, root: string, config: JsonObject): Prom
           CORTEXKIT_LEASE_ROOT: leaseRoot,
           CORTEXKIT_MODEL_CACHE: join(root, "model-cache"),
           SYNAPSE_CONFIG_PATH: configPath,
+          // Keep llama fixture execution on CPU even on a developer Mac.
+          GGML_METAL_DEVICES: "0",
         },
       },
     ],
@@ -242,72 +224,16 @@ async function waitForModelReady(
   throw pollingError(started, `model.load ${jobId} did not reach ready within ${deadlineMs}ms`, lastResult);
 }
 
-async function waitForProbe(
-  started: StartedSynapse,
-  jobId: string,
-  returnFailure = false,
-  options: PollOptions = {},
-): Promise<JsonObject> {
-  const deadlineMs = options.deadlineMs ?? 180_000;
-  const deadline = Date.now() + deadlineMs;
+async function generateAfterLoad(started: StartedSynapse, params: JsonObject): Promise<JsonObject> {
+  const deadline = Date.now() + 180_000;
   let lastResult: JsonObject | undefined;
+  // Preloaded free-form models load lazily; retry only loading, never inference failures.
   while (Date.now() < deadline) {
-    try {
-      lastResult = resultOf(await rpc(started, "probe.status", { job_id: jobId }, options.requestTimeoutMs));
-    } catch (error) {
-      throw pollingError(started, `probe.status request failed: ${errorMessage(error)}`, lastResult, error);
-    }
-    if (lastResult.state === "done") return lastResult;
-    if (lastResult.state === "failed_transient" || lastResult.state === "failed_permanent") {
-      if (returnFailure) return lastResult;
-      throw pollingError(started, "probe failed", lastResult);
-    }
+    lastResult = resultOf(await rpc(started, "microllm.oneshot", params, 60_000));
+    if (lastResult.error?.code !== "model_loading") return lastResult;
     await Bun.sleep(100);
   }
-  throw pollingError(started, `probe ${jobId} did not finish within ${deadlineMs}ms`, lastResult);
-}
-
-async function probeModels(started: StartedSynapse, requestKey: string, models: string[], returnFailure = false): Promise<JsonObject> {
-  const accepted = resultOf(await rpc(started, "probe.start", { request_key: requestKey, models }));
-  expect(typeof accepted.job_id).toBe("string");
-  return waitForProbe(started, accepted.job_id as string, returnFailure);
-}
-
-function assertEnvelope(result: JsonObject, engine: string): void {
-  expect(typeof result.fingerprint).toBe("string");
-  expect((result.fingerprint as string).length).toBeGreaterThan(0);
-  expect(Number.isInteger(result.table_epoch)).toBe(true);
-  expect(Number.isInteger(result.module_generation)).toBe(true);
-  expect((result.provenance as JsonObject).engine).toMatchObject({ engine });
-}
-
-function assertVectors(result: JsonObject, expectedCount?: number, expectedDims = 384): JsonObject[] {
-  expect(result.dims).toBe(expectedDims);
-  const vectors = result.vectors;
-  if (!Array.isArray(vectors)) throw new Error(`expected vectors array, got ${JSON.stringify(result)}`);
-  if (expectedCount === undefined) {
-    expect(vectors.length).toBeGreaterThan(0);
-  } else {
-    expect(vectors).toHaveLength(expectedCount);
-  }
-  for (const vector of vectors) {
-    const values = vector.vector;
-    if (!Array.isArray(values)) throw new Error(`expected numeric vector, got ${JSON.stringify(vector)}`);
-    expect(values).toHaveLength(expectedDims);
-    expect(values.every((value) => typeof value === "number" && Number.isFinite(value))).toBe(true);
-    expect(values.some((value) => typeof value === "number" && value !== 0)).toBe(true);
-  }
-  return vectors as JsonObject[];
-}
-
-function assertContentHashes(result: JsonObject, textsById: Map<string, string>): void {
-  const vectors = result.vectors as JsonObject[];
-  expect(Array.isArray(vectors)).toBe(true);
-  for (const vector of vectors) {
-    const text = textsById.get(vector.id as string);
-    expect(text).toBeDefined();
-    expect(vector.content_sha256).toBe(createHash("sha256").update(text!).digest("hex"));
-  }
+  throw pollingError(started, "generation model did not finish loading", lastResult);
 }
 
 function shellQuote(path: string): string {
@@ -396,137 +322,73 @@ gatedDescribe("Synapse polling diagnostics through real subc", BASE_DEPENDENCIES
   }, SHORT_SCENARIO_TIMEOUT_MS);
 });
 
-gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIES, ...ONNX_DEPENDENCIES, ...GGUF_DEPENDENCIES], () => {
-  test("worker crashes exhaust the llama budget without affecting ORT", async () => {
-    const fixtures = stageOnnxFixtures();
-    const gguf = stageGgufFixture();
+gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIES, ...TOKENIZER_DEPENDENCIES, ...DECODE_DEPENDENCIES], () => {
+  test("worker crashes exhaust one llama budget while a separate llama worker still generates tokens", async () => {
+    stageArtifact(ONNX_TOKENIZER_SOURCE, STAGED_TOKENIZER, TOKENIZER_SHA256);
+    stageArtifact(DECODE_SOURCE, STAGED_DECODE, DECODE_SHA256);
     const root = mkdtempSync(join(tmpdir(), "cke2e-synapse-crash-"));
     const workerRuntimeDir = join(tmpdir(), `synw-${process.pid}-${Date.now().toString(36)}`);
     const wrapper = join(root, "ck-synapse-worker-llama-abort.sh");
-    const workerEnvironment = process.platform === "darwin" ? "export GGML_METAL_DEVICES=0\n" : "";
-    writeFileSync(wrapper, `#!/bin/sh\n${workerEnvironment}exec ${shellQuote(LLAMA_WORKER_BIN)} "$@" --test-abort\n`);
+    // The real worker accepts LOAD, then --test-abort kills it on generation.
+    writeFileSync(wrapper, `#!/bin/sh\nexec ${shellQuote(LLAMA_WORKER_BIN)} "$@" --test-abort\n`);
     chmodSync(wrapper, 0o755);
     let started: StartedSynapse | undefined;
     let completed = false;
     let stopped = false;
     try {
+      const lane = {
+        engine: "llama",
+        task: "generate",
+        model_path: STAGED_DECODE,
+        tokenizer_path: STAGED_TOKENIZER,
+        worker_runtime_dir: workerRuntimeDir,
+        max_tokens: 512,
+        format: "gguf",
+        quant: "q8_0",
+      };
       started = await startSynapse("synapse-crash", root, {
         preload_models: [
-          {
-            model_id: "minilm-ort",
-            engine: "ort",
-            task: "embed",
-            model_path: fixtures.model,
-            tokenizer_path: fixtures.tokenizer,
-            pooling: "mean",
-            normalize: true,
-            max_tokens: 512,
-            quant: "fp32",
-          },
-          {
-            model_id: "minilm-llama",
-            engine: "llama",
-            task: "embed",
-            model_path: gguf,
-            tokenizer_path: fixtures.tokenizer,
-            worker_bin: wrapper,
-            worker_runtime_dir: workerRuntimeDir,
-            pooling: "mean",
-            normalize: true,
-            max_tokens: 512,
-            format: "gguf",
-            quant: "f16",
-          },
+          { ...lane, model_id: "qwen-survivor", worker_bin: LLAMA_WORKER_BIN },
+          { ...lane, model_id: "qwen-crashing", worker_bin: wrapper },
         ],
         inline: {
           max_items: 8,
           max_tokens: 256,
           byte_budget: 1_048_576,
           max_queue_ms: 250,
-          deadline_ms: 5_000,
+          deadline_ms: 30_000,
           estimated_execution_ms: 50,
           max_concurrent_workers: 2,
         },
-        jobs: {
-          execution_ttl_ms: 300_000,
-          result_page_bytes: 262_144,
-          bulk_quantum_tokens: 65_536,
-        },
       });
-      const ortProbe = await probeModels(started, "synapse-crash-ort", ["minilm-ort"]);
-      expect(ortProbe.lanes).toMatchObject([{ model_id: "minilm-ort", status: "certified" }]);
+      const generationParams = { model: "qwen-survivor", prompt: "hello", max_tokens: 4 };
+      const before = await generateAfterLoad(started, generationParams);
+      expect(before.error, JSON.stringify(before)).toBeUndefined();
+      expect(before.n_gen).toBeGreaterThan(0);
+      expect(before.generated_token_ids).toHaveLength(before.n_gen);
 
-      const sentinelId = "ort-quarantine-sentinel";
-      const sentinelText = "fixed ORT sentinel across llama quarantine";
-      const sentinelBefore = resultOf(
-        await rpc(started, "embed.query", {
-          model: "minilm-ort",
-          id: sentinelId,
-          text: sentinelText,
-        }),
-      );
-      assertEnvelope(sentinelBefore, "ort");
-      assertVectors(sentinelBefore, 1);
-      assertContentHashes(sentinelBefore, new Map([[sentinelId, sentinelText]]));
-
-      let quarantineObserved = false;
-      for (let attempt = 0; attempt < 5 && !quarantineObserved; attempt++) {
-        const ortId = `ort-${attempt}`;
-        const ortText = `ORT remains isolated during llama crash ${attempt}`;
-        const ort = resultOf(
-          await rpc(started, "embed.query", {
-            model: "minilm-ort",
-            id: ortId,
-            text: ortText,
-          }),
-        );
-        assertEnvelope(ort, "ort");
-        assertVectors(ort, 1);
-        assertContentHashes(ort, new Map([[ortId, ortText]]));
-        const crashProbe = await probeModels(started, `synapse-crash-llama-${attempt}`, ["minilm-llama"], true);
-        let probeError: JsonObject;
-        if (crashProbe.state === "done") {
-          const lane = (crashProbe.lanes as JsonObject[])[0]!;
-          expect(lane.status).toBe("uncertified");
-          probeError = lane.error as JsonObject;
-        } else {
-          expect(["failed_transient", "failed_permanent"]).toContain(crashProbe.state);
-          probeError = crashProbe.error as JsonObject;
-        }
-        if (probeError.code === "engine_crashed") {
-          expect(probeError).toMatchObject({ class: "transient" });
-        } else {
-          expect(probeError).toMatchObject({
-            code: "probe_required",
-            class: "permanent",
-          });
-          expect(probeError.message).toContain("quarantined");
-          quarantineObserved = true;
-        }
+      // The default worker-host budget allows two crashes in sixty seconds.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const crashed = await generateAfterLoad(started, {
+          model: "qwen-crashing", prompt: "hello", max_tokens: 1,
+        });
+        expect(crashed.error, JSON.stringify(crashed)).toMatchObject({
+          code: attempt < 2 ? "engine_crashed" : "probe_required",
+          class: attempt < 2 ? "transient" : "permanent",
+        });
+        if (attempt === 2) expect(crashed.error.message).toContain("quarantined");
       }
-      expect(quarantineObserved).toBe(true);
+      const status = resultOf(await rpc(started, "probe.report"));
+      const crashingLane = (status.lanes as JsonObject[]).find((entry) => entry.model_id === "qwen-crashing");
+      expect(crashingLane?.worker).toMatchObject({ degraded: true });
+      expect(crashingLane!.worker.quarantined_models).toBeGreaterThanOrEqual(1);
 
-      const report = resultOf(await rpc(started, "probe.report"));
-      const llamaLane = (report.lanes as JsonObject[]).find((lane) => lane.model_id === "minilm-llama")!;
-      const worker = llamaLane.worker as JsonObject | null;
-      if (!worker) {
-        throw new Error(`llama lane omitted worker health: ${JSON.stringify(llamaLane)}`);
-      }
-      expect(worker.degraded).toBe(true);
-      expect(worker.quarantined_models as number).toBeGreaterThanOrEqual(1);
-      const sentinelAfter = resultOf(
-        await rpc(started, "embed.query", {
-          model: "minilm-ort",
-          id: sentinelId,
-          text: sentinelText,
-        }),
-      );
-      assertEnvelope(sentinelAfter, "ort");
-      assertVectors(sentinelAfter, 1);
-      assertContentHashes(sentinelAfter, new Map([[sentinelId, sentinelText]]));
-      expect(sentinelAfter.vectors).toEqual(sentinelBefore.vectors);
-      expect(sentinelAfter.fingerprint).toBe(sentinelBefore.fingerprint);
-      expect(sentinelAfter.module_generation).toBe(sentinelBefore.module_generation);
+      // Distinct model ids create distinct worker processes; prove the sibling still serves.
+      const after = await generateAfterLoad(started, generationParams);
+      expect(after.error, JSON.stringify(after)).toBeUndefined();
+      expect(after.n_gen).toBeGreaterThan(0);
+      expect(after.generated_token_ids).toHaveLength(after.n_gen);
+      expect(after.generated_token_ids.every((token: unknown) => Number.isInteger(token) && Number(token) >= 0)).toBe(true);
       completed = true;
     } finally {
       try {
