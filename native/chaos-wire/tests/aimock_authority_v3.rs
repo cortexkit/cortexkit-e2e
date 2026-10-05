@@ -2031,3 +2031,68 @@ fn pre_recovery_inventory_mutations_reject_and_historical_bytes_remain_durable()
         "test-only normalized preimages cannot enter the production parser"
     );
 }
+
+fn witness_for_operation(operation: &str) -> Value {
+    let root = &catalog()["schemas"]["chaos.aimock-witness/v3"]["schema"];
+    let mut value = sample(root, root, "witness-bound-client");
+    value["operation"] = json!(operation);
+    value["providerRequestIdentitySha256"] = if operation == "ReleaseLatch" {
+        json!("a".repeat(64))
+    } else {
+        Value::Null
+    };
+    value["boundClient"] = if operation == "ArmLatch" {
+        json!({"schemaVersion":"chaos.aimock-episode-nested/v1","tag":"WitnessBoundClient",
+            "boundClientRef":"bound-client","clientBindingId":"binding","clientRef":"client",
+            "clientIncarnationRef":"incarnation","clientHostPid":1,"clientHostStart":"1",
+            "processRef":"process","processHostPid":2,"processHostStart":"2"})
+    } else {
+        Value::Null
+    };
+    value
+}
+#[test]
+fn witness_arm_latch_refuses_null_bound_client() {
+    let mut value = witness_for_operation("ArmLatch");
+    value["boundClient"] = Value::Null;
+    assert!(parse_v3_artifact_for_parity(&canonical(&value), V3Schema::AimockWitness).is_err());
+}
+#[test]
+fn witness_release_and_abort_refuse_non_null_bound_client() {
+    for operation in ["ReleaseLatch", "AbortLatch"] {
+        let mut value = witness_for_operation(operation);
+        value["boundClient"] = witness_for_operation("ArmLatch")["boundClient"].clone();
+        assert!(
+            parse_v3_artifact_for_parity(&canonical(&value), V3Schema::AimockWitness).is_err(),
+            "{operation}"
+        );
+    }
+}
+#[test]
+fn witness_bound_client_refuses_extra_and_every_missing_field() {
+    let value = witness_for_operation("ArmLatch");
+    for field in value["boundClient"].as_object().unwrap().keys() {
+        let mut invalid = value.clone();
+        invalid["boundClient"]
+            .as_object_mut()
+            .unwrap()
+            .remove(field);
+        assert!(
+            parse_v3_artifact_for_parity(&canonical(&invalid), V3Schema::AimockWitness).is_err(),
+            "{field}"
+        );
+    }
+    let mut invalid = value;
+    invalid["boundClient"]["unexpected"] = json!(true);
+    assert!(parse_v3_artifact_for_parity(&canonical(&invalid), V3Schema::AimockWitness).is_err());
+}
+#[test]
+fn witness_accepts_conforming_bound_client_for_each_operation() {
+    for operation in ["ArmLatch", "ReleaseLatch", "AbortLatch"] {
+        parse_v3_artifact_for_parity(
+            &canonical(&witness_for_operation(operation)),
+            V3Schema::AimockWitness,
+        )
+        .unwrap();
+    }
+}

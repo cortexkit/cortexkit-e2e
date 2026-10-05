@@ -2006,6 +2006,9 @@ fn bind_real_command_bundle_controls(bundle: &mut Value) {
             witness[field] = action[field].clone();
         }
     }
+    if witness["operation"] != "ArmLatch" {
+        witness["boundClient"] = Value::Null;
+    }
     let witness_payload = canonical(&witness);
     witness_envelope["payloadBase64"] = Value::String(b64(&witness_payload));
     witness_envelope["payloadSha256"] = Value::String(digest(&witness_payload));
