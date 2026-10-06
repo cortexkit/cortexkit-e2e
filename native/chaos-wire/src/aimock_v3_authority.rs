@@ -25282,9 +25282,9 @@ fn controller_signature_rejection(
 /// References below are to docs/chaos-suite-design.md: the live cut is the sidecar's current
 /// independently verified authority state, not facts supplied by the action's signer.
 /// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
-/// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes, and
-/// signingAdmissionHeadDigest names signed bytes, not the retained receipt checksum.
-/// scenarioId/universe are verified roots; the full L815 join is required before dispatch.
+/// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes.
+/// signingAdmissionHeadDigest equals admissionHeadDigest, the retained campaign admission receipt checksum.
+/// scenarioId/universe are verified roots; the unbuilt L815 check must join the signed action to live authority before dispatch.
 struct ControllerSignedActionIdentity {
     action_identity: Value,
     envelope_sha256: String,
@@ -25319,9 +25319,9 @@ impl AuthorityContext {
     /// References below are to docs/chaos-suite-design.md; live facts mean independently verified
     /// current authority state, which this signature stage does not compare with the signed action.
     /// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
-    /// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes, and
-    /// signingAdmissionHeadDigest names signed bytes, not the retained receipt checksum.
-    /// scenarioId/universe are verified roots; the full L815 join is required before dispatch.
+    /// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes.
+    /// signingAdmissionHeadDigest equals admissionHeadDigest, the retained campaign admission receipt checksum.
+    /// scenarioId/universe are verified roots; the unbuilt L815 check must join the signed action to live authority before dispatch.
     fn controller_signed_action_identity(
         &self,
         bytes: &[u8],
