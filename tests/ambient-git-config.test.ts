@@ -1,8 +1,9 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import ts from "typescript";
 import { stripAmbientGitConfig } from "../src/ambient-git-config.js";
 
 test("removes environment-injected git config and nothing else", () => {
@@ -59,3 +60,65 @@ test("the test preload strips injected git config before any test runs", () => {
     rmSync(dir, { recursive: true, force: true });
   }
 }, 30_000);
+
+// The preload's cleanup reaches a Bun child only through an explicit `env`, so every
+// Bun.spawn / Bun.spawnSync that runs inside a test process (tests/ and the src/ code
+// they import) must pass one. This also covers tests/setup.ts's supervised-identity
+// strip, which has the same dependency. scripts/ is excluded: a script runs as its own
+// process, whose startup environment is already the cleaned one its spawner passed.
+// The scan parses each file with the TypeScript compiler, so a call split across
+// lines is still seen.
+function envlessBunSpawns(fileName: string, text: string): string[] {
+  const source = ts.createSourceFile(fileName, text, ts.ScriptTarget.Latest, true);
+  const found: string[] = [];
+  const visit = (node: ts.Node) => {
+    if (ts.isCallExpression(node)) {
+      const callee = node.expression.getText(source);
+      if (callee === "Bun.spawn" || callee === "Bun.spawnSync") {
+        // Bun accepts (cmd, options) or a single options object carrying `cmd`. A lone
+        // array argument is a command with no options at all.
+        const [first, second] = node.arguments;
+        const options = second ?? (first !== undefined && ts.isObjectLiteralExpression(first) ? first : undefined);
+        const hasEnv =
+          options !== undefined &&
+          (!ts.isObjectLiteralExpression(options) ||
+            options.properties.some(
+              (p) => ts.isSpreadAssignment(p) || (p.name !== undefined && p.name.getText(source) === "env"),
+            ));
+        if (!hasEnv) {
+          const { line } = source.getLineAndCharacterOfPosition(node.getStart(source));
+          found.push(`${fileName}:${line + 1}`);
+        }
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(source);
+  return found;
+}
+
+test("every Bun.spawn and Bun.spawnSync in the repository passes an env", () => {
+  const files = [
+    ...new Bun.Glob("{src,tests}/**/*.ts").scanSync({ cwd: process.cwd() }),
+  ].filter((file) => !file.includes("node_modules"));
+  // The scan must actually see the repository's Bun spawns, or an empty result means nothing.
+  const spawning = files.filter((file) => readFileSync(file, "utf8").includes("Bun.spawn"));
+  expect(spawning.length).toBeGreaterThan(3);
+  expect(files.flatMap((file) => envlessBunSpawns(file, readFileSync(file, "utf8")))).toEqual([]);
+});
+
+test("the env-less spawn scan catches each call shape", () => {
+  const sample = [
+    'Bun.spawnSync(["git", "init"]);',
+    "Bun.spawn(",
+    '  ["mkfifo", path],',
+    ");",
+    'Bun.spawnSync(["git"], { stdout: "pipe" });',
+    'Bun.spawn({ cmd: ["git"] });',
+    'Bun.spawnSync(["git"], { env: process.env });',
+    'Bun.spawn({ cmd: ["git"], env: clean });',
+    'Bun.spawnSync(["git"], { ...base });',
+    'Bun.spawnSync(["git"], options);',
+  ].join("\n");
+  expect(envlessBunSpawns("sample.ts", sample)).toEqual(["sample.ts:1", "sample.ts:2", "sample.ts:5", "sample.ts:6"]);
+});

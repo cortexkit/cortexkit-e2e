@@ -27,6 +27,7 @@ function dockerUnavailable(detail: string): false {
 function dockerAvailable(): boolean {
   try {
     const result = Bun.spawnSync(["docker", "info", "--format", "{{.ServerVersion}}"], {
+      env: process.env,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -64,6 +65,7 @@ function buildRuntimeImage(runtimeInput: string, outputRoot: string): { exitCode
     DOCKERFILE,
     ".",
   ], {
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
   });

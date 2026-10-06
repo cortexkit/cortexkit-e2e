@@ -179,6 +179,7 @@ async function copyRelativeFiles(paths: readonly string[], destinationRoot: stri
 
 async function runCopiedGenerator(destinationRoot: string, ...args: string[]): Promise<{ readonly status: number; readonly stderr: string }> {
   const child = Bun.spawn([process.execPath, resolve(destinationRoot, "scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts"), ...args], {
+    env: process.env,
     cwd: destinationRoot,
     stdout: "pipe",
     stderr: "pipe",
@@ -847,7 +848,7 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
           "-o",
           output,
         ],
-        { cwd: ROOT, stdout: "pipe", stderr: "pipe" },
+        { env: process.env, cwd: ROOT, stdout: "pipe", stderr: "pipe" },
       );
       const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
       expect(status, stderr).toBe(0);
@@ -1029,7 +1030,7 @@ describe("Bootstrap-v2 generator closure", () => {
   });
 
   test("generator rejects every argument other than the exact optional --check", async () => {
-    const child = Bun.spawn([process.execPath, GENERATOR, "--output", "elsewhere"], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+    const child = Bun.spawn([process.execPath, GENERATOR, "--output", "elsewhere"], { env: process.env, cwd: ROOT, stdout: "pipe", stderr: "pipe" });
     const [status, stderr] = await Promise.all([child.exited, new Response(child.stderr).text()]);
     expect(status).not.toBe(0);
     expect(stderr).toContain("usage: bun scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts [--check]");
@@ -1123,7 +1124,7 @@ describe("Bootstrap-v2 generator closure", () => {
       const fifoRelative = "fixtures/chaos-wire/bootstrap-v2-canonicalization/corpus.v1.json";
       const fifoPath = resolve(temporaryRoot, fifoRelative);
       await rm(fifoPath);
-      const mkfifo = Bun.spawn(["mkfifo", fifoPath]);
+      const mkfifo = Bun.spawn(["mkfifo", fifoPath], { env: process.env });
       expect(await mkfifo.exited).toBe(0);
 
       const result = await runCopiedGenerator(temporaryRoot);

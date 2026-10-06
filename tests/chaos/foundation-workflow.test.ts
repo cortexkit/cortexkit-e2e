@@ -72,7 +72,7 @@ test("the foundation bridge runs on master pushes while private-source access st
 
 
 function git(root: string, ...args: string[]) {
-  return Bun.spawnSync(["git", "-C", root, ...args]);
+  return Bun.spawnSync(["git", "-C", root, ...args], { env: process.env });
 }
 
 // The reachability probe shells to `cargo check`, so it belongs with the cargo steps rather than
@@ -764,7 +764,7 @@ test("records the detached harness revision required by the foundation workflow"
   const root = mkdtempSync(join(tmpdir(), "foundation-workflow-provenance-"));
   roots.push(root);
   const repository = "https://github.com/cortexkit/cortexkit-e2e";
-  expect(Bun.spawnSync(["git", "init", "--quiet", root]).exitCode).toBe(0);
+  expect(Bun.spawnSync(["git", "init", "--quiet", root], { env: process.env }).exitCode).toBe(0);
   for (const args of [["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["remote", "add", "origin", repository]]) expect(git(root, ...args).exitCode).toBe(0);
   writeFileSync(join(root, "harness"), "harness\n");
   expect(git(root, "add", "harness").exitCode).toBe(0);
@@ -773,7 +773,7 @@ test("records the detached harness revision required by the foundation workflow"
   expect(git(root, "checkout", "--quiet", "--detach", head).exitCode).toBe(0);
 
   const output = join(root, "checkout-provenance.json");
-  const result = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`]);
+  const result = Bun.spawnSync(["bun", "scripts/record-checkout-provenance.ts", output, `${repository},${head},${root}`], { env: process.env });
   expect(result.exitCode).toBe(0);
   expect(JSON.parse(readFileSync(output, "utf8"))).toMatchObject({ schemaVersion: "chaos.checkout-record/v1", checkouts: [{ sourceRepository: repository, expectedGitSha: head, observedGitSha: head, detachedHead: true }] });
 });

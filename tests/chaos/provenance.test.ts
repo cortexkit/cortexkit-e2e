@@ -466,7 +466,7 @@ describe("artifact compiler and campaign admission", () => {
     writeFileSync(sourceLockPath, item.sourceLockBytes);
     writeFileSync(measurementsPath, stringifyYaml(item.measurements));
     writeFileSync(probesPath, jsonBytes(item.probeResults));
-    const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, sourceLockPath, measurementsPath, probesPath, outputPath]);
+    const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, sourceLockPath, measurementsPath, probesPath, outputPath], { env: process.env });
     expect({ exitCode: cli.exitCode, stderr: cli.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" });
     expect(JSON.parse(readFileSync(outputPath, "utf8"))).toEqual(manifest);
   });
@@ -514,7 +514,7 @@ describe("artifact compiler and campaign admission", () => {
     const outputPath = join(root, "sandbox-probe-results.json");
     writeFileSync(policyPath, stringifyYaml(policy));
     const minterPath = join(process.cwd(), "scripts/mint-chaos-sandbox-probes.ts");
-    const minter = Bun.spawnSync(["bun", minterPath, policyPath, outputPath], { cwd: root });
+    const minter = Bun.spawnSync(["bun", minterPath, policyPath, outputPath], { env: process.env, cwd: root });
     expect({ exitCode: minter.exitCode, stderr: minter.stderr.toString() }).toEqual({ exitCode: 0, stderr: "" });
     expect(JSON.parse(readFileSync(outputPath, "utf8"))).toEqual({
       schemaVersion: "chaos.sandbox-probe-results/v1",
@@ -595,7 +595,7 @@ describe("artifact compiler and campaign admission", () => {
      `, "isolated bounded artifact mutation", { PROVENANCE_MODULE: provenanceModuleUrl, TARGET_PATH: binary, MAX_BYTES: String(policy.runtimeArtifacts[0]!.maxBytes) });
      expect(mutation.targetFd).toBeGreaterThan(0); expect(mutation.targetReadCalls).toBeGreaterThan(0); expect(mutation.mutationObserved).toBe(true); expect(mutation.error).toEqual(expect.any(String)); expect(mutation.error as string).toMatch(/^artifact fixture (content has a short read|metadata changed during bounded inspection: .+)$/);
     writeFileSync(binary, elf); chmodSync(binary, 0o755);
-    const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); const policyPath = join(directory, "policy.json"); const sourceLockPath = join(directory, "source-lock.json"); writeFileSync(policyPath, policyBytes); writeFileSync(sourceLockPath, lockBytes); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, sourceLockPath, yamlMeasurements, sandboxResults, join(directory, "artifacts.json")]); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("sandbox probe results");
+    const yamlMeasurements = join(directory, "measurements.yaml"); const sandboxResults = join(directory, "sandbox-results.json"); const policyPath = join(directory, "policy.json"); const sourceLockPath = join(directory, "source-lock.json"); writeFileSync(policyPath, policyBytes); writeFileSync(sourceLockPath, lockBytes); writeFileSync(yamlMeasurements, stringifyYaml(measurements)); writeFileSync(sandboxResults, "{}\n"); const cli = Bun.spawnSync(["bun", "scripts/compile-chaos-manifest.ts", policyPath, sourceLockPath, yamlMeasurements, sandboxResults, join(directory, "artifacts.json")], { env: process.env }); expect(cli.exitCode).not.toBe(0); expect(cli.stderr.toString()).toContain("sandbox probe results");
     const wrongLock = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; (wrongLock.repositories as Array<Record<string, unknown>>).find((repository) => repository.repository === joinPolicy.sourceRepository)!.headSha = "d".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongLock), BROCA_BYTES, new Map(), directory)).toThrow("reviewed source pin");
     const wrongProvenance = JSON.parse(new TextDecoder().decode(lockBytes)) as Record<string, unknown>; ((wrongProvenance.sourceProvenance as Record<string, unknown>).repositories as Array<Record<string, unknown>>)[1]!.headSha = "f".repeat(40); expect(() => compileArtifactManifest(measurements, policyBytes, jsonBytes(wrongProvenance), BROCA_BYTES, new Map(), directory)).toThrow("reviewed source pin");
     const script = join(directory, "script"); writeFileSync(script, "#!/bin/sh\n"); chmodSync(script, 0o755); (measurements.artifacts[0] as Record<string, unknown>).stagingPath = script; expect(() => compileArtifactManifest(measurements, policyBytes, lockBytes, BROCA_BYTES, new Map(), directory)).toThrow("ELF header");

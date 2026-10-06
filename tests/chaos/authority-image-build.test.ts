@@ -20,6 +20,7 @@ function dockerUnavailable(detail: string): false {
 function dockerAvailable(): boolean {
   try {
     const result = Bun.spawnSync(["docker", "info", "--format", "{{.ServerVersion}}"], {
+      env: process.env,
       stdout: "pipe",
       stderr: "pipe",
     });
@@ -34,6 +35,7 @@ const dockerTest = dockerAvailable() ? test : test.skip;
 
 function docker(args: string[], options?: { timeout?: number }): { exitCode: number; output: string } {
   const result = Bun.spawnSync(["docker", ...args], {
+    env: process.env,
     stdout: "pipe",
     stderr: "pipe",
     timeout: options?.timeout,
@@ -54,11 +56,13 @@ function exportedPaths(image: string): string[] {
   if (!containerId) throw new Error(`docker create produced no container id: ${created.output}`);
   try {
     const exported = Bun.spawnSync(["docker", "export", containerId], {
+      env: process.env,
       stdout: "pipe",
       stderr: "pipe",
     });
     expect(exported.exitCode, commandOutput(exported)).toBe(0);
     const listing = Bun.spawnSync(["tar", "t"], {
+      env: process.env,
       stdin: exported.stdout,
       stdout: "pipe",
       stderr: "pipe",

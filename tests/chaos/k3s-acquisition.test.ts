@@ -262,7 +262,7 @@ describe("pinned k3s acquisition", () => {
       checksumPath,
       "--output",
       output,
-    ], { cwd: process.cwd() });
+    ], { env: process.env, cwd: process.cwd() });
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toContain("verified k3s binary published");
     expect(readFileSync(output)).toEqual(bytes);

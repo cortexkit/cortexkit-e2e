@@ -605,6 +605,7 @@ describe("durable journal hardening", () => {
     const journal = new DurableJournal(path);
     journal.append("Parent");
     const child = Bun.spawn([process.execPath, "-e", 'console.log("ready"); await Bun.stdin.text();'], {
+      env: process.env,
       stdin: "pipe",
       stdout: "pipe",
       stderr: "pipe",

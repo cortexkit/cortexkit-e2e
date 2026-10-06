@@ -103,7 +103,7 @@ async function loadCorpus(): Promise<Corpus> {
 }
 
 async function runVerifier(args: string[] = []): Promise<{ readonly status: number; readonly stdout: string; readonly stderr: string }> {
-  const child = Bun.spawn([process.execPath, SCRIPT, ...args], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+  const child = Bun.spawn([process.execPath, SCRIPT, ...args], { env: process.env, cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   const [status, stdout, stderr] = await Promise.all([child.exited, new Response(child.stdout).text(), new Response(child.stderr).text()]);
   return { status, stdout, stderr };
 }
