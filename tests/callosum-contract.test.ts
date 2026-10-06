@@ -66,9 +66,22 @@ const roots: string[] = [];
 
 /**
  * A device keypair plus the smallest profile the module will load. Only
- * `device_key_path` is required (fed-core RawProfile); listen_addr, rendezvous
- * and peers all default, and an empty peer list runs no peer validation. So this
- * exercises startup without opening a socket or contacting anything.
+ * `device_key_path` is required (fed-core RawProfile); rendezvous and peers
+ * default, an empty peer list runs no peer validation, and `listen_addr` has no
+ * default, so no listener is bound.
+ *
+ * The profile must also keep callosum off the local network. Under ck-subc's
+ * per-module macOS privacy (0.20.58), each module the rig supervises is its own
+ * responsible process. This callosum runs from the pin cache, not from its
+ * installed path, and macOS keys a Local Network grant on signing identifier
+ * plus path, so any multicast or LAN traffic here would raise an unattended
+ * Local Network prompt during a local run. Without a listener, callosum already
+ * sends neither mDNS nor SSDP (cortexkit/callosum,
+ * crates/fed-module/src/rdv_control.rs: mDNS needs `mdns_advertise` and a
+ * listener; port mapping needs `wan_port_mapping`, a listener and a rendezvous
+ * section). The two fields below pin that, so a future
+ * default can't start LAN traffic. The profile is a closed struct
+ * (deny_unknown_fields), so a renamed field fails the load loudly.
  */
 function profileFor(label: string): string {
   const root = mkdtempSync(join(tmpdir(), `cke2e-callosum-${label}-`));
@@ -89,7 +102,10 @@ function profileFor(label: string): string {
   }
   if (keygen.status !== 0) throw new Error(`callosum keygen exited ${keygen.status}: ${keygen.stderr}`);
   const profilePath = join(root, "profile.json");
-  writeFileSync(profilePath, JSON.stringify({ device_key_path: keyPath }, null, 2));
+  writeFileSync(
+    profilePath,
+    JSON.stringify({ device_key_path: keyPath, mdns_advertise: false, wan_port_mapping: false }, null, 2),
+  );
   return profilePath;
 }
 
