@@ -33,12 +33,13 @@ jobs:
   # repos' CIs (subc-core and Broca's module/serve suites both run on Windows there).
   # A second Windows leg here would re-pay that cost for the harness, not the contract.
   #
-  # Runners are Blacksmith, not GitHub-hosted: the cortexkit org is on the free plan, where
+  # Runners are Sengi, not GitHub-hosted: the cortexkit org is on the free plan, where
   # GitHub bills private-repo Actions minutes and blocks jobs at the (zero) spending limit.
-  # Blacksmith third-party runners do not consume GitHub's included minutes.
+  # Sengi third-party runners do not consume GitHub's included minutes. The 2 vCPU label
+  # matches the earlier Blacksmith runner size.
   ship-gate:
     name: Cross-module E2E (ubuntu)
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: sengi-standard-2-ubuntu-2404
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -625,7 +626,7 @@ jobs:
   synapse-fixture-cache-hit:
     name: Synapse fixture cache-hit conformance
     needs: ship-gate
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: sengi-standard-2-ubuntu-2404
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -678,7 +679,7 @@ jobs:
     name: Report a failed nightly
     needs: [ship-gate, synapse-fixture-cache-hit]
     if: failure() && github.event_name == 'schedule'
-    runs-on: blacksmith-2vcpu-ubuntu-2404
+    runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       # contents: read is required, not defensive. An explicit permissions block sets every
       # unlisted scope to none, and `gh issue create` resolves the repository's default
