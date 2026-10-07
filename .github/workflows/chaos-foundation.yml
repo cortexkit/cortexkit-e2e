@@ -32,7 +32,7 @@ concurrency:
 jobs:
   validation:
     name: Secret-free schema, provenance, process, and wire validation
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: sengi-standard-4-ubuntu-2404
     env:
       CKE2E_CHAOS_FOUNDATION_LINUX: required
     steps:
@@ -149,7 +149,7 @@ jobs:
     name: Privileged immutable private-source access
     if: ${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}
     needs: validation
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: sengi-standard-4-ubuntu-2404
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1

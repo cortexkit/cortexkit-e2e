@@ -35,11 +35,16 @@ jobs:
   #
   # Runners are Sengi, not GitHub-hosted: the cortexkit org is on the free plan, where
   # GitHub bills private-repo Actions minutes and blocks jobs at the (zero) spending limit.
-  # Sengi third-party runners do not consume GitHub's included minutes. The 2 vCPU label
-  # matches the earlier Blacksmith runner size.
+  # Sengi third-party runners do not consume GitHub's included minutes.
+  #
+  # Jobs that build Rust or Docker run on the 4 vCPU size for its disk, not its CPU: the
+  # 2 vCPU runner starts with about 12 GB free and the 4 vCPU one with about 85 GB
+  # (sengi.run/guide). Building the twelve siblings ran the 2 vCPU runner out of space
+  # ("No space left on device", run 37643028316). Jobs that only restore a cache or file
+  # an issue stay on 2 vCPU.
   ship-gate:
     name: Cross-module E2E (ubuntu)
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: sengi-standard-4-ubuntu-2404
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1

@@ -23,7 +23,7 @@ concurrency:
 jobs:
   probe:
     name: Mutation probe
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: sengi-standard-4-ubuntu-2404
     timeout-minutes: 240
     steps:
       - name: Checkout cortexkit-e2e
