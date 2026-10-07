@@ -7912,7 +7912,9 @@ mod verified_pre_marker_authority {
             Sha256(Sha256Hasher::digest(&self.exact_bytes.bytes).into())
         }
 
-        /// The fixed campaign admission reference, established before marker promotion.
+        /// The verified `CampaignDeclared` receipt's `headSha256`: the campaign's admission
+        /// reference, fixed before the active-campaign marker is written. Later records that
+        /// name the campaign's admission head must carry this value.
         pub(super) fn admission_head_sha256(&self) -> &Value {
             &self.campaign_declared.receipt["headSha256"]
         }
@@ -15218,8 +15220,10 @@ fn verify_bootstrap_ead_vectors(
         )? {
             match cut {
                 BootstrapEadCut::T9 => {
-                    // The replayed, signed T9 recipe must retain the fixed campaign admission
-                    // reference, not another head or the moving admission-stream tail.
+                    // The signed T9 EAD decision must name the campaign's admission head: the
+                    // verified CampaignDeclared receipt head, not some later head of the
+                    // admission stream. Later controller commands and replacements are joined
+                    // against that head, so it must be checked here (regate L140-L142, L361).
                     if payload.get("admissionHeadSha256")
                         != Some(pre_marker_bundle.admission_head_sha256())
                     {
@@ -54892,7 +54896,8 @@ mod authority {
         *t2_pointer = pre_marker_bundle
             .ead_pre_marker_pointer(&hex::encode(pre_marker_bundle_frame_sha256.0));
         ead_test_recipe_digest(&mut payloads[2], BootstrapEadCut::T2);
-        // Set the only semantic override before signing and constructing its receipt/carrier.
+        // Override T9's admissionHeadSha256 (when a test asks) before T9 is signed and its
+        // receipt and carrier are built, so a mismatching head still passes every other check.
         payloads[9]["admissionHeadSha256"] = t9_admission_head.map_or_else(
             || payloads[2]["admission"]["preMarker"]["admissionHeadSha256"].clone(),
             |head| Value::String(head.to_owned()),
