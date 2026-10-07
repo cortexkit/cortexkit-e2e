@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { cpSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
+import { chmodSync, cpSync, lstatSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -81,6 +81,23 @@ function assertBakedMeasuredOutput(value: unknown): string {
   return measuredOutput;
 }
 
+// Copies the fixture to a fresh build context and sets each artifact to the mode its
+// measurement pins. Git records only whether a file is executable, and a checkout creates
+// executables as 0777 minus the umask, so the checked-out mode depends on the machine: a
+// runner with umask 0002 checks the binaries out as 0775 and the manifest compiler refuses
+// them ("mode mismatch") against the pinned 0755. Production staging sets the pinned mode
+// the same way (scripts/assemble-chaos-runtime-root.ts).
+function stagedFixture(root: string): string {
+  const input = join(root, "runtime-input");
+  cpSync(FIXTURE_ROOT, input, { recursive: true });
+  const measurements = JSON.parse(readFileSync(join(FIXTURE_ROOT, "artifact-measurements.yaml"), "utf8")) as {
+    artifacts: Array<{ stagingPath: string; mode: number }>;
+  };
+  expect(measurements.artifacts.length, "the fixture must measure at least one artifact").toBeGreaterThan(0);
+  for (const artifact of measurements.artifacts) chmodSync(join(input, artifact.stagingPath), artifact.mode);
+  return input;
+}
+
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -92,7 +109,7 @@ dockerTest("builds the linux/amd64 recipe and bakes a verified measuredOutput", 
 
   const root = temporaryRoot("cke2e-runtime-image-pass-");
   const outputRoot = join(root, "rootfs");
-  const build = buildRuntimeImage(FIXTURE_ROOT, outputRoot);
+  const build = buildRuntimeImage(stagedFixture(root), outputRoot);
   expect(build.exitCode, build.output).toBe(0);
 
   const manifest = JSON.parse(readFileSync(join(outputRoot, "opt/cortexkit/artifacts.json"), "utf8")) as unknown;
@@ -109,8 +126,7 @@ dockerTest("builds the linux/amd64 recipe and bakes a verified measuredOutput", 
 
 dockerTest("rejects a symlinked artifact path with the library's own error", () => {
   const root = temporaryRoot("cke2e-runtime-image-symlink-");
-  const violatingInput = join(root, "runtime-input");
-  cpSync(FIXTURE_ROOT, violatingInput, { recursive: true });
+  const violatingInput = stagedFixture(root);
   const artifactPath = join(violatingInput, "opt/cortexkit/bin/broca-run");
   unlinkSync(artifactPath);
   symlinkSync("ck-broca", artifactPath);

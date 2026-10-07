@@ -930,6 +930,14 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
   });
 });
 
+// Tests that run the copied generator start it as a separate Bun process one to three
+// times, so their run time follows the runner, not Bun's 5 s default. Measured on Sengi
+// 4 vCPU runners: the three-run "write mode" test took 1.7 s in one job and was killed at
+// 5 s in another (run 37646865418), so one run there took more than 1.7 s. 30 s gives each
+// run about 10 s, roughly six times the slowest observed, and still fails a hung
+// generator within half a minute.
+const COPIED_GENERATOR_TEST_TIMEOUT_MS = 30_000;
+
 describe("Bootstrap-v2 generator closure", () => {
   test("manifest hashes every generated output and every explicit byte-affecting input", async () => {
     const manifest = await readJson(BOOTSTRAP_V2_MANIFEST_PATH);
@@ -1000,7 +1008,7 @@ describe("Bootstrap-v2 generator closure", () => {
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 
   test("generator refuses an output symlink without changing its victim", async () => {
     const temporaryRoot = await mkdtemp(join(tmpdir(), "bootstrap-v2-output-root-"));
@@ -1027,7 +1035,7 @@ describe("Bootstrap-v2 generator closure", () => {
       await rm(temporaryRoot, { recursive: true, force: true });
       await rm(victimRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 
   test("generator rejects every argument other than the exact optional --check", async () => {
     const child = Bun.spawn([process.execPath, GENERATOR, "--output", "elsewhere"], { env: process.env, cwd: ROOT, stdout: "pipe", stderr: "pipe" });
@@ -1071,7 +1079,7 @@ describe("Bootstrap-v2 generator closure", () => {
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 
   test("write mode reconciles recognized temporary orphans and regenerates byte-identical outputs", async () => {
     const documents = await loadDocuments();
@@ -1112,7 +1120,7 @@ describe("Bootstrap-v2 generator closure", () => {
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 
   // No writer holds the FIFO open. A blocking O_RDONLY open would wait for one forever, so
   // this fails by timeout if the generator ever stops opening inputs non-blocking.
@@ -1156,7 +1164,7 @@ describe("Bootstrap-v2 generator closure", () => {
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 
   test("orphan reconciliation refuses a symlinked temporary-bearing directory without mutating its target", async () => {
     const documents = await loadDocuments();
@@ -1188,7 +1196,7 @@ describe("Bootstrap-v2 generator closure", () => {
       await rm(temporaryRoot, { recursive: true, force: true });
       await rm(victimRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 
   test("post-rename identity verification passes for normal writes and rename replaces the target inode", async () => {
     const documents = await loadDocuments();
@@ -1215,5 +1223,5 @@ describe("Bootstrap-v2 generator closure", () => {
     } finally {
       await rm(temporaryRoot, { recursive: true, force: true });
     }
-  });
+  }, COPIED_GENERATOR_TEST_TIMEOUT_MS);
 });
