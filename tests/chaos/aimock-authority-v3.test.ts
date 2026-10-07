@@ -838,7 +838,7 @@ describe("signed control payload caps", () => {
     expect(() => parseChaosAimockV3ArtifactForParity(actionAtCanonicalSize(131072), "chaos.action-identity/v3")).not.toThrow();
     expect(() => parseChaosAimockV3ArtifactForParity(actionAtCanonicalSize(131073), "chaos.action-identity/v3")).toThrow("exact inclusive cap exceeded");
   });
-  test("signed action envelope accepts 131072 and refuses 131073 with a one-character key ID", () => {
+  test("signed action envelope accepts 131072 and refuses 131073 with one- and 256-character key IDs", () => {
     const { privateKey, publicKey } = generateKeyPairSync("ed25519");
     const spki = publicKey.export({ format: "der", type: "spki" });
     for (const keyId of ["a", "a".repeat(256)]) {
