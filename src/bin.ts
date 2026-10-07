@@ -232,10 +232,6 @@ export function devExecutableName(name: string): string {
   return name.startsWith("ck-") ? `ckdev-${name.slice("ck-".length)}` : name;
 }
 
-/** Snapshot a binary a test resolves itself; the same copy, cache and naming as the resolvers here. */
-export function pinnedTestBinary(src: string, name: string): string {
-  return pin(src, name);
-}
 
 function pin(src: string, name: string): string {
   if (!existsSync(src)) return src; // caller checks existence + skips

@@ -2807,7 +2807,7 @@ Negative RBAC and network conformance exercises every identity, profile, class, 
 The repository does not yet implement this design:
 
 - Current E2E CI builds the exact reviewed `ck-subc`, Broca, Synapse, and Magic Context binaries and acquires reviewed AFT, but it does not build the immutable k3s stack image or federation. It also does not yet exercise the explicit B2 crash-table rows for one-sided ingress body/reference reconciliation, durable or incomplete `CommandRejected` nonce burns, durable or incomplete `CommandPreparationAbandoned` reservations, closure-without-boundary or premature/duplicate boundary handling, and seal-without-readiness or readiness-without-exact-seal-receipt handling.
-- Magic Context's required-binary and `transform-spine` gate is part of E2E CI, but it is not the full production stack-image or authority-sidecar gate.
+- Magic Context's module build is part of E2E CI, but it is not the full production stack-image or authority-sidecar gate. The `transform-spine` suite was retired on 2026-10-07, when Broca removed its prompt-transform route; the step-transform path replaces it once live.
 - `Rig` owns only the daemon process, captures limited stderr in memory, stores its run under a temporary directory, and deletes that directory on stop.
 - Supervised module PIDs, process epochs, durable logs, cgroup state, and Kubernetes state are not exposed by reusable harness objects.
 - Existing client wrappers contain duplicated parsers and fixed timing assumptions that the chaos layer must not copy.
