@@ -7912,6 +7912,11 @@ mod verified_pre_marker_authority {
             Sha256(Sha256Hasher::digest(&self.exact_bytes.bytes).into())
         }
 
+        /// The fixed campaign admission reference, established before marker promotion.
+        pub(super) fn admission_head_sha256(&self) -> &Value {
+            &self.campaign_declared.receipt["headSha256"]
+        }
+
         pub(super) fn verified_declared_lifecycle(
             &self,
         ) -> CanonicalBytesV2<DeclaredCampaignLifecycleV1OneEntry, CanonicalJsonV2> {
@@ -13985,6 +13990,7 @@ enum BootstrapEadVectorRejectionCode {
     AdmissionSignerSignatureInvalid,
     AdmissionRecordResolutionInvalid,
     PreMarkerPointerMismatch,
+    T9AdmissionHeadMismatch,
     NestedBundleWitness,
     FutureCutReference,
     PostAppendCarrierInvalid,
@@ -15211,7 +15217,19 @@ fn verify_bootstrap_ead_vectors(
             selected.hello,
         )? {
             match cut {
-                BootstrapEadCut::T9 => durable_decision = Some(verified_record.reference),
+                BootstrapEadCut::T9 => {
+                    // The replayed, signed T9 recipe must retain the fixed campaign admission
+                    // reference, not another head or the moving admission-stream tail.
+                    if payload.get("admissionHeadSha256")
+                        != Some(pre_marker_bundle.admission_head_sha256())
+                    {
+                        return Err(ead_vector_rejection(
+                            BootstrapEadVectorRejectionCode::T9AdmissionHeadMismatch,
+                            "T9 admissionHeadSha256 differs from the verified CampaignDeclared receipt head",
+                        ));
+                    }
+                    durable_decision = Some(verified_record.reference);
+                }
                 BootstrapEadCut::T12 => {
                     campaign_admitted = Some(verified_record.reference);
                     campaign_lifecycle = verified_record.campaign_lifecycle;
@@ -54792,6 +54810,12 @@ mod authority {
     }
 
     fn ead_vector_test_fixture() -> EadVectorTestFixture {
+        ead_vector_test_fixture_with_t9_admission_head(None)
+    }
+
+    fn ead_vector_test_fixture_with_t9_admission_head(
+        t9_admission_head: Option<&str>,
+    ) -> EadVectorTestFixture {
         let verifier_signing_key = ead_test_signing_key(31);
         let verifier_key = ead_test_trusted_key(
             &verifier_signing_key,
@@ -54868,6 +54892,11 @@ mod authority {
         *t2_pointer = pre_marker_bundle
             .ead_pre_marker_pointer(&hex::encode(pre_marker_bundle_frame_sha256.0));
         ead_test_recipe_digest(&mut payloads[2], BootstrapEadCut::T2);
+        // Set the only semantic override before signing and constructing its receipt/carrier.
+        payloads[9]["admissionHeadSha256"] = t9_admission_head.map_or_else(
+            || payloads[2]["admission"]["preMarker"]["admissionHeadSha256"].clone(),
+            |head| Value::String(head.to_owned()),
+        );
 
         let authority_cuts = [
             BootstrapEadCut::T2,
@@ -55118,7 +55147,7 @@ mod authority {
 
     #[test]
     fn ead_rejection_code_emitter_audit_covers_post_append_carriage() {
-        const ALL_CODES: [BootstrapEadVectorRejectionCode; 19] = [
+        const ALL_CODES: [BootstrapEadVectorRejectionCode; 20] = [
             BootstrapEadVectorRejectionCode::FrameCountBelowTwelve,
             BootstrapEadVectorRejectionCode::FrameCountAboveTwelve,
             BootstrapEadVectorRejectionCode::VectorLengthMismatch,
@@ -55135,6 +55164,7 @@ mod authority {
             BootstrapEadVectorRejectionCode::AdmissionSignerSignatureInvalid,
             BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
             BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch,
+            BootstrapEadVectorRejectionCode::T9AdmissionHeadMismatch,
             BootstrapEadVectorRejectionCode::NestedBundleWitness,
             BootstrapEadVectorRejectionCode::FutureCutReference,
             BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
@@ -55336,6 +55366,23 @@ mod authority {
         assert_eq!(
             error.code,
             BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch
+        );
+    }
+
+    #[test]
+    fn ead_frame_vector_rejects_resigned_t9_admission_head_mismatch() {
+        let fixture = ead_vector_test_fixture_with_t9_admission_head(Some(ZERO_SHA256));
+        assert_ne!(
+            fixture.frames[9].payload.get("admissionHeadSha256"),
+            fixture.frames[2]
+                .payload
+                .pointer("/admission/preMarker/admissionHeadSha256"),
+        );
+        assert_eq!(
+            fixture.verdict(),
+            BootstrapEadVectorVerdict::Rejected(
+                BootstrapEadVectorRejectionCode::T9AdmissionHeadMismatch
+            ),
         );
     }
 
@@ -55556,6 +55603,7 @@ mod authority {
             "AdmissionSignerSignatureInvalid",
             "AdmissionRecordResolutionInvalid",
             "PreMarkerPointerMismatch",
+            "T9AdmissionHeadMismatch",
             "NestedBundleWitness",
             "FutureCutReference",
         ];
@@ -55568,7 +55616,7 @@ mod authority {
                 "{code} has no production emitter"
             );
         }
-        assert_eq!(codes.len(), 18, "EAD emitter audit denominator");
+        assert_eq!(codes.len(), 19, "EAD emitter audit denominator");
     }
 
     #[test]
