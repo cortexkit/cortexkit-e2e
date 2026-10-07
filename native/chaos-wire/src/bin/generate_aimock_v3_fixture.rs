@@ -5158,6 +5158,9 @@ fn generate() -> Value {
     }
     for (target, arm) in [
         ("chaos.signed-control-envelope/v3", "signed-192KiB"),
+        ("chaos.action-identity/v3", "action-payload-128KiB"),
+        ("chaos.aimock-witness/v3", "witness-payload-128KiB"),
+        ("chaos.aimock-freshness-lease/v3", "lease-payload-128KiB"),
         ("chaos.aimock-control-request/v3", "control-1MiB"),
         ("chaos.aimock-command-bundle/v3", "bundle-10MiB"),
         ("chaos.aimock-command-prepared/v1", "transaction-16MiB"),

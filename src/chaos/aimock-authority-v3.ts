@@ -23,6 +23,7 @@ export {
 } from "./aimock-v3-schema-registry.generated.js";
 export const CHAOS_AIMOCK_V3_LIMITS = Object.freeze({
   signedArtifactBytes: 192 * 1024,
+  signedControlPayloadBytes: 128 * 1024,
   controlRequestBytes: 1024 * 1024,
   commandBundleBytes: 10 * 1024 * 1024,
   transactionFrameBytes: 16 * 1024 * 1024,
@@ -164,6 +165,8 @@ function capFor(schema: ChaosAimockV3SchemaVersion): number {
   switch (key) {
     case "signedArtifact":
       return CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes;
+    case "signedControlPayload":
+      return CHAOS_AIMOCK_V3_LIMITS.signedControlPayloadBytes;
     case "controlRequest":
       return CHAOS_AIMOCK_V3_LIMITS.controlRequestBytes;
     case "commandBundle":

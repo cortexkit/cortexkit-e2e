@@ -25275,7 +25275,6 @@ enum ControllerSignatureRejectionCode {
     PayloadType,
     SignerRole,
     PayloadEncoding,
-    PayloadCap,
     PayloadDigest,
     ControllerKeyId,
     ControllerSpki,
@@ -25379,17 +25378,7 @@ impl AuthorityContext {
         let payload = BASE64.decode(payload_base64).map_err(|error| {
             controller_signature_rejection(ControllerSignatureRejectionCode::PayloadEncoding, error)
         })?;
-        // docs/chaos-suite-design.md L793 caps the decoded payload at 192 KiB. Today this guard
-        // cannot fire: the catalog caps the whole envelope at 192 KiB too (MAX_SIGNED_ARTIFACT_BYTES),
-        // and base64 makes the payload a third larger inside it, so the parse above refuses any
-        // envelope whose payload could exceed 192 KiB. It stays as the L793 rule itself, so the
-        // limit still holds if the envelope cap is raised to admit a full 192 KiB payload.
-        if payload.len() > 192 * 1024 {
-            return Err(controller_signature_rejection(
-                ControllerSignatureRejectionCode::PayloadCap,
-                "payload exceeds 192 KiB",
-            ));
-        }
+        // The envelope parser recursively enforces the payload's dedicated catalog cap class.
         let payload_sha256 = digest(&payload);
         if envelope["payloadSha256"] != payload_sha256 {
             return Err(controller_signature_rejection(
@@ -40390,6 +40379,40 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         }
     }
 
+    fn controller_test_action_at_size(target: usize) -> Vec<u8> {
+        let root = &test_catalog()["schemas"][V3Schema::ActionIdentity.version()]["schema"];
+        let mut value = sample_schema(&root["oneOf"][2], root, "controller-payload-cap");
+        fix_sample(&mut value);
+        value["actionId"] = json!("a");
+        // Raw publication contents exercise parser size only, not live receipt authority.
+        let mut raw_length = target * 3 / 4;
+        loop {
+            let raw = vec![b'x'; raw_length];
+            value["abortHandlerPlanIdentity"]["armT0PublicationReceipt"]["bundleBytes"] =
+                canonical_bytes_value(&raw);
+            let length = canonical(&value).len();
+            if length <= target {
+                value["actionId"] = json!("a".repeat(1 + target - length));
+                let bytes = canonical(&value);
+                assert_eq!(bytes.len(), target);
+                return bytes;
+            }
+            raw_length -= ((length - target) * 3).div_ceil(4).max(1);
+        }
+    }
+
+    #[test]
+    fn controller_signature_vector_accepts_exact_payload_cap() {
+        let fixture = authority_fixture("controller-payload-boundary");
+        let payload = controller_test_action_at_size(131_072);
+        let envelope = controller_test_envelope(&fixture.context, &payload);
+        assert!(canonical(&envelope).len() < 196_608);
+        fixture
+            .context
+            .controller_signed_action_identity(&canonical(&envelope))
+            .unwrap_or_else(|error| panic!("{error:?}"));
+    }
+
     #[test]
     fn controller_signature_vector_accepts_current_genesis_and_rotated_controller() {
         for rotated in [false, true] {
@@ -40530,9 +40553,19 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         e,
         p,
         {
-            let oversized = vec![b' '; 192 * 1024 + 1];
+            let oversized = controller_test_action_at_size(131_073);
             assert_eq!(e["payloadType"], "action-identity");
             e = controller_test_envelope(&f.context, &oversized);
+            assert!(canonical(&e).len() < 196_608);
+            let rejection = match f.context.controller_signed_action_identity(&canonical(&e)) {
+                Ok(_) => panic!("accepted oversized payload"),
+                Err(error) => error,
+            };
+            assert_eq!(
+                rejection.code,
+                ControllerSignatureRejectionCode::EnvelopeSchema
+            );
+            assert_eq!(rejection.detail, "v3 artifact exceeds exact inclusive cap");
             let _ = (&mut f, &p);
         }
     );
@@ -40632,7 +40665,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             .filter(|line| !line.is_empty())
             .map(|line| line.trim_end_matches(','))
             .collect();
-        assert_eq!(declared.len(), 12);
+        assert_eq!(declared.len(), 11);
         let method = production
             .split_once("    fn controller_signed_action_identity(")
             .unwrap()

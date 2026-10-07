@@ -808,6 +808,79 @@ function checkWitness(value: Record<string, unknown>): void {
   validateVersionedDocument(value, "chaos.aimock-witness/v3");
   parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(value)), "chaos.aimock-witness/v3");
 }
+// This deliberately exercises parser size, not the authority of the embedded publication receipt.
+function actionAtCanonicalSize(target: number): Buffer {
+  const root = schema("chaos.action-identity/v3");
+  const value = fixSemantics(sample((root.oneOf as Record<string, unknown>[])[2]!, root, "payload-cap")) as Record<string, unknown>;
+  bindPriorEpisodeReceiptsForTest(value);
+  value.actionId = "a";
+  const plan = value.abortHandlerPlanIdentity as Record<string, unknown>;
+  const receipt = plan.armT0PublicationReceipt as Record<string, unknown>;
+  const bundleBytes = receipt.bundleBytes as Record<string, unknown>;
+  let rawLength = Math.floor(target * 3 / 4);
+  for (;;) {
+    const raw = Buffer.alloc(rawLength, "x");
+    Object.assign(bundleBytes, { bytesBase64: raw.toString("base64"), byteLength: String(raw.length), sha256: sha(raw) });
+    fixSemantics(value);
+    const length = Buffer.byteLength(canonicalAimockV3Json(value));
+    if (length <= target) {
+      value.actionId = "a".repeat(1 + target - length);
+      const bytes = Buffer.from(canonicalAimockV3Json(value));
+      expect(bytes.length).toBe(target);
+      return bytes;
+    }
+    rawLength -= Math.max(1, Math.ceil((length - target) * 3 / 4));
+  }
+}
+
+describe("signed control payload caps", () => {
+  test("action standalone accepts 131072 and refuses 131073 at the payload cap", () => {
+    expect(() => parseChaosAimockV3ArtifactForParity(actionAtCanonicalSize(131072), "chaos.action-identity/v3")).not.toThrow();
+    expect(() => parseChaosAimockV3ArtifactForParity(actionAtCanonicalSize(131073), "chaos.action-identity/v3")).toThrow("exact inclusive cap exceeded");
+  });
+  test("signed action envelope accepts 131072 and refuses 131073 with a one-character key ID", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" });
+    for (const keyId of ["a", "a".repeat(256)]) {
+      const keys: SuppliedPublicKeyVector = { schemaVersion: "chaos.offline.aimock-supplied-public-keys/v1", tag: "SuppliedPublicKeyVector", items: [{ schemaVersion: "chaos.offline.aimock-supplied-public-key/v1", tag: "SuppliedPublicKey", role: "controller", keyId, spkiSha256: sha(spki), publicKeyBase64: spki.subarray(-32).toString("base64") }] };
+      for (const size of [131072, 131073]) {
+        const payload = actionAtCanonicalSize(size);
+        const unsigned = { schemaVersion: "chaos.signed-control-envelope/v3", protocolVersion: 3, payloadType: "action-identity", signerRole: "controller", signerKeyId: keyId, signerSpkiSha256: sha(spki), payloadBase64: payload.toString("base64"), payloadSha256: sha(payload) };
+        const envelope = Buffer.from(canonicalAimockV3Json({ ...unsigned, signatureBase64: sign(null, signedControlPreimageV3ForParity(unsigned, payload), privateKey).toString("base64") }));
+        expect(envelope.length).toBeLessThan(196608);
+        const check = () => verifySignedControlEnvelopeV3AgainstSuppliedKeys(envelope, "chaos.action-identity/v3", keys);
+        if (size === 131072) expect(check, `key ID length ${keyId.length}`).not.toThrow();
+        else expect(check).toThrow("exact inclusive cap exceeded");
+      }
+    }
+  });
+  for (const version of ["chaos.aimock-witness/v3", "chaos.aimock-freshness-lease/v3"] as const) {
+    test(`${version} standalone cap stage accepts 131072 and refuses 131073 before schema validation`, () => {
+      const root = schema(version);
+      const value = fixSemantics(sample(root, root, "cap-stage")) as Record<string, unknown>;
+      value.volumeHandle = "";
+      const baseLength = Buffer.byteLength(canonicalAimockV3Json(value));
+      for (const size of [131072, 131073]) {
+        value.volumeHandle = "x".repeat(size - baseLength);
+        const bytes = Buffer.from(canonicalAimockV3Json(value));
+        expect(bytes.length).toBe(size);
+        // Closed witness/lease schemas cannot reach this cap: boundary passes only the size stage.
+        const check = () => parseChaosAimockV3ArtifactForParity(bytes, version);
+        if (size === 131072) expect(check).toThrow("validation failed");
+        else expect(check).toThrow("exact inclusive cap exceeded");
+      }
+    });
+  }
+  test("whole envelope cap remains exactly 196608 inclusive", () => {
+    expect(CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes).toBe(196608);
+    enforceChaosAimockV3CapForParity(196608, CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes);
+    expect(() => enforceChaosAimockV3CapForParity(196609, CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes)).toThrow("exact inclusive cap exceeded");
+    // An outer document of this size cannot carry a valid capped payload; pin parser cap ordering.
+    const bytes = Buffer.alloc(196608, "x");
+    expect(() => parseChaosAimockV3ArtifactForParity(bytes, "chaos.signed-control-envelope/v3")).toThrow("JSON");
+    expect(() => parseChaosAimockV3ArtifactForParity(Buffer.alloc(196609, "x"), "chaos.signed-control-envelope/v3")).toThrow("exact inclusive cap exceeded");
+  });
+});
 describe("witness bound client", () => {
   test("witness ArmLatch refuses null boundClient", () => {
     const value = witnessForOperation("ArmLatch");
@@ -867,4 +940,26 @@ test("witness maximum canonical size includes the ArmLatch bound client", () => 
   });
   console.log(`witness canonical maxima: ArmLatch=${sizes[0]}, ReleaseLatch=${sizes[1]}`);
   expect(sizes).toEqual([6893, 5296]);
+});
+
+test("freshness lease valid maximum canonical size is 5161 bytes", () => {
+  const root = schema("chaos.aimock-freshness-lease/v3");
+  function maximum(node: Record<string, unknown>): unknown {
+    if (typeof node.$ref === "string") return maximum(resolve(root, node.$ref));
+    if ("const" in node) return node.const;
+    if (Array.isArray(node.anyOf)) return maximum(node.anyOf[0] as Record<string, unknown>);
+    if (node.type === "object") return Object.fromEntries(Object.entries(node.properties as Record<string, Record<string, unknown>>).map(([key, child]) => [key, maximum(child)]));
+    if (node.type === "integer") return node.maximum;
+    if (node.type === "string") {
+      if (node.maxLength === 512) return "\u0000".repeat(512);
+      if (node.maxLength === 20) return "18446744073709551615";
+      return "a".repeat(Number(node.maxLength));
+    }
+    throw new Error(`unsupported maximum node ${JSON.stringify(node)}`);
+  }
+  const value = maximum(root) as Record<string, unknown>;
+  value.notBefore = "10000000000000000000";
+  const bytes = Buffer.from(canonicalAimockV3Json(value));
+  expect(bytes.length).toBe(5161);
+  expect(() => parseChaosAimockV3ArtifactForParity(bytes, "chaos.aimock-freshness-lease/v3")).not.toThrow();
 });

@@ -1255,6 +1255,7 @@ fn all_features_public_api_has_no_destructive_partial_write_or_fault_hook() {
 fn exact_caps_accept_boundary_and_reject_plus_one() {
     for class in [
         V3CapClass::SignedArtifact,
+        V3CapClass::SignedControlPayload,
         V3CapClass::ControlRequest,
         V3CapClass::CommandBundle,
         V3CapClass::TransactionFrame,
@@ -1276,6 +1277,201 @@ fn exact_caps_accept_boundary_and_reject_plus_one() {
         let limit = class.inclusive_limit();
         assert!(enforce_v3_cap_for_testing(class, &vec![0; limit]).is_ok());
         assert!(enforce_v3_cap_for_testing(class, &vec![0; limit + 1]).is_err());
+    }
+}
+
+// Size-only construction: these publication bytes are not an authority-valid Arm receipt.
+fn action_at_canonical_size(target: usize) -> Vec<u8> {
+    let root = schema_root(V3Schema::ActionIdentity);
+    let mut value = sample(&root["oneOf"][2], &root, "payload-cap");
+    fix_semantics(&mut value);
+    bind_prior_episode_receipts_for_test(&mut value);
+    value["actionId"] = json!("a");
+    let mut raw_length = target * 3 / 4;
+    loop {
+        let raw = vec![b'x'; raw_length];
+        let bytes =
+            &mut value["abortHandlerPlanIdentity"]["armT0PublicationReceipt"]["bundleBytes"];
+        bytes["bytesBase64"] = json!(BASE64.encode(&raw));
+        bytes["byteLength"] = json!(raw.len().to_string());
+        bytes["sha256"] = json!(digest(&raw));
+        fix_semantics(&mut value);
+        let length = canonical(&value).len();
+        if length <= target {
+            value["actionId"] = json!("a".repeat(1 + target - length));
+            let bytes = canonical(&value);
+            assert_eq!(bytes.len(), target);
+            return bytes;
+        }
+        raw_length -= ((length - target) * 3).div_ceil(4).max(1);
+    }
+}
+
+#[test]
+fn action_standalone_accepts_131072_and_refuses_131073_at_payload_cap() {
+    parse_v3_artifact_for_parity(&action_at_canonical_size(131_072), V3Schema::ActionIdentity)
+        .expect("exact payload boundary");
+    let error =
+        parse_v3_artifact_for_parity(&action_at_canonical_size(131_073), V3Schema::ActionIdentity)
+            .unwrap_err();
+    assert_eq!(error.to_string(), "v3 artifact exceeds exact inclusive cap");
+}
+
+#[test]
+fn signed_action_envelope_accepts_131072_and_refuses_131073_with_short_and_max_key_ids() {
+    let signing = SigningKey::from_bytes(&[42; 32]);
+    let raw = signing.verifying_key().to_bytes();
+    let mut spki = hex::decode("302a300506032b6570032100").unwrap();
+    spki.extend_from_slice(&raw);
+    for key_id in ["a".to_owned(), "a".repeat(256)] {
+        let keys = SuppliedPublicKeyVector {
+            schema_version: "chaos.offline.aimock-supplied-public-keys/v1".to_owned(),
+            tag: "SuppliedPublicKeyVector".to_owned(),
+            items: vec![SuppliedPublicKey {
+                schema_version: "chaos.offline.aimock-supplied-public-key/v1".to_owned(),
+                tag: "SuppliedPublicKey".to_owned(),
+                role: "controller".to_owned(),
+                key_id: key_id.clone(),
+                spki_sha256: digest(&spki),
+                public_key_base64: BASE64.encode(raw),
+            }],
+        };
+        for size in [131_072, 131_073] {
+            let payload = action_at_canonical_size(size);
+            let mut envelope = json!({"schemaVersion":"chaos.signed-control-envelope/v3","protocolVersion":3,"payloadType":"action-identity","signerRole":"controller","signerKeyId":key_id,"signerSpkiSha256":digest(&spki),"payloadBase64":BASE64.encode(&payload),"payloadSha256":digest(&payload)});
+            let preimage =
+                chaos_wire::aimock_v3::signed_control_preimage_v3(&envelope, &payload).unwrap();
+            envelope["signatureBase64"] = json!(BASE64.encode(signing.sign(&preimage).to_bytes()));
+            let bytes = canonical(&envelope);
+            assert!(bytes.len() < 196_608);
+            let result = verify_signed_control_envelope_v3_against_supplied_keys(
+                &bytes,
+                V3Schema::ActionIdentity,
+                &keys,
+            );
+            if size == 131_072 {
+                assert!(result.is_ok(), "{result:?}");
+            } else {
+                assert_eq!(
+                    result.unwrap_err().to_string(),
+                    "v3 artifact exceeds exact inclusive cap"
+                );
+            }
+        }
+    }
+}
+
+fn check_unreachable_payload_cap_stage(schema: V3Schema) {
+    let root = schema_root(schema);
+    let mut value = sample(&root, &root, "cap-stage");
+    fix_semantics(&mut value);
+    value["volumeHandle"] = json!("");
+    let base_length = canonical(&value).len();
+    for size in [131_072, 131_073] {
+        value["volumeHandle"] = json!("x".repeat(size - base_length));
+        let bytes = canonical(&value);
+        assert_eq!(bytes.len(), size);
+        // These closed schemas cannot attain the cap; only the size stage accepts the boundary.
+        let error = parse_v3_artifact_for_parity(&bytes, schema).unwrap_err();
+        if size == 131_072 {
+            assert!(
+                error
+                    .to_string()
+                    .starts_with("strict v3 schema validation failed:"),
+                "{}",
+                error.to_string()
+            );
+        } else {
+            assert_eq!(error.to_string(), "v3 artifact exceeds exact inclusive cap");
+        }
+    }
+}
+#[test]
+fn witness_cap_stage_accepts_131072_and_refuses_131073_before_schema_validation() {
+    check_unreachable_payload_cap_stage(V3Schema::AimockWitness);
+}
+#[test]
+fn lease_cap_stage_accepts_131072_and_refuses_131073_before_schema_validation() {
+    check_unreachable_payload_cap_stage(V3Schema::AimockFreshnessLease);
+}
+#[test]
+fn whole_envelope_cap_remains_196608_inclusive() {
+    assert_eq!(V3CapClass::SignedArtifact.inclusive_limit(), 196_608);
+    enforce_v3_cap_for_testing(V3CapClass::SignedArtifact, &vec![b'x'; 196_608]).unwrap();
+    assert!(enforce_v3_cap_for_testing(V3CapClass::SignedArtifact, &vec![b'x'; 196_609]).is_err());
+    let boundary =
+        parse_v3_artifact_for_parity(&vec![b'x'; 196_608], V3Schema::SignedControlEnvelope)
+            .unwrap_err();
+    assert_ne!(
+        boundary.to_string(),
+        "v3 artifact exceeds exact inclusive cap"
+    );
+    let excess =
+        parse_v3_artifact_for_parity(&vec![b'x'; 196_609], V3Schema::SignedControlEnvelope)
+            .unwrap_err();
+    assert_eq!(
+        excess.to_string(),
+        "v3 artifact exceeds exact inclusive cap"
+    );
+}
+
+fn maximum_bounded_payload(node: &Value, root: &Value) -> Value {
+    if let Some(reference) = node["$ref"].as_str() {
+        return maximum_bounded_payload(resolve(root, reference), root);
+    }
+    if let Some(value) = node.get("const") {
+        return value.clone();
+    }
+    if let Some(variants) = node["enum"].as_array() {
+        return variants
+            .iter()
+            .max_by_key(|value| value.as_str().unwrap().len())
+            .unwrap()
+            .clone();
+    }
+    if node["anyOf"].is_array() {
+        return maximum_bounded_payload(&node["anyOf"][0], root);
+    }
+    match node["type"].as_str().unwrap() {
+        "object" => Value::Object(
+            node["properties"]
+                .as_object()
+                .unwrap()
+                .iter()
+                .map(|(key, child)| (key.clone(), maximum_bounded_payload(child, root)))
+                .collect(),
+        ),
+        "integer" => node["maximum"].clone(),
+        "null" => Value::Null,
+        "string" => match node["maxLength"].as_u64().unwrap() {
+            512 => json!("\0".repeat(512)),
+            20 => json!("18446744073709551615"),
+            length => json!("a".repeat(length as usize)),
+        },
+        other => panic!("unsupported maximum type {other}"),
+    }
+}
+#[test]
+fn witness_and_lease_valid_maxima_are_6893_and_5161_bytes() {
+    for (schema, expected) in [
+        (V3Schema::AimockWitness, 6893),
+        (V3Schema::AimockFreshnessLease, 5161),
+    ] {
+        let root = schema_root(schema);
+        let mut value = maximum_bounded_payload(
+            if schema == V3Schema::AimockWitness {
+                &root["oneOf"][0]
+            } else {
+                &root
+            },
+            &root,
+        );
+        if schema == V3Schema::AimockFreshnessLease {
+            value["notBefore"] = json!("10000000000000000000");
+        }
+        let bytes = canonical(&value);
+        assert_eq!(bytes.len(), expected, "{}", schema.version());
+        parse_v3_artifact_for_parity(&bytes, schema).expect("valid maximum");
     }
 }
 #[test]
