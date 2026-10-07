@@ -1468,6 +1468,115 @@ function validateRepairIntent(object: Record<string, unknown>): void {
   }
 }
 
+function freezePayloadMap<
+  T extends Record<string, readonly [string, string, string]>,
+>(map: T): Readonly<T> {
+  for (const payload of Object.values(map)) Object.freeze(payload);
+  return Object.freeze(map);
+}
+
+// Keep the validator's closed unions visible for comparison with generated schemas.
+export const CHAOS_AIMOCK_V3_RUNNER_EVENT_PAYLOADS = freezePayloadMap({
+  FreshnessHead: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-freshness-head/v1",
+    "FreshnessHead",
+  ],
+  Revocation: [
+    "DualSignerEnvelope",
+    "chaos.aimock-revocation/v1",
+    "Revocation",
+  ],
+  VolumeEnrollmentHead: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-volume-enrollment-head/v1",
+    "VolumeEnrollmentHead",
+  ],
+  ReceiverSupersession: [
+    "DualSignerEnvelope",
+    "chaos.aimock-receiver-supersession/v1",
+    "ReceiverSupersession",
+  ],
+  ClientDeathAttested: [
+    "CanonicalPayload",
+    "chaos.aimock-client-death-attested/v1",
+    "ClientDeathAttested",
+  ],
+  ClientReplacementEligibility: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-client-replacement-eligibility/v1",
+    "ClientReplacementEligibility",
+  ],
+  GenesisNoPriorEnrollment: [
+    "DualSignerEnvelope",
+    "chaos.aimock-no-prior-enrollment/v1",
+    "NoPriorEnrollment",
+  ],
+  ReceiverEnrollment: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-receiver-enrollment/v1",
+    "ReceiverEnrollment",
+  ],
+  ProcessActivation: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-process-activation/v1",
+    "ProcessActivation",
+  ],
+} as const);
+
+export const CHAOS_AIMOCK_V3_AUTHORITY_RECORD_PAYLOADS = freezePayloadMap({
+  NoPriorEnrollment: [
+    "DualSignerEnvelope",
+    "chaos.aimock-no-prior-enrollment/v1",
+    "NoPriorEnrollment",
+  ],
+  ReceiverSuperseded: [
+    "DualSignerEnvelope",
+    "chaos.aimock-receiver-supersession/v1",
+    "ReceiverSupersession",
+  ],
+  ReceiverEnrollment: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-receiver-enrollment/v1",
+    "ReceiverEnrollment",
+  ],
+  StoreReplayHeadReceipt: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-store-replay-head-receipt/v1",
+    "StoreReplayHeadReceipt",
+  ],
+  VolumeEnrollmentHeadAcknowledged: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-volume-enrollment-head/v1",
+    "VolumeEnrollmentHead",
+  ],
+  ProcessActivation: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-process-activation/v1",
+    "ProcessActivation",
+  ],
+  FreshnessHead: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-freshness-head/v1",
+    "FreshnessHead",
+  ],
+  Revocation: [
+    "DualSignerEnvelope",
+    "chaos.aimock-revocation/v1",
+    "Revocation",
+  ],
+  SafePrefixRecoveryCompleted: [
+    "CanonicalPayload",
+    "chaos.aimock-safe-prefix-recovery-completed/v1",
+    "SafePrefixRecoveryCompleted",
+  ],
+  AuthorityReadiness: [
+    "SingleSignerEnvelope",
+    "chaos.aimock-authority-readiness/v1",
+    "AuthorityReadiness",
+  ],
+} as const);
+
 function schemaSemantics(
   value: unknown,
   schema: ChaosAimockV3SchemaVersion,
@@ -1496,7 +1605,7 @@ function schemaSemantics(
   }
   const assertMap = (
     key: string,
-    map: Record<string, readonly [string, string, string]>,
+    map: Readonly<Record<string, readonly [string, string, string]>>,
   ) => {
     const expected = map[String(object[key])];
     if (
@@ -1539,91 +1648,9 @@ function schemaSemantics(
       ],
     });
   else if (schema === "chaos.aimock-runner-event/v1")
-    assertMap("eventKind", {
-      FreshnessHead: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-freshness-head/v1",
-        "FreshnessHead",
-      ],
-      Revocation: [
-        "DualSignerEnvelope",
-        "chaos.aimock-revocation/v1",
-        "Revocation",
-      ],
-      VolumeEnrollmentHead: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-volume-enrollment-head/v1",
-        "VolumeEnrollmentHead",
-      ],
-      ReceiverSupersession: [
-        "DualSignerEnvelope",
-        "chaos.aimock-receiver-supersession/v1",
-        "ReceiverSupersession",
-      ],
-      ClientDeathAttested: [
-        "CanonicalPayload",
-        "chaos.aimock-client-death-attested/v1",
-        "ClientDeathAttested",
-      ],
-      ClientReplacementEligibility: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-client-replacement-eligibility/v1",
-        "ClientReplacementEligibility",
-      ],
-    });
+    assertMap("eventKind", CHAOS_AIMOCK_V3_RUNNER_EVENT_PAYLOADS);
   else if (schema === "chaos.aimock-authority-record/v1")
-    assertMap("recordKind", {
-      NoPriorEnrollment: [
-        "DualSignerEnvelope",
-        "chaos.aimock-no-prior-enrollment/v1",
-        "NoPriorEnrollment",
-      ],
-      ReceiverSuperseded: [
-        "DualSignerEnvelope",
-        "chaos.aimock-receiver-supersession/v1",
-        "ReceiverSupersession",
-      ],
-      ReceiverEnrollment: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-receiver-enrollment/v1",
-        "ReceiverEnrollment",
-      ],
-      StoreReplayHeadReceipt: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-store-replay-head-receipt/v1",
-        "StoreReplayHeadReceipt",
-      ],
-      VolumeEnrollmentHeadAcknowledged: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-volume-enrollment-head/v1",
-        "VolumeEnrollmentHead",
-      ],
-      ProcessActivation: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-process-activation/v1",
-        "ProcessActivation",
-      ],
-      FreshnessHead: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-freshness-head/v1",
-        "FreshnessHead",
-      ],
-      Revocation: [
-        "DualSignerEnvelope",
-        "chaos.aimock-revocation/v1",
-        "Revocation",
-      ],
-      SafePrefixRecoveryCompleted: [
-        "CanonicalPayload",
-        "chaos.aimock-safe-prefix-recovery-completed/v1",
-        "SafePrefixRecoveryCompleted",
-      ],
-      AuthorityReadiness: [
-        "SingleSignerEnvelope",
-        "chaos.aimock-authority-readiness/v1",
-        "AuthorityReadiness",
-      ],
-    });
+    assertMap("recordKind", CHAOS_AIMOCK_V3_AUTHORITY_RECORD_PAYLOADS);
   else if (schema === "chaos.aimock-historical-recovery-reconciled/v1")
     validateHistoricalReconciliation(object);
   else if (schema === "chaos.aimock-recovery-plan/v1")
