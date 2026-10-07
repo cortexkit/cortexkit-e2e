@@ -88,19 +88,21 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
 
   const broca = brocaContract();
   const resolved = [
-    [subcCoreBin(), sources.subc, "ck-subc"],
+    [subcCoreBin(), sources.subc, "ckdev-subc"],
     [ckBin(), sources.ck, "ck"],
     [aftBin(), sources.aft, "aft"],
     [broca.runBin, sources.brocaRun, "broca-run"],
-    [broca.moduleBin, sources.brocaModule, "ck-broca"],
+    [broca.moduleBin, sources.brocaModule, "ckdev-broca"],
     [broca.sessionBin, sources.brocaSession, "broca-session"],
-    [synapseBin(), sources.synapse, "ck-synapse"],
-    [synapseLlamaWorkerBin(), sources.llama, "ck-synapse-worker-llama"],
-    [callosumBin(), sources.callosum, "ck-callosum"],
+    [synapseBin(), sources.synapse, "ckdev-synapse"],
+    [synapseLlamaWorkerBin(), sources.llama, "ckdev-synapse-worker-llama"],
+    [callosumBin(), sources.callosum, "ckdev-callosum"],
   ] as const;
 
   for (const [snapshot, source, expectedName] of resolved) {
     expect(snapshot).not.toBe(source);
+    // Fleet naming rule: only placed production binaries run under a `ck-` name.
+    expect(basename(snapshot)).not.toMatch(/^ck-/);
     expect(basename(snapshot)).toBe(expectedName);
     expect(lstatSync(snapshot).nlink).toBe(1);
     expect(lstatSync(snapshot).mode & 0o111).not.toBe(0);
@@ -225,7 +227,7 @@ test("pinning leaves no staging files behind", () => {
   // occupied to the sweep.
   const entries = readdirSync(dirname(pinnedPath));
   expect(entries.filter((entry) => entry.startsWith(".staging-"))).toHaveLength(0);
-  expect(entries).toEqual(["ck-subc"]);
+  expect(entries).toEqual(["ckdev-subc"]);
   expect(lstatSync(pinnedPath).nlink).toBe(1);
   expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(1);
 });

@@ -223,6 +223,20 @@ function sweepPinCacheOnce(root: string): void {
  * of the race keeps the winner's inode (linkSync fails with EEXIST, which is the
  * success path, not an error).
  */
+// Fleet rule: an executable named `ck-<name>` is a production binary placed in
+// ~/.local/share/cortexkit/bin, so Activity Monitor, `ps` and the fleet's process
+// sentinel can tell the live fleet from test copies. Every snapshot this harness
+// runs is a test copy, so a `ck-` name is published as `ckdev-<name>`. Modules are
+// launched by path, so the file name doesn't change what runs.
+export function devExecutableName(name: string): string {
+  return name.startsWith("ck-") ? `ckdev-${name.slice("ck-".length)}` : name;
+}
+
+/** Snapshot a binary a test resolves itself; the same copy, cache and naming as the resolvers here. */
+export function pinnedTestBinary(src: string, name: string): string {
+  return pin(src, name);
+}
+
 function pin(src: string, name: string): string {
   if (!existsSync(src)) return src; // caller checks existence + skips
   const source = resolve(src);
@@ -241,7 +255,7 @@ function pin(src: string, name: string): string {
   const root = pinCacheRoot();
   sweepPinCacheOnce(root);
   const destinationDir = join(root, digest.slice(0, 16));
-  const destination = join(destinationDir, name);
+  const destination = join(destinationDir, devExecutableName(name));
 
   if (existsSync(destination)) {
     // Cache hit: this inode has been executed before, so it is already assessed.

@@ -32,14 +32,17 @@ import { join } from "node:path";
 
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
-import { aftBin, brocaContract } from "../src/bin.js";
+import { aftBin, brocaContract, pinnedTestBinary } from "../src/bin.js";
 import { requiredBinsAvailable } from './helpers/required-bins.js';
 import { settleCleanup } from './helpers/cleanup.js';
 import { stripSupervisedIdentity } from "../src/supervised-identity.js";
 
-const MC_MODULE =
-  process.env.MC_MODULE_BIN ??
-  join(homedir(), "Work/Projects/CortexKit/magic-context/target/release/ck-mc");
+// Run through the harness's snapshot so the module runs as `ckdev-mc`, not under the
+// production `ck-mc` name (src/bin.ts devExecutableName).
+const MC_MODULE = pinnedTestBinary(
+  process.env.MC_MODULE_BIN ?? join(homedir(), "Work/Projects/CortexKit/magic-context/target/release/ck-mc"),
+  "ck-mc",
+);
 // The magic-context checkout: a `magic-context` directory next to this repository's root, which
 // is where both a local CortexKit workspace and CI's sibling checkouts put it. MC_CHECKOUT overrides.
 const MC_CHECKOUT = process.env.MC_CHECKOUT ?? join(import.meta.dir, "..", "..", "magic-context");
