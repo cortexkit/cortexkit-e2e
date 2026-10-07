@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { describe, expect, test } from "bun:test";
 import Ajv from "ajv";
 import { CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS, CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES, CHAOS_AIMOCK_V3_ENCODED_FIELDS, CHAOS_AIMOCK_V3_SCHEMA_FILES, MAX_PRE_RECOVERY_EMBEDDED_INVENTORY_BYTES, MAX_PRE_RECOVERY_INVENTORY_CONTENT_SCAN_BYTES, type ChaosAimockV3DomainSeparationId, type ChaosAimockV3SchemaVersion } from "../../src/chaos/aimock-v3-schema-registry.generated.js";
-import { CHAOS_AIMOCK_V3_LIMITS, PreRecoveryEmbeddedInventoryCapError, PreRecoveryInventoryContentScanBudgetForParity, PreRecoveryInventoryContentScanCapError, buildPreRecoveryJournalInventoryRootForParity, buildPreRecoveryPhysicalInventoryRootForParity, canonicalAimockV3Json, enforceChaosAimockV3CapForParity, enforcePreRecoveryEmbeddedInventoryCapForParity, inspectCryptographicallyVerifiedAgainstSuppliedKeys, parseChaosAimockV3ArtifactForParity, signedControlPreimageV3ForParity, validateChaosAimockV3CommandFamilyForParity, validatePreRecoveryInventoryRootPreimageForParity, verifyClientDeathAttestedAgainstSuppliedKeys, verifyClientDeathEnvelopeSignedAgainstSuppliedKeys, verifyClientReplacementEligibilityAgainstSuppliedKeys, verifyDualSignerEnvelopeAgainstSuppliedKeys, verifySignedControlEnvelopeV3AgainstSuppliedKeys, verifySingleSignerEnvelopeAgainstSuppliedKeys, type CryptographicallyVerifiedAgainstSuppliedKeys, type PreRecoveryInventoryScopeForParity, type SuppliedPublicKeyVector } from "../../src/chaos/aimock-authority-v3.js";
+import { CHAOS_AIMOCK_V3_AUTHORITY_RECORD_PAYLOADS, CHAOS_AIMOCK_V3_RUNNER_EVENT_PAYLOADS, CHAOS_AIMOCK_V3_LIMITS, PreRecoveryEmbeddedInventoryCapError, PreRecoveryInventoryContentScanBudgetForParity, PreRecoveryInventoryContentScanCapError, buildPreRecoveryJournalInventoryRootForParity, buildPreRecoveryPhysicalInventoryRootForParity, canonicalAimockV3Json, enforceChaosAimockV3CapForParity, enforcePreRecoveryEmbeddedInventoryCapForParity, inspectCryptographicallyVerifiedAgainstSuppliedKeys, parseChaosAimockV3ArtifactForParity, signedControlPreimageV3ForParity, validateChaosAimockV3CommandFamilyForParity, validatePreRecoveryInventoryRootPreimageForParity, verifyClientDeathAttestedAgainstSuppliedKeys, verifyClientDeathEnvelopeSignedAgainstSuppliedKeys, verifyClientReplacementEligibilityAgainstSuppliedKeys, verifyDualSignerEnvelopeAgainstSuppliedKeys, verifySignedControlEnvelopeV3AgainstSuppliedKeys, verifySingleSignerEnvelopeAgainstSuppliedKeys, type CryptographicallyVerifiedAgainstSuppliedKeys, type PreRecoveryInventoryScopeForParity, type SuppliedPublicKeyVector } from "../../src/chaos/aimock-authority-v3.js";
 import { validateVersionedDocument } from "../../src/chaos/schema.js";
 type OfflineTokenHasAuthority=CryptographicallyVerifiedAgainstSuppliedKeys extends {authority:unknown}?true:false;
 const sha=(bytes:Uint8Array)=>createHash("sha256").update(bytes).digest("hex");const domainDigest=(id:ChaosAimockV3DomainSeparationId,value:unknown)=>{const row=CHAOS_AIMOCK_V3_DOMAIN_SEPARATIONS.find(candidate=>candidate.id===id)!;const bytes=Buffer.from(canonicalAimockV3Json(value)),length=Buffer.alloc(row.lengthEncoding==="U32BE"?4:8);if(row.lengthEncoding==="U32BE")length.writeUInt32BE(bytes.byteLength);else length.writeBigUInt64BE(BigInt(bytes.byteLength));return sha(Buffer.concat([Buffer.from(row.value),Buffer.from([0]),length,bytes]));};
@@ -17,6 +17,14 @@ function fixSemantics(value:unknown):unknown{if(Array.isArray(value)){value.forE
 function bindPriorEpisodeReceiptsForTest(value:unknown):void{if(Array.isArray(value)){value.forEach(bindPriorEpisodeReceiptsForTest);return;}if(value===null||typeof value!=="object")return;const object=value as Record<string,unknown>;if(object.tag==="PriorEpisodeCut"&&object.storeAppendReceipt!==null)(object.storeAppendReceipt as Record<string,unknown>).journalId="aimock-episodes.v3.jsonl";for(const child of Object.values(object))bindPriorEpisodeReceiptsForTest(child);for(const[field,child]of Object.entries(object)){if(!field.endsWith("Base64")||typeof child!=="string")continue;let expected:ChaosAimockV3SchemaVersion|undefined;try{expected=expectedInner(object,field);}catch{}if(!expected)continue;try{const inner=JSON.parse(Buffer.from(child,"base64").toString("utf8"));bindPriorEpisodeReceiptsForTest(inner);object[field]=Buffer.from(canonicalAimockV3Json(fixSemantics(inner))).toString("base64");}catch{}}}
 const artifactSchemas=(Object.keys(CHAOS_AIMOCK_V3_SCHEMA_FILES) as ChaosAimockV3SchemaVersion[]).filter(version=>!version.includes("test-only")&&!version.includes("production-actual")&&version!=="chaos.native-store-frame/v3");
 describe("complete aimock v3 authority wire",()=>{
+  test("runner event allowlist keys equal the generated eventKind enum", () => {
+    const properties = schema("chaos.aimock-runner-event/v1").properties as Record<string, { enum: string[] }>;
+    expect(Object.keys(CHAOS_AIMOCK_V3_RUNNER_EVENT_PAYLOADS).sort()).toEqual([...properties.eventKind!.enum].sort());
+  });
+  test("authority record allowlist keys equal the generated recordKind enum", () => {
+    const properties = schema("chaos.aimock-authority-record/v1").properties as Record<string, { enum: string[] }>;
+    expect(Object.keys(CHAOS_AIMOCK_V3_AUTHORITY_RECORD_PAYLOADS).sort()).toEqual([...properties.recordKind!.enum].sort());
+  });
  test("every frozen schema is top-level closed for missing and extra fields",()=>{for(const version of artifactSchemas){const root=schema(version);const value=fixSemantics(sample(root,root,version)) as Record<string,unknown>;expect(()=>validateVersionedDocument(value,version),version).not.toThrow();for(const field of Object.keys(value)){const changed={...value};delete changed[field];expect(()=>validateVersionedDocument(changed,version),`${version}.${field}`).toThrow();}expect(()=>validateVersionedDocument({...value,unexpected:true},version)).toThrow();}});
  test("every recovery nested union arm is exact and closed",()=>{const plan=schema("chaos.aimock-recovery-plan/v1"),intent=schema("chaos.aimock-repair-intent/v1"),inventory=schema("chaos.aimock-recovery-inventory/v1");for(const name of ["RecoveryTarget","RecoveryDisposition","RecoveryOperation","AuthorityPrerequisiteEvidence","PreRecoveryInventoryRootPreimage","InventoryItem"]){const root=name==="RecoveryOperation"?intent:name==="InventoryItem"?inventory:plan;const definition=(root.$defs as Record<string,Record<string,unknown>>)[name]!;const validator=new Ajv({strict:true,allErrors:true}).compile({$schema:"http://json-schema.org/draft-07/schema#",$defs:root.$defs,$ref:`#/$defs/${name}`});for(const [index,arm] of (definition.oneOf as Record<string,unknown>[]).entries()){const value=fixSemantics(sample(arm,root,`${name}:${index}`)) as Record<string,unknown>;expect(validator(value),`${name} arm ${index}`).toBeTrue();for(const field of Object.keys(value)){const changed={...value};delete changed[field];expect(validator(changed),`${name} arm ${index} missing ${field}`).toBeFalse();}expect(validator({...value,unexpected:true}),`${name} arm ${index} extra`).toBeFalse();}}});
  test("generated normalized corpus is checked, closed, and contains the full frozen roster",()=>{const corpus=JSON.parse(readFileSync(new URL("../../fixtures/chaos-wire/aimock-authority.v3.normalized.json",import.meta.url),"utf8")) as Record<string,unknown>;expect(()=>validateVersionedDocument(corpus,"chaos.test-only.aimock-normalized-store-corpus/v1")).not.toThrow();const chain=corpus.chain as Array<Record<string,unknown>>,coverage=corpus.coverageManifest as Array<Record<string,unknown>>;expect(new Set(coverage.filter(entry=>entry.coverageClass==="Schema").map(entry=>entry.normativeSchemaVersion))).toEqual(new Set(artifactSchemas));for(const required of ["UnionArm","NullArm","ErrorArm","CauseArm","SignatureVector","CapBoundary","OrderingMutation"])expect(coverage.some(entry=>entry.coverageClass===required),required).toBeTrue();const fixed=corpus.fixedNonKernelInputs as Array<Record<string,unknown>>;expect(coverage.length).toBe(chain.length+fixed.length);expect(coverage.filter(entry=>entry.storage==="RealChain").length).toBe(chain.length);for(const row of coverage){if(row.storage==="RealChain"){const entry=chain.find(item=>item.appendOrdinal===row.appendOrdinal)!;expect(row.fixedInputIndex).toBeNull();expect(row.vectorSha256).toBe((entry.normalizedPayloadBytes as Record<string,unknown>).sha256);}else{const entry=fixed[Number(row.fixedInputIndex)];expect(row.appendOrdinal).toBeNull();expect(row.vectorName).toBe(entry!.inputName);expect(row.vectorSha256).toBe((entry!.exactBytes as Record<string,unknown>).sha256);}}expect(new Set(chain.map(entry=>entry.journalId))).toEqual(new Set(["aimock-authority.v1.jsonl","aimock-episodes.v3.jsonl","aimock-commands.v3.jsonl","aimock-audit.v3.jsonl"]));const projectedTexts=[JSON.stringify(corpus),...chain.map(entry=>Buffer.from(String((entry.normalizedPayloadBytes as Record<string,unknown>).bytesBase64),"base64").toString("utf8"))];for(const forbidden of ["device","inode","mtimeNs","ctimeNs","blocks","allocationUnit","nativeEvidence"])for(const text of projectedTexts)expect(text).not.toContain(`\"${forbidden}\"`);});
@@ -71,6 +79,78 @@ describe("complete aimock v3 authority wire",()=>{
  test("generated encoded-field metadata classifies every nested Base64 property exactly once",()=>{const declared=new Set<string>();const visit=(value:unknown):void=>{if(Array.isArray(value)){value.forEach(visit);return;}if(value===null||typeof value!=="object")return;const object=value as Record<string,unknown>,properties=object.properties as Record<string,unknown>|undefined;if(properties)for(const field of Object.keys(properties))if(field.endsWith("Base64"))declared.add(field);Object.values(object).forEach(visit);};for(const version of Object.keys(CHAOS_AIMOCK_V3_SCHEMA_FILES)as ChaosAimockV3SchemaVersion[])visit(schema(version));declared.add("publicKeyBase64");expect([...declared].sort()).toEqual(Object.keys(CHAOS_AIMOCK_V3_ENCODED_FIELDS).sort());const occurrences=new Set(CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES.map(entry=>`${entry.schemaVersion}:${entry.jsonPointer}`));expect(occurrences.size).toBe(CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES.length);for(const entry of CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES)expect(entry.classification as unknown).toEqual((CHAOS_AIMOCK_V3_ENCODED_FIELDS as Record<string,unknown>)[entry.field]);expect(()=>expectedInner({},"unknownBase64")).toThrow("unclassified");});
 });
 
+
+describe("runner lifecycle event mappings", () => {
+  // These tuples come from the wire contract, independently of the validator map.
+  const cases = [
+    {
+      eventKind: "GenesisNoPriorEnrollment",
+      payloadEncoding: "DualSignerEnvelope",
+      payloadSchemaVersion: "chaos.aimock-no-prior-enrollment/v1",
+      payloadTag: "NoPriorEnrollment",
+    },
+    {
+      eventKind: "ReceiverEnrollment",
+      payloadEncoding: "SingleSignerEnvelope",
+      payloadSchemaVersion: "chaos.aimock-receiver-enrollment/v1",
+      payloadTag: "ReceiverEnrollment",
+    },
+    {
+      eventKind: "ProcessActivation",
+      payloadEncoding: "SingleSignerEnvelope",
+      payloadSchemaVersion: "chaos.aimock-process-activation/v1",
+      payloadTag: "ProcessActivation",
+    },
+  ] as const;
+
+  const runnerEvent = (
+    row: (typeof cases)[number],
+    encoding: "CanonicalPayload" | "SingleSignerEnvelope" | "DualSignerEnvelope" = row.payloadEncoding,
+  ): Record<string, unknown> => {
+    const payloadRoot = schema(row.payloadSchemaVersion);
+    const payload = fixSemantics(sample(payloadRoot, payloadRoot, row.eventKind));
+    let bytes = Buffer.from(canonicalAimockV3Json(payload));
+    if (encoding !== "CanonicalPayload") {
+      const envelopeVersion = encoding === "DualSignerEnvelope"
+        ? "chaos.aimock-dual-signer-envelope/v1"
+        : "chaos.aimock-single-signer-envelope/v1";
+      const envelopeRoot = schema(envelopeVersion);
+      const envelope = sample(envelopeRoot, envelopeRoot, `${row.eventKind}:envelope`) as Record<string, unknown>;
+      Object.assign(envelope, {
+        innerPayloadSchemaVersion: row.payloadSchemaVersion,
+        innerPayloadTag: row.payloadTag,
+        payloadBase64: bytes.toString("base64"),
+      });
+      if (encoding === "SingleSignerEnvelope") envelope.signerRole = "host-witness";
+      bytes = Buffer.from(canonicalAimockV3Json(fixSemantics(envelope)));
+    }
+    const root = schema("chaos.aimock-runner-event/v1");
+    const event = sample(root, root, `${row.eventKind}:event`) as Record<string, unknown>;
+    Object.assign(event, row, {
+      payloadEncoding: encoding,
+      payloadBytesBase64: bytes.toString("base64"),
+      payloadByteLength: String(bytes.byteLength),
+      payloadSha256: sha(bytes),
+    });
+    return event;
+  };
+
+  for (const row of cases) {
+    test(`accepts ${row.eventKind} runner events`, () => {
+      const event = runnerEvent(row);
+      expect(() => parseChaosAimockV3ArtifactForParity(
+        Buffer.from(canonicalAimockV3Json(event)), "chaos.aimock-runner-event/v1",
+      )).not.toThrow();
+    });
+    test(`refuses ${row.eventKind} runner events with the wrong encoding`, () => {
+      // Keep the payload valid for the wrong encoding so only the allowlist rejects it.
+      const event = runnerEvent(row, "CanonicalPayload");
+      expect(() => parseChaosAimockV3ArtifactForParity(
+        Buffer.from(canonicalAimockV3Json(event)), "chaos.aimock-runner-event/v1",
+      )).toThrow("closed allowlist mapping drift");
+    });
+  }
+});
 
 describe("pre-recovery inventory root preimages", () => {
   const normalizedCorpus = () =>
@@ -728,6 +808,79 @@ function checkWitness(value: Record<string, unknown>): void {
   validateVersionedDocument(value, "chaos.aimock-witness/v3");
   parseChaosAimockV3ArtifactForParity(Buffer.from(canonicalAimockV3Json(value)), "chaos.aimock-witness/v3");
 }
+// This deliberately exercises parser size, not the authority of the embedded publication receipt.
+function actionAtCanonicalSize(target: number): Buffer {
+  const root = schema("chaos.action-identity/v3");
+  const value = fixSemantics(sample((root.oneOf as Record<string, unknown>[])[2]!, root, "payload-cap")) as Record<string, unknown>;
+  bindPriorEpisodeReceiptsForTest(value);
+  value.actionId = "a";
+  const plan = value.abortHandlerPlanIdentity as Record<string, unknown>;
+  const receipt = plan.armT0PublicationReceipt as Record<string, unknown>;
+  const bundleBytes = receipt.bundleBytes as Record<string, unknown>;
+  let rawLength = Math.floor(target * 3 / 4);
+  for (;;) {
+    const raw = Buffer.alloc(rawLength, "x");
+    Object.assign(bundleBytes, { bytesBase64: raw.toString("base64"), byteLength: String(raw.length), sha256: sha(raw) });
+    fixSemantics(value);
+    const length = Buffer.byteLength(canonicalAimockV3Json(value));
+    if (length <= target) {
+      value.actionId = "a".repeat(1 + target - length);
+      const bytes = Buffer.from(canonicalAimockV3Json(value));
+      expect(bytes.length).toBe(target);
+      return bytes;
+    }
+    rawLength -= Math.max(1, Math.ceil((length - target) * 3 / 4));
+  }
+}
+
+describe("signed control payload caps", () => {
+  test("action standalone accepts 131072 and refuses 131073 at the payload cap", () => {
+    expect(() => parseChaosAimockV3ArtifactForParity(actionAtCanonicalSize(131072), "chaos.action-identity/v3")).not.toThrow();
+    expect(() => parseChaosAimockV3ArtifactForParity(actionAtCanonicalSize(131073), "chaos.action-identity/v3")).toThrow("exact inclusive cap exceeded");
+  });
+  test("signed action envelope accepts 131072 and refuses 131073 with one- and 256-character key IDs", () => {
+    const { privateKey, publicKey } = generateKeyPairSync("ed25519");
+    const spki = publicKey.export({ format: "der", type: "spki" });
+    for (const keyId of ["a", "a".repeat(256)]) {
+      const keys: SuppliedPublicKeyVector = { schemaVersion: "chaos.offline.aimock-supplied-public-keys/v1", tag: "SuppliedPublicKeyVector", items: [{ schemaVersion: "chaos.offline.aimock-supplied-public-key/v1", tag: "SuppliedPublicKey", role: "controller", keyId, spkiSha256: sha(spki), publicKeyBase64: spki.subarray(-32).toString("base64") }] };
+      for (const size of [131072, 131073]) {
+        const payload = actionAtCanonicalSize(size);
+        const unsigned = { schemaVersion: "chaos.signed-control-envelope/v3", protocolVersion: 3, payloadType: "action-identity", signerRole: "controller", signerKeyId: keyId, signerSpkiSha256: sha(spki), payloadBase64: payload.toString("base64"), payloadSha256: sha(payload) };
+        const envelope = Buffer.from(canonicalAimockV3Json({ ...unsigned, signatureBase64: sign(null, signedControlPreimageV3ForParity(unsigned, payload), privateKey).toString("base64") }));
+        expect(envelope.length).toBeLessThan(196608);
+        const check = () => verifySignedControlEnvelopeV3AgainstSuppliedKeys(envelope, "chaos.action-identity/v3", keys);
+        if (size === 131072) expect(check, `key ID length ${keyId.length}`).not.toThrow();
+        else expect(check).toThrow("exact inclusive cap exceeded");
+      }
+    }
+  });
+  for (const version of ["chaos.aimock-witness/v3", "chaos.aimock-freshness-lease/v3"] as const) {
+    test(`${version} standalone cap stage accepts 131072 and refuses 131073 before schema validation`, () => {
+      const root = schema(version);
+      const value = fixSemantics(sample(root, root, "cap-stage")) as Record<string, unknown>;
+      value.volumeHandle = "";
+      const baseLength = Buffer.byteLength(canonicalAimockV3Json(value));
+      for (const size of [131072, 131073]) {
+        value.volumeHandle = "x".repeat(size - baseLength);
+        const bytes = Buffer.from(canonicalAimockV3Json(value));
+        expect(bytes.length).toBe(size);
+        // Closed witness/lease schemas cannot reach this cap: boundary passes only the size stage.
+        const check = () => parseChaosAimockV3ArtifactForParity(bytes, version);
+        if (size === 131072) expect(check).toThrow("validation failed");
+        else expect(check).toThrow("exact inclusive cap exceeded");
+      }
+    });
+  }
+  test("whole envelope cap remains exactly 196608 inclusive", () => {
+    expect(CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes).toBe(196608);
+    enforceChaosAimockV3CapForParity(196608, CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes);
+    expect(() => enforceChaosAimockV3CapForParity(196609, CHAOS_AIMOCK_V3_LIMITS.signedArtifactBytes)).toThrow("exact inclusive cap exceeded");
+    // An outer document of this size cannot carry a valid capped payload; pin parser cap ordering.
+    const bytes = Buffer.alloc(196608, "x");
+    expect(() => parseChaosAimockV3ArtifactForParity(bytes, "chaos.signed-control-envelope/v3")).toThrow("JSON");
+    expect(() => parseChaosAimockV3ArtifactForParity(Buffer.alloc(196609, "x"), "chaos.signed-control-envelope/v3")).toThrow("exact inclusive cap exceeded");
+  });
+});
 describe("witness bound client", () => {
   test("witness ArmLatch refuses null boundClient", () => {
     const value = witnessForOperation("ArmLatch");
@@ -787,4 +940,26 @@ test("witness maximum canonical size includes the ArmLatch bound client", () => 
   });
   console.log(`witness canonical maxima: ArmLatch=${sizes[0]}, ReleaseLatch=${sizes[1]}`);
   expect(sizes).toEqual([6893, 5296]);
+});
+
+test("freshness lease valid maximum canonical size is 5161 bytes", () => {
+  const root = schema("chaos.aimock-freshness-lease/v3");
+  function maximum(node: Record<string, unknown>): unknown {
+    if (typeof node.$ref === "string") return maximum(resolve(root, node.$ref));
+    if ("const" in node) return node.const;
+    if (Array.isArray(node.anyOf)) return maximum(node.anyOf[0] as Record<string, unknown>);
+    if (node.type === "object") return Object.fromEntries(Object.entries(node.properties as Record<string, Record<string, unknown>>).map(([key, child]) => [key, maximum(child)]));
+    if (node.type === "integer") return node.maximum;
+    if (node.type === "string") {
+      if (node.maxLength === 512) return "\u0000".repeat(512);
+      if (node.maxLength === 20) return "18446744073709551615";
+      return "a".repeat(Number(node.maxLength));
+    }
+    throw new Error(`unsupported maximum node ${JSON.stringify(node)}`);
+  }
+  const value = maximum(root) as Record<string, unknown>;
+  value.notBefore = "10000000000000000000";
+  const bytes = Buffer.from(canonicalAimockV3Json(value));
+  expect(bytes.length).toBe(5161);
+  expect(() => parseChaosAimockV3ArtifactForParity(bytes, "chaos.aimock-freshness-lease/v3")).not.toThrow();
 });

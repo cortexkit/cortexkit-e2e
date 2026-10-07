@@ -28,6 +28,7 @@ pub const AUTHORITY_JOURNAL_ID: &str = "aimock-authority.v1.jsonl";
 pub const ZERO_SHA256: &str = "0000000000000000000000000000000000000000000000000000000000000000";
 
 pub const MAX_SIGNED_ARTIFACT_BYTES: usize = 192 * 1024;
+pub const MAX_SIGNED_CONTROL_PAYLOAD_BYTES: usize = 128 * 1024;
 pub const MAX_CONTROL_REQUEST_BYTES: usize = 1024 * 1024;
 pub const MAX_COMMAND_BUNDLE_BYTES: usize = 10 * 1024 * 1024;
 pub const MAX_TRANSACTION_FRAME_BYTES: usize = 16 * 1024 * 1024;
@@ -63,6 +64,7 @@ fn generated_domain_separation(id: &str) -> Result<(&'static str, &'static str),
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum V3CapClass {
     SignedArtifact,
+    SignedControlPayload,
     ControlRequest,
     CommandBundle,
     TransactionFrame,
@@ -85,6 +87,7 @@ impl V3CapClass {
     pub fn inclusive_limit(self) -> usize {
         match self {
             Self::SignedArtifact => MAX_SIGNED_ARTIFACT_BYTES,
+            Self::SignedControlPayload => MAX_SIGNED_CONTROL_PAYLOAD_BYTES,
             Self::ControlRequest => MAX_CONTROL_REQUEST_BYTES,
             Self::CommandBundle => MAX_COMMAND_BUNDLE_BYTES,
             Self::TransactionFrame => MAX_TRANSACTION_FRAME_BYTES,
@@ -1483,6 +1486,7 @@ fn catalog_entry(schema: V3Schema) -> Result<(Value, String), WireError> {
 fn cap_for_name(name: &str) -> Result<usize, WireError> {
     match name {
         "signedArtifact" => Ok(MAX_SIGNED_ARTIFACT_BYTES),
+        "signedControlPayload" => Ok(MAX_SIGNED_CONTROL_PAYLOAD_BYTES),
         "controlRequest" => Ok(MAX_CONTROL_REQUEST_BYTES),
         "commandBundle" => Ok(MAX_COMMAND_BUNDLE_BYTES),
         "transaction" => Ok(MAX_TRANSACTION_FRAME_BYTES),

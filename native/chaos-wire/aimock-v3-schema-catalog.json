@@ -189,7 +189,7 @@
   "schemas": {
     "chaos.action-identity/v3": {
       "file": "action-identity.v3.schema.json",
-      "cap": "signedArtifact",
+      "cap": "signedControlPayload",
       "schema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "$id": "chaos.action-identity/v3",
@@ -3776,7 +3776,7 @@
     },
     "chaos.aimock-witness/v3": {
       "file": "aimock-witness.v3.schema.json",
-      "cap": "signedArtifact",
+      "cap": "signedControlPayload",
       "schema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "$id": "chaos.aimock-witness/v3",
@@ -4187,7 +4187,7 @@
     },
     "chaos.aimock-freshness-lease/v3": {
       "file": "aimock-freshness-lease.v3.schema.json",
-      "cap": "signedArtifact",
+      "cap": "signedControlPayload",
       "schema": {
         "$schema": "http://json-schema.org/draft-07/schema#",
         "$id": "chaos.aimock-freshness-lease/v3",

@@ -79,12 +79,12 @@ export const CHAOS_AIMOCK_V3_SCHEMA_FILES = {
 } as const;
 export type ChaosAimockV3SchemaVersion = keyof typeof CHAOS_AIMOCK_V3_SCHEMA_FILES;
 export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
-  "chaos.action-identity/v3": "signedArtifact",
+  "chaos.action-identity/v3": "signedControlPayload",
   "chaos.signed-control-envelope/v3": "signedArtifact",
   "chaos.aimock-control-request/v3": "controlRequest",
   "chaos.aimock-command-bundle/v3": "commandBundle",
-  "chaos.aimock-witness/v3": "signedArtifact",
-  "chaos.aimock-freshness-lease/v3": "signedArtifact",
+  "chaos.aimock-witness/v3": "signedControlPayload",
+  "chaos.aimock-freshness-lease/v3": "signedControlPayload",
   "chaos.aimock-receipt-free-command-result/v1": "result",
   "chaos.aimock-command-record/v3": "transaction",
   "chaos.aimock-receiver-attestation/v3": "transaction",
