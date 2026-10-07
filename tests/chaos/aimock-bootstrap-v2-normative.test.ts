@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { resolve } from "node:path";
 
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import Ajv, { type AnySchema } from "ajv";
 
 import {
@@ -160,7 +160,29 @@ function expectGraphFailure(inputs: Inputs, code: string, mutate: (candidate: Mu
   expect(() => graphProof(candidate)).toThrow(new RegExp(`\\b${code}\\b`));
 }
 
+// verifyImmutableInputs re-reads and re-verifies every normative input. It takes about
+// 1 s on this Mac at normal load and 1.6-2.5 s on a CI runner, and the tests below
+// used it only as setup, so each paid that cost again. Under machine load that
+// pushed single tests past Bun's 5 s default timeout: 5.1 s on a slow CI runner, and
+// 5.6 s locally at a load average of about 34. It now runs once, in beforeAll, and
+// each test gets its own deep copy, so a test that mutates its inputs still can't
+// affect another. The first test still runs the real verifier end to end, as a
+// subprocess.
+//
+// beforeAll's timeout: the slowest run measured was 2.5 s on CI, and load has slowed
+// this work up to about 5x (5.6 s against about 1.1 s), so about 12.5 s; 30 s leaves
+// headroom on top of that while still failing a real hang within a minute.
+let verifiedInputs: Awaited<ReturnType<typeof verifyImmutableInputs>> | undefined;
+function sharedInputs(): Awaited<ReturnType<typeof verifyImmutableInputs>> {
+  if (verifiedInputs === undefined) throw new Error("normative inputs were not verified in beforeAll");
+  return structuredClone(verifiedInputs);
+}
+
 describe("bootstrap-v2 F0 normative inputs and corpus", () => {
+  beforeAll(async () => {
+    verifiedInputs = await verifyImmutableInputs();
+  }, 30_000);
+
   test("verifies current immutable inputs without a tracked mutation", async () => {
     const before = new Map<string, Uint8Array>();
     for (const path of TRACKED_INPUTS) before.set(path, await readFile(resolve(ROOT, path)));
@@ -187,7 +209,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
 
   test("recomputes current rows, blobs, and all 105 cap boundary vectors", async () => {
     const corpus = await loadCorpus();
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     verifyCorpusShape(corpus as never);
     verifyBoundaryProofArithmetic(corpus as never, inputs.caps);
     expect(corpus.caseCount).toBe(corpus.rows.length);
@@ -222,7 +244,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("performs three deterministic generations without touching the fixture", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const first = serialize(generateCorpus(inputs) as never);
     const second = serialize(generateCorpus(inputs) as never);
     const third = serialize(generateCorpus(inputs) as never);
@@ -232,7 +254,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects stale appendix counts and raw catalog mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const appendixPaths = [
       "docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
       CATALOG_PATH,
@@ -256,7 +278,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects schema registry count, assignment, ownership, and class mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const reject = (mutate: (candidate: MutableInputs) => void): void => {
       const candidate = cloneInputs(inputs);
       mutate(candidate);
@@ -310,7 +332,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects citation source, selector, range, and RFC 8785 mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const reject = (mutate: (candidate: MutableInputs) => void): void => {
       const candidate = cloneInputs(inputs);
       mutate(candidate);
@@ -340,7 +362,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("derives the authorized behavioral quotient before exercising mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     expect(graphProof(cloneInputs(inputs))).toEqual({
       splitRegistrationCount: 8,
       rawGraphRelevantArmCount: 50,
@@ -366,7 +388,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects arm-conditional route loss and false behavioral collapse for all four added unions", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
 
     expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.routeActivity, (candidate) => {
       const arms = rootArms(candidate, "chaos.bootstrap-trust-status-recipe/v2");
@@ -421,7 +443,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects a compensating collapse and structural split despite unchanged aggregate class totals", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const candidate = cloneInputs(inputs);
 
     const trustArms = rootArms(candidate, "chaos.bootstrap-trust-status-recipe/v2");
@@ -450,7 +472,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects graph quotient semantic placement and current-source drift", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.graphSemantic, (candidate) => {
       candidate.definitions.semanticValidators = rows(candidate.definitions, "semanticValidators").filter((validator) => validator.semanticValidationId !== GRAPH_SEMANTIC_ID);
     });
@@ -480,7 +502,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("binds dispatch to exact triples and rejects dispatch semantic drift", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const current = graphProof(cloneInputs(inputs));
     const dispatch = rows(inputs.catalog as unknown as JsonObject, "dispatchRoutes");
     expect(dispatch).toHaveLength(43);
@@ -520,7 +542,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects every credential narrowing precondition and fixed relation mutation", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const specs = [
       { id: "artifact.credential-unseal-lease-issued.authority-record-kind-equality", registrationId: "schema.credential-unseal-lease-issued", schemaId: "chaos.credential-unseal-lease-issued/v2", recordKind: "CredentialUnsealLeaseIssued", targetArm: 13 },
       { id: "artifact.credential-unseal-lease-consumed.authority-record-kind-equality", registrationId: "schema.credential-unseal-lease-consumed", schemaId: "chaos.credential-unseal-lease-consumed/v2", recordKind: "CredentialUnsealLeaseConsumed", targetArm: 14 },
@@ -562,7 +584,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects action-kind and priorAccepted narrowing mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const actionId = "artifact.admission-signed-frame.action-kind-equality";
     expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.actionKind, (candidate) => {
       candidate.definitions.semanticValidators = rows(candidate.definitions, "semanticValidators").filter((validator) => validator.semanticValidationId !== actionId);
@@ -604,7 +626,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects route, dispatch, target, caller-selector, and explicit cycle mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     expectGraphFailure(inputs, ENCODED_INNER_GRAPH_ERROR.nullRoute, (candidate) => {
       rows(registration(candidate, "schema.bootstrap-challenge-acceptance-recipe"), "encodedInnerRoutes")[0]!.schemaId = null;
     });
@@ -664,7 +686,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects Draft-07 closure mutations", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const reject = (mutate: (candidate: MutableInputs) => void): void => {
       const candidate = cloneInputs(inputs);
       mutate(candidate);
@@ -715,7 +737,7 @@ describe("bootstrap-v2 F0 normative inputs and corpus", () => {
   });
 
   test("rejects a prior-five index, deferred-row, and normative-source mutation", async () => {
-    const inputs = await verifyImmutableInputs();
+    const inputs = sharedInputs();
     const priorFive = structuredClone(inputs.index) as JsonObject;
     priorFive.appendices = rows(priorFive, "appendices").filter((appendix) => appendix.path !== DEFINITIONS_PATH);
     expect(() => verifyIndexShape(priorFive as never)).toThrow();
