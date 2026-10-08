@@ -611,6 +611,12 @@ impl TempRoot {
             COUNTER.fetch_add(1, Ordering::Relaxed)
         ));
         std::fs::create_dir(&path).expect("temp root");
+        // The corpus records this directory's mode (the Store root's requiredMode), so it
+        // must not depend on the process umask: a umask of 077 would create it as 0o700 and
+        // the checked corpus, generated under 022, would no longer match.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
+            .expect("temp root mode");
         Self(path)
     }
 }
@@ -1699,6 +1705,9 @@ fn real_artifact_path(
     let path = base.join(digest(key.as_bytes()));
     if directory {
         std::fs::create_dir(&path).unwrap();
+        // Same reason as TempRoot::new: the recorded mode must not depend on the umask.
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     } else {
         std::fs::write(&path, format!("cortexkit fixture {key}")).unwrap();
         use std::os::unix::fs::PermissionsExt;
