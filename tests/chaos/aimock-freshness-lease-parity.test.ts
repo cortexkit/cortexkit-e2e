@@ -49,7 +49,7 @@ function assertToken(bytes: Buffer): void {
   expect(hasAuthority).toBeFalse();
   expect(Object.keys(token)).toEqual([]);
 }
-function assertEnvelopeRefused(mutate: (envelope: JsonObject) => void, resign = false): void {
+function assertEnvelopeRefused(mutate: (envelope: JsonObject) => void, expectedError: RegExp, resign = false): void {
   for (const bytes of deliveries()) {
     const delivery = json(bytes);
     const envelope = json(envelopeBytes(delivery));
@@ -69,7 +69,7 @@ function assertEnvelopeRefused(mutate: (envelope: JsonObject) => void, resign = 
     // Keep the wrapper digest valid so rejection observes the changed envelope itself.
     delivery.freshnessLeaseEnvelopeBytesBase64 = changed.toString("base64");
     delivery.freshnessLeaseEnvelopeSha256 = sha(changed);
-    expect(() => verifyFreshnessLeaseDeliveryAgainstSuppliedKeys(canonicalBytes(delivery), keys)).toThrow();
+    expect(() => verifyFreshnessLeaseDeliveryAgainstSuppliedKeys(canonicalBytes(delivery), keys)).toThrow(expectedError);
   }
 }
 
@@ -86,23 +86,29 @@ describe("freshness lease supplied-key parity", () => {
     for (const bytes of deliveries()) {
       const delivery = json(bytes);
       delivery.freshnessLeaseEnvelopeSha256 = "0".repeat(64);
-      expect(() => verifyFreshnessLeaseDeliveryAgainstSuppliedKeys(canonicalBytes(delivery), keys)).toThrow();
+      expect(() => verifyFreshnessLeaseDeliveryAgainstSuppliedKeys(canonicalBytes(delivery), keys)).toThrow(/^payload\.freshnessLeaseEnvelopeSha256 does not hash exact decoded bytes$/);
     }
   });
   test("freshness lease delivery refuses wrong payloadType", () => {
-    assertEnvelopeRefused((envelope) => { envelope.payloadType = "action-identity"; }, true);
+    assertEnvelopeRefused((envelope) => {
+      // Use a valid alternative envelope so its nested schema and role checks
+      // do not shadow the delivery wrapper's payload-type restriction.
+      Object.assign(envelope, json(corpusInput("real-signature-action-envelope")));
+    }, /^payload\.freshnessLeaseEnvelopeBytesBase64 signed-control payload type drift$/);
   });
   test("freshness lease delivery refuses wrong signerRole", () => {
-    assertEnvelopeRefused((envelope) => { envelope.signerRole = "controller"; }, true);
+    assertEnvelopeRefused((envelope) => { envelope.signerRole = "controller"; }, /^signed-control payload\/signer drift$/, true);
   });
   test("freshness lease delivery refuses unknown key id", () => {
-    assertEnvelopeRefused((envelope) => { envelope.signerKeyId = "unknown-admission-signer"; }, true);
+    assertEnvelopeRefused((envelope) => { envelope.signerKeyId = "unknown-admission-signer"; }, /^supplied key role\/SPKI mismatch$/, true);
   });
   test("freshness lease delivery refuses altered signature bytes", () => {
     assertEnvelopeRefused((envelope) => {
       const signature = Buffer.from(String(envelope.signatureBase64), "base64");
-      signature[0]! ^= 1;
+      // Preserve the encoded R point and canonical scalar range so rejection
+      // reaches signature verification rather than signature shape validation.
+      signature[32]! ^= 1;
       envelope.signatureBase64 = signature.toString("base64");
-    });
+    }, /^signature mismatch$/);
   });
 });

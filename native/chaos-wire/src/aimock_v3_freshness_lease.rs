@@ -105,7 +105,7 @@ mod tests {
         assert_eq!(token.bytes_for_offline_inspection(), envelope);
     }
 
-    fn assert_envelope_refused(mutate: impl Fn(&mut Value), resign: bool) {
+    fn assert_envelope_refused(mutate: impl Fn(&mut Value), resign: bool, expected_error: &str) {
         for bytes in deliveries() {
             let mut delivery: Value = serde_json::from_slice(&bytes).unwrap();
             let mut envelope: Value = serde_json::from_slice(&envelope_bytes(&delivery)).unwrap();
@@ -125,11 +125,12 @@ mod tests {
             // Keep the wrapper digest valid so rejection observes the changed envelope itself.
             delivery["freshnessLeaseEnvelopeBytesBase64"] = BASE64.encode(&changed).into();
             delivery["freshnessLeaseEnvelopeSha256"] = hex::encode(Sha256::digest(&changed)).into();
-            let result = verify_freshness_lease_delivery_against_supplied_keys(
+            let error = verify_freshness_lease_delivery_against_supplied_keys(
                 canonical_value(&delivery).as_bytes(),
                 &keys(),
-            );
-            assert!(result.is_err(), "accepted altered lease envelope");
+            )
+            .unwrap_err();
+            assert_eq!(error.0, expected_error);
         }
     }
 
@@ -150,12 +151,14 @@ mod tests {
         for bytes in deliveries() {
             let mut delivery: Value = serde_json::from_slice(&bytes).unwrap();
             delivery["freshnessLeaseEnvelopeSha256"] = "0".repeat(64).into();
-            assert!(
-                verify_freshness_lease_delivery_against_supplied_keys(
-                    canonical_value(&delivery).as_bytes(),
-                    &keys(),
-                )
-                .is_err()
+            let error = verify_freshness_lease_delivery_against_supplied_keys(
+                canonical_value(&delivery).as_bytes(),
+                &keys(),
+            )
+            .unwrap_err();
+            assert_eq!(
+                error.0,
+                "payload.freshnessLeaseEnvelopeSha256 exact-byte digest drift"
             );
         }
     }
@@ -163,8 +166,14 @@ mod tests {
     #[test]
     fn freshness_lease_delivery_refuses_wrong_payload_type() {
         assert_envelope_refused(
-            |envelope| envelope["payloadType"] = "action-identity".into(),
-            true,
+            |envelope| {
+                // Use a valid alternative envelope so its nested schema and role checks
+                // do not shadow the delivery wrapper's payload-type restriction.
+                *envelope = serde_json::from_slice(&corpus_input("real-signature-action-envelope"))
+                    .unwrap();
+            },
+            false,
+            "payload.freshnessLeaseEnvelopeBytesBase64 signed-control payload type drift",
         );
     }
 
@@ -173,6 +182,7 @@ mod tests {
         assert_envelope_refused(
             |envelope| envelope["signerRole"] = "controller".into(),
             true,
+            "signed-control payload/signer mapping drift",
         );
     }
 
@@ -181,6 +191,7 @@ mod tests {
         assert_envelope_refused(
             |envelope| envelope["signerKeyId"] = "unknown-admission-signer".into(),
             true,
+            "supplied key role/SPKI mismatch",
         );
     }
 
@@ -191,10 +202,13 @@ mod tests {
                 let mut signature = BASE64
                     .decode(envelope["signatureBase64"].as_str().unwrap())
                     .unwrap();
-                signature[0] ^= 1;
+                // Preserve the encoded R point and canonical scalar range so rejection
+                // reaches signature verification rather than signature shape validation.
+                signature[32] ^= 1;
                 envelope["signatureBase64"] = BASE64.encode(signature).into();
             },
             false,
+            "supplied-key signature mismatch",
         );
     }
 }
