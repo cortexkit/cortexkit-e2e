@@ -661,9 +661,14 @@ jobs:
             echo "expected two restored checksum sidecars, found ${#sidecars[@]}" >&2
             exit 1
           fi
+          # This job proves the provisioning script works over a restored cache, whose files
+          # it wrote read-only. The script writes sidecars as 0444, but a cache restore can
+          # apply the runner's umask and drop bits (on Sengi they came back as something other
+          # than 0444). So the check is that no write bit is set, which is what read-only means.
           for sidecar in "${sidecars[@]}"; do
-            if [ "$(stat -c '%a' "$sidecar")" != "444" ]; then
-              echo "expected restored sidecar to be read-only: $sidecar" >&2
+            mode="$(stat -c '%a' "$sidecar")"
+            if (( 8#$mode & 8#222 )); then
+              echo "expected restored sidecar to be read-only, found mode $mode: $sidecar" >&2
               exit 1
             fi
           done

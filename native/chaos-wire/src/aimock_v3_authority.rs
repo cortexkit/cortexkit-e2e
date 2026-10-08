@@ -28606,6 +28606,16 @@ impl BunOperationCapability<'_> {
             )));
         }
         let mut file = unsafe { File::from_raw_fd(descriptor) };
+        // openat applies the process umask to 0o640, so under a umask of 077 this file would
+        // be created as 0o600. Every later read of a stored file checks for exactly 0o640
+        // (file_metadata_value) and refuses anything else as tampering, so the mode is set
+        // explicitly rather than left to the umask.
+        if unsafe { libc::fchmod(file.as_raw_fd(), 0o640) } != 0 {
+            return Err(failure(format!(
+                "ingress body mode set failed: {}",
+                std::io::Error::last_os_error()
+            )));
+        }
         file.write_all(body)
             .map_err(|error| failure(format!("ingress body write failed: {error}")))?;
         drop(file);
