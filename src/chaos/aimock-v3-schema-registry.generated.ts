@@ -7,6 +7,7 @@ export const CHAOS_AIMOCK_V3_SCHEMA_FILES = {
   "chaos.aimock-command-bundle/v3": "aimock-command-bundle.v3.schema.json",
   "chaos.aimock-witness/v3": "aimock-witness.v3.schema.json",
   "chaos.aimock-freshness-lease/v3": "aimock-freshness-lease.v3.schema.json",
+  "chaos.aimock-freshness-lease-delivery/v1": "aimock-freshness-lease-delivery.v1.schema.json",
   "chaos.aimock-receipt-free-command-result/v1": "aimock-receipt-free-command-result.v1.schema.json",
   "chaos.aimock-command-record/v3": "aimock-command-record.v3.schema.json",
   "chaos.aimock-receiver-attestation/v3": "aimock-receiver-attestation.v3.schema.json",
@@ -85,6 +86,7 @@ export const CHAOS_AIMOCK_V3_SCHEMA_CAPS = {
   "chaos.aimock-command-bundle/v3": "commandBundle",
   "chaos.aimock-witness/v3": "signedControlPayload",
   "chaos.aimock-freshness-lease/v3": "signedControlPayload",
+  "chaos.aimock-freshness-lease-delivery/v1": "lifecycle",
   "chaos.aimock-receipt-free-command-result/v1": "result",
   "chaos.aimock-command-record/v3": "transaction",
   "chaos.aimock-receiver-attestation/v3": "transaction",
@@ -381,6 +383,10 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELDS = {
     "kind": "raw",
     "maximumDecodedBytes": 4194304
   },
+  "freshnessLeaseEnvelopeBytesBase64": {
+    "kind": "canonical",
+    "expectedSchema": "chaos.signed-control-envelope/v3"
+  },
   "valueBytesBase64": {
     "kind": "raw",
     "maximumDecodedBytes": 1048576
@@ -460,10 +466,6 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELDS = {
   "aimockDeathProofBytesBase64": {
     "kind": "canonical",
     "expectedSchema": "chaos.aimock-death-proof/v1"
-  },
-  "freshnessLeaseEnvelopeBytesBase64": {
-    "kind": "canonical",
-    "expectedSchema": "chaos.signed-control-envelope/v3"
   },
   "attempt1DeathEnvelopeBytesBase64": {
     "kind": "canonical",
@@ -636,6 +638,15 @@ export const CHAOS_AIMOCK_V3_ENCODED_FIELD_OCCURRENCES = [
     "classification": {
       "kind": "raw",
       "maximumDecodedBytes": 4194304
+    }
+  },
+  {
+    "schemaVersion": "chaos.aimock-freshness-lease-delivery/v1",
+    "jsonPointer": "/properties/freshnessLeaseEnvelopeBytesBase64",
+    "field": "freshnessLeaseEnvelopeBytesBase64",
+    "classification": {
+      "kind": "canonical",
+      "expectedSchema": "chaos.signed-control-envelope/v3"
     }
   },
   {

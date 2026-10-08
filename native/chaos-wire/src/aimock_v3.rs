@@ -1377,6 +1377,7 @@ v3_schemas! {
     SignedControlEnvelope => "chaos.signed-control-envelope/v3",
     AimockWitness => "chaos.aimock-witness/v3",
     AimockFreshnessLease => "chaos.aimock-freshness-lease/v3",
+    FreshnessLeaseDelivery => "chaos.aimock-freshness-lease-delivery/v1",
     ControlRequest => "chaos.aimock-control-request/v3",
     CommandBundle => "chaos.aimock-command-bundle/v3",
     ReceiptFreeCommandResult => "chaos.aimock-receipt-free-command-result/v1",
@@ -3094,6 +3095,11 @@ fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireEr
                     "chaos.aimock-process-activation/v1",
                     "ProcessActivation",
                 ),
+                "FreshnessLeaseDelivery" => (
+                    "CanonicalPayload",
+                    "chaos.aimock-freshness-lease-delivery/v1",
+                    "FreshnessLeaseDelivery",
+                ),
                 _ => return Err(error("unknown runner event")),
             };
             if string(object, "payloadEncoding")? != expected.0
@@ -3154,6 +3160,11 @@ fn assert_schema_semantics(value: &Value, schema: V3Schema) -> Result<(), WireEr
                     "SingleSignerEnvelope",
                     "chaos.aimock-authority-readiness/v1",
                     "AuthorityReadiness",
+                ),
+                "FreshnessLeaseAdmitted" => (
+                    "CanonicalPayload",
+                    "chaos.aimock-freshness-lease-delivery/v1",
+                    "FreshnessLeaseDelivery",
                 ),
                 _ => return Err(error("unknown authority record kind")),
             };

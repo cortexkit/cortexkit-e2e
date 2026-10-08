@@ -29,7 +29,8 @@
         "ClientReplacementEligibility",
         "GenesisNoPriorEnrollment",
         "ReceiverEnrollment",
-        "ProcessActivation"
+        "ProcessActivation",
+        "FreshnessLeaseDelivery"
       ]
     },
     "sequence": {
