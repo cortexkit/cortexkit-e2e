@@ -426,18 +426,29 @@ fn fix_semantics(value: &mut Value) {
         );
     }
     if object.get("schemaVersion").and_then(Value::as_str) == Some("chaos.aimock-runner-event/v1") {
+        let (encoding, schema, tag) =
+            if object.get("eventKind").and_then(Value::as_str) == Some("FreshnessLeaseDelivery") {
+                (
+                    "CanonicalPayload",
+                    V3Schema::FreshnessLeaseDelivery.version(),
+                    "FreshnessLeaseDelivery",
+                )
+            } else {
+                (
+                    "SingleSignerEnvelope",
+                    "chaos.aimock-freshness-head/v1",
+                    "FreshnessHead",
+                )
+            };
         object.insert(
             "payloadEncoding".to_owned(),
-            Value::String("SingleSignerEnvelope".to_owned()),
+            Value::String(encoding.to_owned()),
         );
         object.insert(
             "payloadSchemaVersion".to_owned(),
-            Value::String("chaos.aimock-freshness-head/v1".to_owned()),
+            Value::String(schema.to_owned()),
         );
-        object.insert(
-            "payloadTag".to_owned(),
-            Value::String("FreshnessHead".to_owned()),
-        );
+        object.insert("payloadTag".to_owned(), Value::String(tag.to_owned()));
     }
     if object.get("tag").and_then(Value::as_str) == Some("CanonicalBytes") {
         let exact = BASE64
@@ -452,18 +463,29 @@ fn fix_semantics(value: &mut Value) {
     if object.get("schemaVersion").and_then(Value::as_str)
         == Some("chaos.aimock-authority-record/v1")
     {
+        let (encoding, schema, tag) =
+            if object.get("recordKind").and_then(Value::as_str) == Some("FreshnessLeaseAdmitted") {
+                (
+                    "CanonicalPayload",
+                    V3Schema::FreshnessLeaseDelivery.version(),
+                    "FreshnessLeaseDelivery",
+                )
+            } else {
+                (
+                    "DualSignerEnvelope",
+                    "chaos.aimock-no-prior-enrollment/v1",
+                    "NoPriorEnrollment",
+                )
+            };
         object.insert(
             "payloadEncoding".to_owned(),
-            Value::String("DualSignerEnvelope".to_owned()),
+            Value::String(encoding.to_owned()),
         );
         object.insert(
             "payloadSchemaVersion".to_owned(),
-            Value::String("chaos.aimock-no-prior-enrollment/v1".to_owned()),
+            Value::String(schema.to_owned()),
         );
-        object.insert(
-            "payloadTag".to_owned(),
-            Value::String("NoPriorEnrollment".to_owned()),
-        );
+        object.insert("payloadTag".to_owned(), Value::String(tag.to_owned()));
     }
     if object.get("schemaVersion").and_then(Value::as_str) == Some("chaos.aimock-repair-intent/v1")
     {
@@ -2671,6 +2693,32 @@ struct AuthorityRecordBuildInputs<'a> {
     authority: &'a AuthorityEvidence,
     recovery: &'a RecoveryEvidence,
 }
+fn build_freshness_lease_delivery() -> Value {
+    let root = &catalog()["schemas"][V3Schema::FreshnessLeaseDelivery.version()]["schema"];
+    let mut delivery = build_required_fields(root, root, None, "freshness-lease-delivery");
+    fix_semantics(&mut delivery);
+    let mut envelope: Value = serde_json::from_slice(
+        &BASE64
+            .decode(
+                delivery["freshnessLeaseEnvelopeBytesBase64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap(),
+    )
+    .unwrap();
+    recompute_normalized_digests(&mut envelope);
+    let envelope_bytes = canonical(&envelope);
+    verify_signed_control_envelope_v3_against_supplied_keys(
+        &envelope_bytes,
+        V3Schema::AimockFreshnessLease,
+        &deterministic_supplied_keys(),
+    )
+    .expect("deterministic admission-signer lease signature");
+    delivery["freshnessLeaseEnvelopeBytesBase64"] = Value::String(b64(&envelope_bytes));
+    delivery["freshnessLeaseEnvelopeSha256"] = Value::String(digest(&envelope_bytes));
+    delivery
+}
 fn build_explicit_authority_record(
     spec: AuthorityRecordSpec,
     filesystem_identities: &mut BTreeMap<String, (PathBuf, bool)>,
@@ -2688,8 +2736,11 @@ fn build_explicit_authority_record(
     let inventory_receipts = &inputs.recovery.inventory_receipts;
     let prior = priors.get(AUTHORITY_JOURNAL_ID);
     let inner_root = &catalog["schemas"][spec.inner_schema.version()]["schema"];
-    let mut inner =
-        build_required_fields(inner_root, inner_root, prior, spec.inner_schema.version());
+    let mut inner = if spec.inner_schema == V3Schema::FreshnessLeaseDelivery {
+        build_freshness_lease_delivery()
+    } else {
+        build_required_fields(inner_root, inner_root, prior, spec.inner_schema.version())
+    };
     fix_semantics(&mut inner);
     replace_unbacked_receipts(&mut inner, journal_identities, prior);
     materialize_filesystem_identities(&mut inner, root, filesystem_identities);
@@ -2951,6 +3002,15 @@ const AUTHORITY_RECORD_SPECS: [AuthorityRecordSpec; 10] = [
         signer_role: None,
     },
 ];
+// Keep this wire vector outside the durable chain: lease admission and replay belong
+// to the authority lifecycle, while the corpus here establishes the wire bytes.
+const FRESHNESS_LEASE_RECORD_SPEC: AuthorityRecordSpec = AuthorityRecordSpec {
+    record_kind: "FreshnessLeaseAdmitted",
+    encoding: "CanonicalPayload",
+    inner_schema: V3Schema::FreshnessLeaseDelivery,
+    inner_tag: "FreshnessLeaseDelivery",
+    signer_role: None,
+};
 fn persisted_journal(schema: V3Schema) -> Option<&'static str> {
     if matches!(
         schema,
@@ -4508,6 +4568,52 @@ fn generate() -> Value {
             ),
         }));
     }
+    let authority = AuthorityEvidence {
+        receipts: authority_receipts.clone(),
+        digests: authority_digests.clone(),
+        payloads: authority_payloads.clone(),
+    };
+    let recovery = RecoveryEvidence {
+        plan_receipt: recovery_plan_receipt.clone(),
+        completion_receipts: repair_completion_receipts.clone(),
+        inventory_receipts: inventory_receipts.clone(),
+    };
+    let mut lease_priors = priors.clone();
+    lease_priors.insert(
+        AUTHORITY_JOURNAL_ID,
+        authority_receipts["AuthorityReadiness"].clone(),
+    );
+    let lease_inputs = AuthorityRecordBuildInputs {
+        priors: &lease_priors,
+        catalog,
+        journal_identities: &journal_identities,
+        root: &root.0,
+        authority: &authority,
+        recovery: &recovery,
+    };
+    let lease_record = build_explicit_authority_record(
+        FRESHNESS_LEASE_RECORD_SPEC,
+        &mut filesystem_identities,
+        &lease_inputs,
+    );
+    parse_v3_artifact_for_parity(&canonical(&lease_record), V3Schema::AuthorityRecord)
+        .expect("freshness lease authority-record mapping");
+    let runner_root = &catalog["schemas"][V3Schema::RunnerEvent.version()]["schema"];
+    let mut lease_event =
+        build_required_fields(runner_root, runner_root, None, "freshness-lease-event");
+    for field in [
+        "payloadEncoding",
+        "payloadSchemaVersion",
+        "payloadTag",
+        "payloadBytesBase64",
+        "payloadByteLength",
+        "payloadSha256",
+    ] {
+        lease_event[field] = lease_record[field].clone();
+    }
+    lease_event["eventKind"] = Value::String("FreshnessLeaseDelivery".to_owned());
+    parse_v3_artifact_for_parity(&canonical(&lease_event), V3Schema::RunnerEvent)
+        .expect("freshness lease runner-event mapping");
     let fixed_regular_metadata =
         metadata(&std::fs::metadata(&journals[AUTHORITY_JOURNAL_ID].0).unwrap());
     let mut add_fixed = |name: String, mut value: Value| {
@@ -4593,6 +4699,14 @@ fn generate() -> Value {
     add_fixed(
         "real-signature-supplied-public-keys".to_owned(),
         serde_json::to_value(&supplied).unwrap(),
+    );
+    add_fixed(
+        "real-signature-freshness-lease-delivery".to_owned(),
+        lease_event,
+    );
+    add_fixed(
+        "real-signature-freshness-lease-admitted".to_owned(),
+        lease_record,
     );
     let held_entry = find_entry("chaos.aimock-held/v3");
     let held_bytes = entry_payload(held_entry);
@@ -5611,6 +5725,61 @@ mod tests {
         ))
         .expect("fixture");
         assert!(generate() == expected, "checked corpus drift");
+    }
+    #[test]
+    fn freshness_lease_vectors_share_exact_admission_signed_delivery() {
+        let corpus = generate();
+        let fixed = corpus["fixedNonKernelInputs"].as_array().unwrap();
+        let decode = |name: &str| -> Value {
+            let entry = fixed
+                .iter()
+                .find(|entry| entry["inputName"] == name)
+                .unwrap();
+            serde_json::from_slice(
+                &BASE64
+                    .decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap())
+                    .unwrap(),
+            )
+            .unwrap()
+        };
+        let event = decode("real-signature-freshness-lease-delivery");
+        let record = decode("real-signature-freshness-lease-admitted");
+        assert_eq!(event["eventKind"], "FreshnessLeaseDelivery");
+        assert_eq!(record["recordKind"], "FreshnessLeaseAdmitted");
+        assert_eq!(event["payloadBytesBase64"], record["payloadBytesBase64"]);
+        let event_bytes = canonical(&event);
+        parse_v3_artifact_for_parity(&event_bytes, V3Schema::RunnerEvent).unwrap();
+        let mut unnormalized_record = record;
+        unnormalized_record["priorAuthorityReceipt"] = Value::Null;
+        parse_v3_artifact_for_parity(&canonical(&unnormalized_record), V3Schema::AuthorityRecord)
+            .unwrap();
+        let delivery_bytes = BASE64
+            .decode(event["payloadBytesBase64"].as_str().unwrap())
+            .unwrap();
+        let delivery =
+            parse_v3_artifact_for_parity(&delivery_bytes, V3Schema::FreshnessLeaseDelivery)
+                .unwrap();
+        let envelope_bytes = BASE64
+            .decode(
+                delivery["freshnessLeaseEnvelopeBytesBase64"]
+                    .as_str()
+                    .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            delivery["freshnessLeaseEnvelopeSha256"],
+            digest(&envelope_bytes)
+        );
+        let envelope: Value = serde_json::from_slice(&envelope_bytes).unwrap();
+        assert_eq!(envelope["signerKeyId"], "deterministic-admission-signer");
+        let supplied: SuppliedPublicKeyVector =
+            serde_json::from_value(decode("real-signature-supplied-public-keys")).unwrap();
+        verify_signed_control_envelope_v3_against_supplied_keys(
+            &envelope_bytes,
+            V3Schema::AimockFreshnessLease,
+            &supplied,
+        )
+        .unwrap();
     }
     #[test]
     fn authority_journal_contains_only_gapless_wrapped_record_kinds() {

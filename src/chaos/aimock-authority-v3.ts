@@ -1525,6 +1525,11 @@ export const CHAOS_AIMOCK_V3_RUNNER_EVENT_PAYLOADS = freezePayloadMap({
     "chaos.aimock-process-activation/v1",
     "ProcessActivation",
   ],
+  FreshnessLeaseDelivery: [
+    "CanonicalPayload",
+    "chaos.aimock-freshness-lease-delivery/v1",
+    "FreshnessLeaseDelivery",
+  ],
 } as const);
 
 export const CHAOS_AIMOCK_V3_AUTHORITY_RECORD_PAYLOADS = freezePayloadMap({
@@ -1577,6 +1582,11 @@ export const CHAOS_AIMOCK_V3_AUTHORITY_RECORD_PAYLOADS = freezePayloadMap({
     "SingleSignerEnvelope",
     "chaos.aimock-authority-readiness/v1",
     "AuthorityReadiness",
+  ],
+  FreshnessLeaseAdmitted: [
+    "CanonicalPayload",
+    "chaos.aimock-freshness-lease-delivery/v1",
+    "FreshnessLeaseDelivery",
   ],
 } as const);
 

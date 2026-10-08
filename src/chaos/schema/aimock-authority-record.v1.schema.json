@@ -30,7 +30,8 @@
         "FreshnessHead",
         "Revocation",
         "SafePrefixRecoveryCompleted",
-        "AuthorityReadiness"
+        "AuthorityReadiness",
+        "FreshnessLeaseAdmitted"
       ]
     },
     "payloadEncoding": {
