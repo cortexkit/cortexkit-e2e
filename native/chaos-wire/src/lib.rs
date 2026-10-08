@@ -7,6 +7,7 @@ pub mod aimock_v3;
 #[allow(dead_code)]
 mod aimock_v3_authority;
 mod aimock_v3_bun_session;
+pub mod aimock_v3_freshness_lease;
 mod aimock_v3_operations;
 #[cfg(test)]
 mod aimock_v3_testsupport;

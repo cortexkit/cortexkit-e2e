@@ -26,6 +26,7 @@ export const foundationTestInventory = [
   "tests/chaos/schema-authority-parity.test.ts",
   "tests/chaos/aimock-authority-v2.test.ts",
   "tests/chaos/aimock-authority-v3.test.ts",
+  "tests/chaos/aimock-freshness-lease-parity.test.ts",
   "tests/chaos/aimock-reducer.test.ts",
   "tests/chaos/aimock-production-store.test.ts",
   "tests/chaos/aimock-legacy.test.ts",
