@@ -192,6 +192,56 @@ fn probe_kind_name(kind: AuthorityProbeKind) -> &'static str {
     }
 }
 
+/// The source of probe connections. Production implements it with the guarded
+/// `SecureProbeListener`; tests script its results to drive the accept loop's error policy.
+#[cfg(target_os = "linux")]
+pub(crate) trait ProbeAcceptor: Send + 'static {
+    fn accept_probe(&self) -> Result<UnixStream, crate::aimock_v3_transport::TransportError>;
+}
+
+#[cfg(target_os = "linux")]
+impl ProbeAcceptor for SecureProbeListener {
+    fn accept_probe(&self) -> Result<UnixStream, crate::aimock_v3_transport::TransportError> {
+        self.accept()
+    }
+}
+
+/// Longest pause between accepts after resource errors.
+#[cfg(target_os = "linux")]
+const PROBE_ACCEPT_BACKOFF_CAP: Duration = Duration::from_secs(1);
+
+// Answers probes until the listener breaks. Accept errors get the same three-way policy as
+// the Bun authority accept loop (run_bun_accept_loop):
+// - a refused peer closes only that connection, so the loop takes the next one;
+// - resource exhaustion (descriptor tables, buffers, memory) or an aborted connection is
+//   retried with exponential backoff, so a lasting shortage can't hold a core at 100%;
+// - any other error means the listening socket itself is unusable. The loop returns, which
+//   drops the listener and closes the socket. The kubelet's next liveness probe then fails to
+//   connect, and the pod restarts. Retrying a broken socket would spin a core forever, and
+//   could never recover, since nothing else in the process rebinds it.
+#[cfg(target_os = "linux")]
+fn run_probe_accept_loop<A: ProbeAcceptor>(acceptor: &A, lifecycle: &LiveAuthorityLifecyclePhase) {
+    use crate::aimock_v3_transport::TransportError;
+
+    let mut backoff = Duration::from_millis(10);
+    loop {
+        let mut stream = match acceptor.accept_probe() {
+            Ok(stream) => stream,
+            Err(TransportError::PeerCredentialPolicy) => continue,
+            Err(TransportError::AcceptIo(
+                libc::EMFILE | libc::ENFILE | libc::ENOBUFS | libc::ENOMEM | libc::ECONNABORTED,
+            )) => {
+                std::thread::sleep(backoff);
+                backoff = (backoff * 2).min(PROBE_ACCEPT_BACKOFF_CAP);
+                continue;
+            }
+            Err(_) => return,
+        };
+        backoff = Duration::from_millis(10);
+        let _ = write_probe_reply(&mut stream, lifecycle);
+    }
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) fn spawn_probe_server(
     listener: SecureProbeListener,
@@ -199,14 +249,7 @@ pub(crate) fn spawn_probe_server(
 ) -> Result<std::thread::JoinHandle<()>, String> {
     std::thread::Builder::new()
         .name("authority-probe".to_owned())
-        .spawn(move || {
-            loop {
-                let Ok(mut stream) = listener.accept() else {
-                    continue;
-                };
-                let _ = write_probe_reply(&mut stream, &lifecycle);
-            }
-        })
+        .spawn(move || run_probe_accept_loop(&listener, &lifecycle))
         .map_err(|error| format!("authority probe server thread failed to start: {error}"))
 }
 
@@ -240,6 +283,129 @@ mod tests {
             std::process::id(),
             NEXT.fetch_add(1, Ordering::Relaxed)
         ))
+    }
+
+    /// Hands the accept loop scripted results in order, then a fatal error once the script
+    /// runs out, so a loop that returns as it should always terminates.
+    #[cfg(target_os = "linux")]
+    struct ScriptedProbeAcceptor {
+        script: std::sync::Mutex<
+            std::collections::VecDeque<
+                Result<UnixStream, crate::aimock_v3_transport::TransportError>,
+            >,
+        >,
+        calls: Arc<AtomicU64>,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl ProbeAcceptor for ScriptedProbeAcceptor {
+        fn accept_probe(&self) -> Result<UnixStream, crate::aimock_v3_transport::TransportError> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            self.script
+                .lock()
+                .expect("probe acceptor script lock")
+                .pop_front()
+                .unwrap_or(Err(crate::aimock_v3_transport::TransportError::AcceptIo(
+                    libc::EBADF,
+                )))
+        }
+    }
+
+    /// Runs the accept loop over `script` on a thread. Returns whether the loop returned within
+    /// `deadline`, how many accepts it made, and how long it ran.
+    #[cfg(target_os = "linux")]
+    fn run_scripted_accept_loop(
+        script: Vec<Result<UnixStream, crate::aimock_v3_transport::TransportError>>,
+        deadline: Duration,
+    ) -> (bool, u64, Duration) {
+        let calls = Arc::new(AtomicU64::new(0));
+        let acceptor = ScriptedProbeAcceptor {
+            script: std::sync::Mutex::new(script.into()),
+            calls: Arc::clone(&calls),
+        };
+        let lifecycle = LiveAuthorityLifecyclePhase::new(AuthorityLifecyclePhase::AuthorityReady);
+        let (done_tx, done_rx) = std::sync::mpsc::channel();
+        let started = std::time::Instant::now();
+        // Detached on purpose: if the loop spins instead of returning, joining would hang the
+        // test, and the deadline below is what reports the failure.
+        std::thread::spawn(move || {
+            run_probe_accept_loop(&acceptor, &lifecycle);
+            let _ = done_tx.send(());
+        });
+        let returned = done_rx.recv_timeout(deadline).is_ok();
+        (returned, calls.load(Ordering::SeqCst), started.elapsed())
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_accept_loop_returns_on_a_broken_listener_instead_of_spinning() {
+        let (returned, calls, _) = run_scripted_accept_loop(
+            vec![Err(crate::aimock_v3_transport::TransportError::AcceptIo(
+                libc::EBADF,
+            ))],
+            Duration::from_secs(2),
+        );
+        assert!(
+            returned,
+            "the accept loop kept running on a broken listener"
+        );
+        assert_eq!(calls, 1, "a broken listener must not be retried");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_accept_loop_backs_off_on_resource_errors_then_answers() {
+        use crate::aimock_v3_transport::TransportError;
+
+        let (server_end, mut client_end) = UnixStream::pair().expect("probe stream pair");
+        let script = vec![
+            Err(TransportError::AcceptIo(libc::EMFILE)),
+            Err(TransportError::AcceptIo(libc::ENFILE)),
+            Err(TransportError::AcceptIo(libc::ENOBUFS)),
+            Err(TransportError::AcceptIo(libc::ECONNABORTED)),
+            Ok(server_end),
+        ];
+        let (returned, calls, elapsed) = run_scripted_accept_loop(script, Duration::from_secs(5));
+        assert!(
+            returned,
+            "the accept loop did not return when the script ran out"
+        );
+        // Four resource errors, the connection, then the fatal end of script.
+        assert_eq!(calls, 6);
+        // The four pauses are 10, 20, 40 and 80 ms. Without the backoff the four errors take
+        // microseconds, so this lower bound is what fails if the sleep is removed.
+        assert!(
+            elapsed >= Duration::from_millis(150),
+            "four resource errors took only {elapsed:?}; the loop did not back off"
+        );
+        let mut reply = String::new();
+        client_end
+            .read_to_string(&mut reply)
+            .expect("read the probe reply");
+        assert_eq!(
+            reply, READY_REPLY,
+            "the loop must still answer once accept recovers"
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn probe_accept_loop_takes_the_next_connection_after_a_refused_peer() {
+        use crate::aimock_v3_transport::TransportError;
+
+        let (server_end, mut client_end) = UnixStream::pair().expect("probe stream pair");
+        let script = vec![Err(TransportError::PeerCredentialPolicy), Ok(server_end)];
+        let (returned, calls, _) = run_scripted_accept_loop(script, Duration::from_secs(2));
+        assert!(
+            returned,
+            "the accept loop did not return when the script ran out"
+        );
+        assert_eq!(calls, 3, "a refused peer must not stop the loop");
+        let mut reply = String::new();
+        client_end
+            .read_to_string(&mut reply)
+            .expect("read the probe reply");
+        assert_eq!(reply, READY_REPLY);
     }
 
     #[test]
