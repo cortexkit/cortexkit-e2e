@@ -31,7 +31,7 @@ const ED25519_SPKI_PREFIX = Buffer.from("302a300506032b6570032100", "hex");
 const APPROVED_CHECKER_CONTRACT_SHA256 = "b26020c92c182a9c2540bb343bef576f282f073f4b1bb8105cd5004404f70ce1";
 const APPROVED_CAPABILITY_CONTRACT_SHA256 = "4bf24bd4273113559238bf5e33494b287799151875de9ce3ff1ba7e88a118080";
 
-const SCHEMA_FILES = {
+export const SCHEMA_FILES = {
   ...CHAOS_AIMOCK_V3_SCHEMA_FILES,
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.aft-release-pin/v1": "aft-release-pin.v1.schema.json",
@@ -735,9 +735,17 @@ const ajv = new Ajv({ allErrors: true, strict: true });
 const validators = new Map<KnownSchemaVersion, ValidateFunction<unknown>>();
 const schemaDirectory = fileURLToPath(new URL("./schema/", import.meta.url));
 
-for (const [version, fileName] of Object.entries(SCHEMA_FILES) as Array<[KnownSchemaVersion, string]>) {
-  const schema = JSON.parse(readFileSync(`${schemaDirectory}/${fileName}`, "utf8"));
-  validators.set(version, ajv.compile(schema));
+function validatorFor(version: KnownSchemaVersion): ValidateFunction<unknown> | undefined {
+  // Prototype property names historically reached the validation-failed error,
+  // but are not registered schemas and must not be treated as file names.
+  if (!Object.hasOwn(SCHEMA_FILES, version)) return undefined;
+  let validator = validators.get(version);
+  if (validator === undefined) {
+    const schema = JSON.parse(readFileSync(`${schemaDirectory}/${SCHEMA_FILES[version]}`, "utf8"));
+    validator = ajv.compile(schema);
+    validators.set(version, validator);
+  }
+  return validator;
 }
 
 function validationMessage(errors: ErrorObject[] | null | undefined): string {
@@ -866,7 +874,7 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
   if (expectedVersion !== undefined && version !== expectedVersion) {
     throw new Error(`expected schema version ${expectedVersion}, got ${version}`);
   }
-  const validator = validators.get(version as KnownSchemaVersion);
+  const validator = validatorFor(version as KnownSchemaVersion);
   if (validator === undefined || !validator(value)) throw new Error(`${version} validation failed: ${validationMessage(validator?.errors)}`);
 
   if (version === "chaos.artifact-manifest/v1" || version === "chaos.artifact-measurements/v1") {

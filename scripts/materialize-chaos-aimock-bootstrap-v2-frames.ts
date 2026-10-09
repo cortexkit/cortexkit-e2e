@@ -297,11 +297,6 @@ function schemaRowFrom(value: JsonValue, label: string): SchemaRow {
   };
 }
 
-function validateInstance(schema: JsonObject, value: JsonValue, label: string): void {
-  const validator: ValidateFunction = new Ajv({ allErrors: true, strict: false }).compile(schema as unknown as AnySchema);
-  assert(validator(value), `${label} does not validate: ${JSON.stringify(validator.errors)}`);
-}
-
 async function loadInputs(): Promise<MaterializerInputs> {
   const [catalogDocument, definitionsDocument, bindingsDocument, validationErrorsDocument] = await Promise.all([
     readJson(CATALOG_PATH),
@@ -502,9 +497,19 @@ class FrameMaterializer {
   readonly #inProgress = new Set<string>();
   readonly #existingSchemaCache = new Map<string, JsonObject>();
   readonly #handAuthoredCache = new Map<string, JsonValue>();
+  readonly #validators = new WeakMap<JsonObject, ValidateFunction>();
 
   constructor(inputs: MaterializerInputs) {
     this.#inputs = inputs;
+  }
+
+  #validateInstance(schema: JsonObject, value: JsonValue, label: string): void {
+    let validator = this.#validators.get(schema);
+    if (validator === undefined) {
+      validator = new Ajv({ allErrors: true, strict: false }).compile(schema as unknown as AnySchema);
+      this.#validators.set(schema, validator);
+    }
+    assert(validator(value), `${label} does not validate: ${JSON.stringify(validator.errors)}`);
   }
 
   async #schemaForRegistration(registration: Registration): Promise<{ readonly schema: JsonObject; readonly source: string; readonly rawFileSha256: string | null }> {
@@ -630,7 +635,7 @@ class FrameMaterializer {
             }
           }
 
-          validateInstance(schema, value, `${schemaId} materialized payload`);
+          this.#validateInstance(schema, value, `${schemaId} materialized payload`);
           this.#payloadCache.set(schemaId, clone(value));
           return clone(value);
         } catch (error) {
@@ -660,7 +665,7 @@ class FrameMaterializer {
     frameValue.payloadBase64 = Buffer.from(payload).toString("base64");
     frameValue.decodedLength = payload.byteLength;
     frameValue.payloadSha256 = sha256Hex(payload);
-    validateInstance(this.#inputs.frameSchema, frameValue, `${route.dispatchKey} BootstrapFrame wrapper`);
+    this.#validateInstance(this.#inputs.frameSchema, frameValue, `${route.dispatchKey} BootstrapFrame wrapper`);
 
     const schema = await this.#schemaForRegistration(registration);
     const framePath = `${BOOTSTRAP_V2_FRAME_FIXTURE_ROOT}/frames/${route.registrationId}.frame.json`;

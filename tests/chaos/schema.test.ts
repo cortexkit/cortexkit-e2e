@@ -1,12 +1,14 @@
 import { describe, expect, test } from "bun:test";
 import { createHash, createPrivateKey, sign } from "node:crypto";
 import { readFileSync } from "node:fs";
+import Ajv from "ajv";
 
 import {
   inspectVerifiedSignedEnvelope,
   loadVerifiedCampaignEad,
   loadVersionedFile,
   parseVersionedText,
+  SCHEMA_FILES,
   signedEnvelopePreimage,
   validateCampaignLifecycle,
   validateCapabilityManifest,
@@ -86,6 +88,40 @@ function clone<T>(value: T): T {
 const capabilities = validateCapabilityManifest(loadVersionedFile("chaos/capabilities.yaml"));
 
 describe("versioned chaos schemas", () => {
+  test("compiles every registered schema, including unused schemas", () => {
+    const ajv = new Ajv({ allErrors: true, strict: true });
+    for (const [version, fileName] of Object.entries(SCHEMA_FILES)) {
+      const schema = JSON.parse(readFileSync(new URL(`../../src/chaos/schema/${fileName}`, import.meta.url), "utf8"));
+      expect(() => ajv.compile(schema), version).not.toThrow();
+    }
+  });
+
+  test("compiles only on first use and reuses validators in a fresh process", async () => {
+    const child = Bun.spawn([process.execPath, "--eval", `
+      import Ajv from "ajv";
+      import { strict as assert } from "node:assert";
+      const original = Ajv.prototype.compile;
+      let compiles = 0;
+      Ajv.prototype.compile = function (...args) {
+        compiles += 1;
+        return original.apply(this, args);
+      };
+      const { validateVersionedDocument } = await import("./src/chaos/schema.ts");
+      assert.equal(compiles, 0);
+      for (let index = 0; index < 2; index += 1) {
+        assert.throws(() => validateVersionedDocument({ schemaVersion: "chaos.reviewed-source-pins/v1" }), /validation failed/);
+        assert.equal(compiles, 1);
+      }
+      assert.throws(() => validateVersionedDocument({ schemaVersion: "not-registered" }), { message: "unknown schema version in schemaVersion: not-registered" });
+      for (const schemaVersion of ["constructor", "toString", "__proto__"]) {
+        assert.throws(() => validateVersionedDocument({ schemaVersion }), { message: schemaVersion + " validation failed: " });
+      }
+      assert.equal(compiles, 1);
+    `], { cwd: new URL("../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" });
+    const stderr = await new Response(child.stderr).text();
+    expect(await child.exited, stderr).toBe(0);
+  });
+
   test("validates source-owned capabilities and pinned platform dependencies", () => {
     const scenarioRows: ExpectedScenarioRow[] = capabilities.scenarios.map((scenario) => [
       scenario.id,
