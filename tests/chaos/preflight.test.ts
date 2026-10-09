@@ -215,10 +215,11 @@ describe("chaos preflight", () => {
     chmodSync(path, 0o700);
     const ready = join(specimenRoot, "mutator-ready");
     const mutator = spawn(
-      "/bin/sh",
-      ["-c", 'touch "$2"; while :; do chmod 700 "$1"; chmod 711 "$1"; done', "preflight-mutator", path, ready],
-      { stdio: "ignore" },
+      "/bin/bash",
+      ["-c", 'end=$((SECONDS+10)); touch "$2"; while (( SECONDS < end )); do chmod 700 "$1"; chmod 711 "$1"; done', "preflight-mutator", path, ready],
+      { stdio: "ignore", detached: true },
     );
+    const exited = new Promise<void>((resolve) => mutator.once("close", () => resolve()));
     try {
       const deadline = Date.now() + 2_000;
       while (!existsSync(ready) && Date.now() < deadline) await Bun.sleep(5);
@@ -227,7 +228,13 @@ describe("chaos preflight", () => {
         "metadata changed while hashing",
       );
     } finally {
-      mutator.kill("SIGKILL");
+      try {
+        if (mutator.pid !== undefined) process.kill(-mutator.pid, "SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      } finally {
+        await exited;
+      }
     }
   });
 

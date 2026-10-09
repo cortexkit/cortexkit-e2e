@@ -265,8 +265,8 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
     const root = mkdtempSync(join(tmpdir(), "cke2e-guard-self-exec-"));
     roots.push(root);
     const evidence = new ChaosEvidence(root, template("self-exec-race"));
-    const script = `trap 'exec "$0" -e "setInterval(() => {}, 1000)"' USR1; printf ready; while :; do :; done`;
-    const child = spawn("/bin/sh", ["-c", script, process.execPath]);
+    const script = `trap 'exec "$0" -e "setTimeout(() => process.exit(0), 10000)"' USR1; end=$((SECONDS+10)); printf ready; while (( SECONDS < end )); do :; done`;
+    const child = spawn("/bin/bash", ["-c", script, process.execPath]);
     await new Promise<void>((resolve, reject) => {
       child.stdout.once("data", () => resolve());
       child.once("exit", (code) => reject(new Error(`self-exec racer exited before ready: ${String(code)}`)));
