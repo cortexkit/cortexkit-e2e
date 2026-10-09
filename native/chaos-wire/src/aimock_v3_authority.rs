@@ -25474,9 +25474,25 @@ impl AuthorityContext {
                 "authority context is not at the live readiness phase",
             ));
         }
+        let authority_replay = self.journals.replay(AUTHORITY_JOURNAL_ID)?;
+        let readiness_position = authority_replay.frames.iter().position(|frame| {
+            frame.receipt == self.readiness_receipt
+                && frame.schema == V3Schema::AuthorityRecord
+                && frame.value["recordKind"] == "AuthorityReadiness"
+                && frame.value["payloadBytesBase64"] == BASE64.encode(readiness_bytes)
+        });
+        // Readiness remains the admission boundary when renewals extend the journal.
+        // Only freshness heads and admitted leases may follow it without changing that cut.
         if readiness_receipt != &self.readiness_receipt
-            || self.journals.replay(AUTHORITY_JOURNAL_ID)?.latest_receipt()
-                != Some(&self.readiness_receipt)
+            || readiness_position.is_none_or(|position| {
+                authority_replay.frames[position + 1..].iter().any(|frame| {
+                    frame.schema != V3Schema::AuthorityRecord
+                        || !matches!(
+                            frame.value["recordKind"].as_str(),
+                            Some("FreshnessHead" | "FreshnessLeaseAdmitted")
+                        )
+                })
+            })
         {
             return Err(failure(
                 "authority readiness receipt is not the live authority head",
@@ -41019,6 +41035,80 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             fixture.context.authority_cut(),
             "authority freshness is not currently valid",
         );
+    }
+
+    #[test]
+    fn authority_use_accepts_post_readiness_freshness_head_append() {
+        let mut fixture = authority_fixture("readiness-freshness-renewal");
+        fixture.context.authority_cut().unwrap();
+        let envelope = sign_test_lifecycle_payload(
+            &fixture.context.receiver_secret,
+            V3Schema::FreshnessHead,
+            "FreshnessHead",
+            "host-witness",
+            "cortexkit-chaos-freshness-head/v1",
+            "post-readiness-head",
+        );
+        let record = authority_record(
+            AuthorityRecordKind::FreshnessHead,
+            &envelope,
+            fixture.context.readiness_receipt.to_embedded_value(),
+        );
+        fixture
+            .context
+            .journals
+            .append(AUTHORITY_JOURNAL_ID, &record, V3Schema::AuthorityRecord)
+            .unwrap();
+        assert_ne!(
+            fixture
+                .context
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .latest_receipt(),
+            Some(&fixture.context.readiness_receipt)
+        );
+        fixture.context.authority_cut().unwrap();
+    }
+
+    #[test]
+    fn authority_use_accepts_post_readiness_lease_append_without_lease_currency() {
+        let mut fixture = authority_fixture("readiness-lease-renewal");
+        fixture.context.authority_cut().unwrap();
+        let corpus: Value = serde_json::from_str(include_str!(
+            "../../../fixtures/chaos-wire/aimock-authority.v3.normalized.json"
+        ))
+        .unwrap();
+        let input = corpus["fixedNonKernelInputs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|input| input["inputName"] == "real-signature-freshness-lease-admitted")
+            .unwrap();
+        let bytes = BASE64
+            .decode(input["exactBytes"]["bytesBase64"].as_str().unwrap())
+            .unwrap();
+        let mut record: Value = serde_json::from_slice(&bytes).unwrap();
+        record["priorAuthorityReceipt"] = fixture.context.readiness_receipt.to_embedded_value();
+        fixture
+            .context
+            .journals
+            .append(
+                AUTHORITY_JOURNAL_ID,
+                &canonical(&record),
+                V3Schema::AuthorityRecord,
+            )
+            .unwrap();
+        assert_ne!(
+            fixture
+                .context
+                .journals
+                .replay(AUTHORITY_JOURNAL_ID)
+                .unwrap()
+                .latest_receipt(),
+            Some(&fixture.context.readiness_receipt)
+        );
+        fixture.context.authority_cut().unwrap();
     }
 
     #[test]
