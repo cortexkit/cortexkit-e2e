@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { existsSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -632,14 +633,40 @@ fn output(file: File) {
 fn main() { let path = env::args().nth(1).expect("source path"); let source = fs::read_to_string(path).expect("read source"); output(syn::parse_file(&source).expect("syn parse")); }
 `;
 
+const SYN_ANALYZER_MANIFEST = `[package]\nname = "chaos-bootstrap-v2-syn"\nversion = "0.0.0"\nedition = "2021"\n\n[[bin]]\nname = "chaos-bootstrap-v2-syn"\npath = "src.rs"\n\n[dependencies]\nsyn = { version = "=2.0.118", features = ["full", "visit"] }\n`;
+
+function synAnalyzerBinary(): string {
+  const key = createHash("sha256").update(SYN_ANALYZER_MANIFEST).update(SYN_ANALYZER_SOURCE).update(process.platform).update(process.arch).digest("hex");
+  const temporaryCache = join(tmpdir(), `cke2e-syn-analyzer-${key}`);
+  const binaryPath = join("target", "debug", process.platform === "win32" ? "chaos-bootstrap-v2-syn.exe" : "chaos-bootstrap-v2-syn");
+  const binary = join(temporaryCache, binaryPath);
+  if (existsSync(binary)) return binary;
+
+  // Publish only a complete build. Concurrent first callers build in separate
+  // directories, and the loser uses the winner's atomically published binary.
+  const temporaryBuild = mkdtempSync(`${temporaryCache}.staging-`);
+  try {
+    writeFileSync(join(temporaryBuild, "Cargo.toml"), SYN_ANALYZER_MANIFEST);
+    writeFileSync(join(temporaryBuild, "src.rs"), SYN_ANALYZER_SOURCE);
+    const result = spawnSync("cargo", ["build", "--quiet", "--offline", "--target-dir", join(temporaryBuild, "target")], { cwd: temporaryBuild, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    if (result.status !== 0) throw new Error(`syn analyzer failed: ${(result.stderr || result.stdout).trim()}`);
+    try {
+      renameSync(temporaryBuild, temporaryCache);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code;
+      if ((code !== "EEXIST" && code !== "ENOTEMPTY") || !existsSync(binary)) throw error;
+    }
+    return binary;
+  } finally {
+    rmSync(temporaryBuild, { recursive: true, force: true });
+  }
+}
+
 function rustAnalyzer(root: string, source: string, label: string): RustAnalysis {
   const temporary = mkdtempSync(join(tmpdir(), "chaos-bootstrap-v2-syn-"));
   try {
-    writeFileSync(join(temporary, "Cargo.toml"), `[package]\nname = "chaos-bootstrap-v2-syn"\nversion = "0.0.0"\nedition = "2021"\n\n[dependencies]\nsyn = { version = "=2.0.118", features = ["full", "visit"] }\n`);
-    writeFileSync(join(temporary, "src.rs"), SYN_ANALYZER_SOURCE);
     writeFileSync(join(temporary, label), source);
-    writeFileSync(join(temporary, "Cargo.toml"), `[package]\nname = "chaos-bootstrap-v2-syn"\nversion = "0.0.0"\nedition = "2021"\n\n[[bin]]\nname = "chaos-bootstrap-v2-syn"\npath = "src.rs"\n\n[dependencies]\nsyn = { version = "=2.0.118", features = ["full", "visit"] }\n`);
-    const result = spawnSync("cargo", ["run", "--quiet", "--offline", "--", label], { cwd: temporary, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+    const result = spawnSync(synAnalyzerBinary(), [join(temporary, label)], { cwd: temporary, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
     if (result.status !== 0) throw new Error(`syn analyzer failed: ${(result.stderr || result.stdout).trim()}`);
     const parsed = JSON.parse(result.stdout) as {
       publicItems?: unknown;
