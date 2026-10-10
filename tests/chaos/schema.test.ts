@@ -117,7 +117,7 @@ describe("versioned chaos schemas", () => {
         assert.throws(() => validateVersionedDocument({ schemaVersion }), { message: schemaVersion + " validation failed: " });
       }
       assert.equal(compiles, 1);
-    `], { cwd: new URL("../..", import.meta.url).pathname, stdout: "pipe", stderr: "pipe" });
+    `], { cwd: new URL("../..", import.meta.url).pathname, env: process.env, stdout: "pipe", stderr: "pipe" });
     const stderr = await new Response(child.stderr).text();
     expect(await child.exited, stderr).toBe(0);
   });
