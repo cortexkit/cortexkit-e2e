@@ -12,6 +12,9 @@
 #[path = "aimock_v3_recovery_compiler.rs"]
 mod recovery_compiler;
 
+#[path = "aimock_v3_authority/freshness_lease.rs"]
+mod freshness_lease;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::CString;
 use std::fs::File;
@@ -10954,6 +10957,8 @@ fn bootstrap_epoch_accumulator_verdict(frames: &[Vec<u8>]) -> BootstrapEpochAccu
 
 struct VerifiedBootstrapEpochAuthorityParts {
     current_controller: TrustedBootstrapKey,
+    current_admission_signer: TrustedBootstrapKey,
+    admission_signer_history: Vec<TrustedBootstrapKey>,
     accepted: AcceptedCarrierEpochProjectionV2,
     pre_marker_bundle: PreMarkerAuthorityBundleV2,
     manifest_members: [CanonicalBytesV2<
@@ -10997,6 +11002,8 @@ mod verified_bootstrap_epoch {
     /// or caller-supplied values. The module's projection function is the sole production entry.
     pub(super) struct VerifiedBootstrapEpoch {
         current_controller: TrustedBootstrapKey,
+        current_admission_signer: TrustedBootstrapKey,
+        admission_signer_history: Vec<TrustedBootstrapKey>,
         local_provisioning_anchor: CanonicalBytesV2<
             HostPromotionProvisioningAnchorV2,
             CanonicalJsonV2,
@@ -11086,6 +11093,8 @@ mod verified_bootstrap_epoch {
         pub(super) fn into_authority_parts(self) -> VerifiedBootstrapEpochAuthorityParts {
             let Self {
                 current_controller,
+                current_admission_signer,
+                admission_signer_history,
                 local_provisioning_anchor: _,
                 local_provisioning_anchor_descriptor: _,
                 accepted,
@@ -11115,6 +11124,8 @@ mod verified_bootstrap_epoch {
             } = self;
             VerifiedBootstrapEpochAuthorityParts {
                 current_controller,
+                current_admission_signer,
+                admission_signer_history,
                 accepted,
                 pre_marker_bundle,
                 manifest_members,
@@ -11187,6 +11198,12 @@ mod verified_bootstrap_epoch {
         (
             VerifiedBootstrapEpoch {
                 current_controller: final_roster.current_controller().clone(),
+                current_admission_signer: final_roster.admission_signer.key.clone(),
+                admission_signer_history: final_roster
+                    .admission_roots
+                    .iter()
+                    .map(|root| root.key.clone())
+                    .collect(),
                 local_provisioning_anchor,
                 local_provisioning_anchor_descriptor,
                 accepted,
@@ -19930,6 +19947,8 @@ mod projected_authority_anchors {
     #[derive(Clone)]
     pub(super) struct VerifiedAuthorityAnchors {
         current_controller: TrustedBootstrapKey,
+        current_admission_signer: TrustedBootstrapKey,
+        admission_signer_history: Vec<TrustedBootstrapKey>,
         pre_lock_session_hello_bytes: Vec<u8>,
         active_campaign_bytes: Vec<u8>,
         host_witness_enrollment_bytes: Vec<u8>,
@@ -19960,6 +19979,8 @@ mod projected_authority_anchors {
     ) -> VerifiedAuthorityAnchors {
         let VerifiedBootstrapEpochAuthorityParts {
             current_controller,
+            current_admission_signer,
+            admission_signer_history,
             accepted,
             pre_marker_bundle,
             manifest_members,
@@ -20016,6 +20037,8 @@ mod projected_authority_anchors {
 
         VerifiedAuthorityAnchors {
             current_controller,
+            current_admission_signer,
+            admission_signer_history,
             pre_lock_session_hello_bytes: hello.bytes,
             active_campaign_bytes: verified_local_marker.exact_fixed_bytes,
             host_witness_enrollment_bytes,
@@ -20041,6 +20064,14 @@ mod projected_authority_anchors {
     impl VerifiedAuthorityAnchors {
         pub(super) fn current_controller(&self) -> &TrustedBootstrapKey {
             &self.current_controller
+        }
+
+        pub(super) fn current_admission_signer(&self) -> &TrustedBootstrapKey {
+            &self.current_admission_signer
+        }
+
+        pub(super) fn admission_signer_history(&self) -> &[TrustedBootstrapKey] {
+            &self.admission_signer_history
         }
 
         pub(super) fn pre_lock_session_hello_bytes(&self) -> &[u8] {
@@ -22365,6 +22396,7 @@ enum AuthorityRecordKind {
     VolumeEnrollmentHeadAcknowledged,
     ProcessActivation,
     FreshnessHead,
+    FreshnessLeaseAdmitted,
     Revocation,
     SafePrefixRecoveryCompleted,
     AuthorityReadiness,
@@ -22380,6 +22412,7 @@ impl AuthorityRecordKind {
             "VolumeEnrollmentHeadAcknowledged" => Ok(Self::VolumeEnrollmentHeadAcknowledged),
             "ProcessActivation" => Ok(Self::ProcessActivation),
             "FreshnessHead" => Ok(Self::FreshnessHead),
+            "FreshnessLeaseAdmitted" => Ok(Self::FreshnessLeaseAdmitted),
             "Revocation" => Ok(Self::Revocation),
             "SafePrefixRecoveryCompleted" => Ok(Self::SafePrefixRecoveryCompleted),
             "AuthorityReadiness" => Ok(Self::AuthorityReadiness),
@@ -22396,6 +22429,7 @@ impl AuthorityRecordKind {
             Self::VolumeEnrollmentHeadAcknowledged => "VolumeEnrollmentHeadAcknowledged",
             Self::ProcessActivation => "ProcessActivation",
             Self::FreshnessHead => "FreshnessHead",
+            Self::FreshnessLeaseAdmitted => "FreshnessLeaseAdmitted",
             Self::Revocation => "Revocation",
             Self::SafePrefixRecoveryCompleted => "SafePrefixRecoveryCompleted",
             Self::AuthorityReadiness => "AuthorityReadiness",
@@ -22411,6 +22445,7 @@ impl AuthorityRecordKind {
             Self::VolumeEnrollmentHeadAcknowledged => V3Schema::VolumeEnrollmentHead,
             Self::ProcessActivation => V3Schema::ProcessActivation,
             Self::FreshnessHead => V3Schema::FreshnessHead,
+            Self::FreshnessLeaseAdmitted => V3Schema::FreshnessLeaseDelivery,
             Self::Revocation => V3Schema::Revocation,
             Self::SafePrefixRecoveryCompleted => V3Schema::SafePrefixRecoveryCompleted,
             Self::AuthorityReadiness => V3Schema::AuthorityReadiness,
@@ -22421,6 +22456,7 @@ impl AuthorityRecordKind {
         match self {
             Self::ReceiverSuperseded => "ReceiverSupersession",
             Self::VolumeEnrollmentHeadAcknowledged => "VolumeEnrollmentHead",
+            Self::FreshnessLeaseAdmitted => "FreshnessLeaseDelivery",
             other => other.wire_name(),
         }
     }
@@ -22430,7 +22466,7 @@ impl AuthorityRecordKind {
             Self::NoPriorEnrollment | Self::ReceiverSuperseded | Self::Revocation => {
                 "DualSignerEnvelope"
             }
-            Self::SafePrefixRecoveryCompleted => "CanonicalPayload",
+            Self::SafePrefixRecoveryCompleted | Self::FreshnessLeaseAdmitted => "CanonicalPayload",
             _ => "SingleSignerEnvelope",
         }
     }
@@ -22479,6 +22515,7 @@ fn lifecycle_signer_role(role: &str) -> &str {
     match role {
         "Runner" => "runner",
         "HostWitness" => "host-witness",
+        "AdmissionSigner" => "admission-signer",
         _ => role,
     }
 }
@@ -22653,6 +22690,10 @@ fn parse_authority_record(
     };
     let inner = parse_v3_artifact_for_parity(&inner_bytes, kind.schema())?;
     let keys = trusted_lifecycle_keys(roots, receiver);
+    if kind == AuthorityRecordKind::FreshnessLeaseAdmitted {
+        freshness_lease::verify_delivery_signature(&encoded, roots)
+            .map_err(|rejection| failure(rejection.to_string()))?;
+    }
     if let Some((role, domain)) = kind.signer() {
         verify_single_signer_envelope_against_trusted_keys(
             &encoded,
@@ -22700,6 +22741,10 @@ impl LifecyclePhase {
             (Self::Activated | Self::Fresh, AuthorityRecordKind::FreshnessHead) => Ok(Self::Fresh),
             (Self::Ready, AuthorityRecordKind::FreshnessHead) => Ok(Self::Ready),
             (Self::AuthorityReady, AuthorityRecordKind::FreshnessHead) => Ok(Self::AuthorityReady),
+            (Self::Ready, AuthorityRecordKind::FreshnessLeaseAdmitted) => Ok(Self::Ready),
+            (Self::AuthorityReady, AuthorityRecordKind::FreshnessLeaseAdmitted) => {
+                Ok(Self::AuthorityReady)
+            }
             (Self::Fresh, AuthorityRecordKind::SafePrefixRecoveryCompleted) => {
                 Ok(Self::RecoverySealed)
             }
@@ -22738,6 +22783,7 @@ struct ReplayedLifecycle {
     readiness: Option<(Vec<u8>, StoreAppendReceipt, ValidityWindow)>,
     revocation: Option<(Vec<u8>, StoreAppendReceipt, Value)>,
     revoked: bool,
+    leases: freshness_lease::FreshnessLeaseState,
 }
 
 impl ReplayedLifecycle {
@@ -22757,6 +22803,7 @@ impl ReplayedLifecycle {
             readiness: None,
             revocation: None,
             revoked: false,
+            leases: freshness_lease::FreshnessLeaseState::default(),
         }
     }
 }
@@ -22787,6 +22834,8 @@ fn replay_authority_lifecycle(
 ) -> Result<ReplayedLifecycle, WireError> {
     let mut lifecycle = ReplayedLifecycle::empty(phase);
     let mut previous: Option<&StoreAppendReceipt> = None;
+    // Historical ordering is evidence only; it must not seed live lease currency after replay.
+    let mut replay_lease_not_before = None;
     for frame in &replay.frames {
         if frame.schema != V3Schema::AuthorityRecord {
             return Err(failure(
@@ -22831,6 +22880,8 @@ fn replay_authority_lifecycle(
                 lifecycle.current_start_payload = Some(parsed.inner.clone());
             }
             AuthorityRecordKind::ReceiverEnrollment => {
+                lifecycle.leases.clear_activation();
+                replay_lease_not_before = None;
                 lifecycle.receiver_key = Some(receiver_key_from_enrollment(&parsed.inner)?);
                 lifecycle.enrollment = Some((parsed.encoded_payload, frame.receipt.clone()));
                 lifecycle.store_replay = None;
@@ -22854,12 +22905,23 @@ fn replay_authority_lifecycle(
                     Some((parsed.encoded_payload, frame.receipt.clone()));
             }
             AuthorityRecordKind::ProcessActivation => {
+                lifecycle.leases.clear_activation();
+                replay_lease_not_before = None;
                 lifecycle.activation = Some((parsed.encoded_payload, frame.receipt.clone()));
             }
             AuthorityRecordKind::FreshnessHead => {
                 let validity = ValidityWindow::from_payload(&parsed.inner)?;
                 lifecycle.freshness =
                     Some((parsed.encoded_payload, frame.receipt.clone(), validity));
+            }
+            AuthorityRecordKind::FreshnessLeaseAdmitted => {
+                freshness_lease::replay_admitted_lease(
+                    &mut lifecycle,
+                    roots,
+                    &parsed.encoded_payload,
+                    &frame.receipt,
+                    &mut replay_lease_not_before,
+                )?;
             }
             AuthorityRecordKind::SafePrefixRecoveryCompleted => {
                 lifecycle.recovery_seal = Some(frame.receipt.clone());
@@ -22881,6 +22943,7 @@ fn replay_authority_lifecycle(
                 ));
             }
             AuthorityRecordKind::Revocation => {
+                lifecycle.leases.clear_pending();
                 lifecycle.revoked = true;
                 lifecycle.readiness = None;
                 lifecycle.revocation =
@@ -25303,7 +25366,7 @@ fn controller_signature_rejection(
 /// References below are to docs/chaos-suite-design.md: the live cut is the sidecar's current
 /// independently verified authority state, not facts supplied by the action's signer.
 /// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
-/// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes.
+/// signingFreshnessLeaseDigest has retained lease evidence; command currentness binding is still unbuilt.
 /// signingAdmissionHeadDigest equals admissionHeadDigest, the retained campaign admission receipt checksum.
 /// scenarioId/universe are verified roots; the unbuilt L815 check must join the signed action to live authority before dispatch.
 struct ControllerSignedActionIdentity {
@@ -25340,7 +25403,7 @@ impl AuthorityContext {
     /// References below are to docs/chaos-suite-design.md; live facts mean independently verified
     /// current authority state, which this signature stage does not compare with the signed action.
     /// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
-    /// signingFreshnessLeaseDigest lacks retained admission-signer lease bytes.
+    /// signingFreshnessLeaseDigest has retained lease evidence; command currentness binding is still unbuilt.
     /// signingAdmissionHeadDigest equals admissionHeadDigest, the retained campaign admission receipt checksum.
     /// scenarioId/universe are verified roots; the unbuilt L815 check must join the signed action to live authority before dispatch.
     fn controller_signed_action_identity(
@@ -25874,6 +25937,16 @@ enum RunnerLifecycleAdmissionRejectionCode {
     ReceiverKeyPublicationRejected,
     ReadinessTransitionRejected,
     OperationalEventUnavailable,
+    FreshnessLeaseWrapperMalformed,
+    FreshnessLeaseWrongSigner,
+    FreshnessLeaseJoinMismatch,
+    FreshnessLeaseOutsideValidity,
+    FreshnessLeaseNotBeforeRegression,
+    FreshnessLeasePhaseDeferred,
+    FreshnessLeasePendingDiscarded,
+    FreshnessLeasePhaseIllegalArrival,
+    FreshnessLeaseNotAdmitted,
+    FreshnessLeaseExpired,
 }
 
 #[derive(Debug)]
@@ -25907,6 +25980,7 @@ fn runner_lifecycle_rejection(
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum RunnerLifecycleEventKind {
     FreshnessHead,
+    FreshnessLeaseDelivery,
     Revocation,
     VolumeEnrollmentHead,
     ReceiverSupersession,
@@ -25921,6 +25995,7 @@ impl RunnerLifecycleEventKind {
     fn parse(value: &str) -> Option<Self> {
         match value {
             "FreshnessHead" => Some(Self::FreshnessHead),
+            "FreshnessLeaseDelivery" => Some(Self::FreshnessLeaseDelivery),
             "Revocation" => Some(Self::Revocation),
             "VolumeEnrollmentHead" => Some(Self::VolumeEnrollmentHead),
             "ReceiverSupersession" => Some(Self::ReceiverSupersession),
@@ -26025,6 +26100,12 @@ fn parse_runner_lifecycle_event(
         let detail = error.to_string();
         let code = if detail == VOLUME_ENVELOPE_PAYLOAD_DIGEST_MISMATCH {
             RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed
+        } else if event_kind == RunnerLifecycleEventKind::FreshnessLeaseDelivery {
+            if detail.contains("signed-control payload/signer mapping") {
+                RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseWrongSigner
+            } else {
+                RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseWrapperMalformed
+            }
         } else {
             RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid
         };
@@ -27397,6 +27478,7 @@ impl AuthorityLifecycleAdapter {
                 self.lifecycle.current_start_payload = Some(parsed_record.inner);
             }
             AuthorityRecordKind::ReceiverEnrollment => {
+                self.lifecycle.leases.clear_activation();
                 self.lifecycle.receiver_key = receiver;
                 self.lifecycle.enrollment = Some((encoded_payload.to_vec(), receipt.clone()));
                 self.lifecycle.store_replay = None;
@@ -27420,6 +27502,7 @@ impl AuthorityLifecycleAdapter {
                     Some((encoded_payload.to_vec(), receipt.clone()));
             }
             AuthorityRecordKind::ProcessActivation => {
+                self.lifecycle.leases.clear_activation();
                 self.lifecycle.activation = Some((encoded_payload.to_vec(), receipt.clone()));
             }
             AuthorityRecordKind::FreshnessHead => {
@@ -27429,6 +27512,8 @@ impl AuthorityLifecycleAdapter {
                 self.lifecycle.freshness =
                     Some((encoded_payload.to_vec(), receipt.clone(), validity));
             }
+            // Currency is installed by lease admission only after this durable append returns.
+            AuthorityRecordKind::FreshnessLeaseAdmitted => {}
             AuthorityRecordKind::SafePrefixRecoveryCompleted => {
                 self.lifecycle.recovery_seal = Some(receipt.clone());
             }
@@ -27444,6 +27529,7 @@ impl AuthorityLifecycleAdapter {
                     Some((encoded_payload.to_vec(), receipt.clone(), validity));
             }
             AuthorityRecordKind::Revocation => {
+                self.lifecycle.leases.clear_pending();
                 self.lifecycle.revoked = true;
                 self.lifecycle.readiness = None;
                 self.lifecycle.revocation = Some((
@@ -28131,6 +28217,8 @@ impl AuthorityLifecycleAdapter {
         let freshness_head_digest = digest(&freshness.0);
         let receipt = self
             .append_sidecar_lifecycle_payload(AuthorityRecordKind::AuthorityReadiness, payload)?;
+        self.lifecycle.phase.set(LifecyclePhase::AuthorityReady);
+        let _ = self.admit_pending_lease()?;
         let secret = self
             .receiver_secret
             .take()
@@ -28156,8 +28244,7 @@ impl AuthorityLifecycleAdapter {
             validity,
             revoked: false,
         };
-        context.assert_current_before_authority_ready()?;
-        context.lifecycle.phase.set(LifecyclePhase::AuthorityReady);
+        context.assert_current()?;
         Ok(AuthorityReady { context })
     }
 
@@ -28248,6 +28335,23 @@ fn admit_runner_lifecycle_event(
         RunnerLifecycleEventKind::FreshnessHead => {
             adapter.admit_freshness_head(&event.payload_bytes)?;
         }
+        RunnerLifecycleEventKind::FreshnessLeaseDelivery => {
+            if let Err(rejection) =
+                adapter.admit_freshness_lease(&event.payload_bytes, *expected_sequence)
+            {
+                if rejection.code
+                    == RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePhaseDeferred
+                {
+                    *expected_sequence = expected_sequence.checked_add(1).ok_or_else(|| {
+                        runner_lifecycle_rejection(
+                            RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
+                            "runner event sequence overflowed u64",
+                        )
+                    })?;
+                }
+                return Err(rejection);
+            }
+        }
         RunnerLifecycleEventKind::Revocation => {
             adapter
                 .append_host_lifecycle_envelope(
@@ -28258,6 +28362,9 @@ fn admit_runner_lifecycle_event(
         }
         RunnerLifecycleEventKind::ClientDeathAttested
         | RunnerLifecycleEventKind::ClientReplacementEligibility => {
+            adapter.precheck_event_freshness_lease(event.kind, &event.payload_bytes)?;
+            // Lease membership is necessary but not sufficient: full death/replacement admission
+            // still requires live episode state, which the operational ingress has not built yet.
             return Err(runner_lifecycle_rejection(
                 RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
                 "runner operation event requires an activated authority",
@@ -28960,12 +29067,22 @@ where
                     "authority is poisoned",
                 ));
             }
-            admit_runner_lifecycle_event(
+            let admitted = admit_runner_lifecycle_event(
                 &mut channel,
                 adapter.as_mut().expect("driver owns the adapter"),
                 &mut expected_sequence,
                 event,
-            )?;
+            );
+            if let Err(rejection) = admitted {
+                if rejection.code
+                    == RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePhaseDeferred
+                {
+                    // stderr is the fixed inherited diagnostic descriptor, never a caller path.
+                    eprintln!("{rejection}");
+                    continue;
+                }
+                return Err(rejection);
+            }
         }
     })();
     shared.poison();
@@ -30002,6 +30119,9 @@ fn verify_bootstrap_exactness(
 
 #[cfg(test)]
 mod tests {
+    mod freshness_lease_tests {
+        include!("aimock_v3_freshness_lease_authority_tests.rs");
+    }
     mod freshness_driver_tests {
         include!("aimock_v3_authority_tests.rs");
     }
@@ -32262,8 +32382,10 @@ mod tests {
         test_roots_from_sources(default_test_anchor_sources(keys))
     }
 
-    const VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY: [&str; 27] = [
+    const VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY: [&str; 29] = [
         "current_controller",
+        "current_admission_signer",
+        "admission_signer_history",
         "local_provisioning_anchor",
         "local_provisioning_anchor_descriptor",
         "accepted",
@@ -32299,12 +32421,24 @@ mod tests {
         producer_output_arity: &'static str,
     }
 
-    const VERIFIED_BOOTSTRAP_EPOCH_DERIVATION: [EpochFieldDerivation; 27] = [
+    const VERIFIED_BOOTSTRAP_EPOCH_DERIVATION: [EpochFieldDerivation; 29] = [
         EpochFieldDerivation {
             field: "current_controller",
             declared_arity: "1",
             producer: "verify_bootstrap_roster_carriers.final_roster.current_controller",
             producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "current_admission_signer",
+            declared_arity: "1",
+            producer: "verify_bootstrap_roster_carriers.final_roster.admission_signer.key",
+            producer_output_arity: "1",
+        },
+        EpochFieldDerivation {
+            field: "admission_signer_history",
+            declared_arity: "1..=4",
+            producer: "verify_bootstrap_roster_carriers.final_roster.admission_roots",
+            producer_output_arity: "1..=4",
         },
         EpochFieldDerivation {
             field: "local_provisioning_anchor",
@@ -32473,15 +32607,17 @@ mod tests {
     fn verified_bootstrap_epoch_mint_contract_verdict(
         authority_bearing_rows: usize,
     ) -> VerifiedBootstrapEpochMintVerdict {
-        if authority_bearing_rows == 26 {
+        if authority_bearing_rows == 28 {
             VerifiedBootstrapEpochMintVerdict::Accepted
         } else {
             VerifiedBootstrapEpochMintVerdict::Rejected
         }
     }
 
-    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 16] = [
+    const AUTHORITY_ANCHOR_SOURCE_TRACE: [(&str, &str); 18] = [
         ("current_controller", "epoch.current_controller"),
+        ("current_admission_signer", "epoch.current_admission_signer"),
+        ("admission_signer_history", "epoch.admission_signer_history"),
         ("pre_lock_session_hello_bytes", "epoch.hello"),
         (
             "active_campaign_bytes",
@@ -32541,7 +32677,7 @@ mod tests {
         ),
         (
             "roster_carriers",
-            "roster carriers retain roster-policy authority; subject enrollment anchors come only from the enrollment/status family",
+            "roster carriers retain raw policy history; current and historical admission-signer roots are projected separately, while subject keys still come only from enrollment/status",
         ),
         (
             "roster_carrier_digests",
@@ -32586,7 +32722,7 @@ mod tests {
 
     #[test]
     fn verified_bootstrap_epoch_derivation_table_covers_all_fields_and_arities() {
-        assert_eq!(VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.len(), 27);
+        assert_eq!(VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.len(), 29);
         assert_eq!(
             VERIFIED_BOOTSTRAP_EPOCH_DERIVATION.map(|row| row.field),
             VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
@@ -32625,6 +32761,8 @@ mod tests {
             VERIFIED_BOOTSTRAP_EPOCH_FIELD_INVENTORY,
             [
                 "current_controller",
+                "current_admission_signer",
+                "admission_signer_history",
                 "local_provisioning_anchor",
                 "local_provisioning_anchor_descriptor",
                 "accepted",
@@ -32708,11 +32846,11 @@ mod tests {
     #[test]
     fn verified_bootstrap_epoch_mint_verdict_has_named_both_direction_mutation_survivors() {
         assert_eq!(
-            verified_bootstrap_epoch_mint_contract_verdict(26),
+            verified_bootstrap_epoch_mint_contract_verdict(28),
             VerifiedBootstrapEpochMintVerdict::Accepted,
         );
         assert_eq!(
-            verified_bootstrap_epoch_mint_contract_verdict(25),
+            verified_bootstrap_epoch_mint_contract_verdict(27),
             VerifiedBootstrapEpochMintVerdict::Rejected,
         );
     }
@@ -32873,6 +33011,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             AUTHORITY_ANCHOR_SOURCE_TRACE,
             [
                 ("current_controller", "epoch.current_controller"),
+                ("current_admission_signer", "epoch.current_admission_signer"),
+                ("admission_signer_history", "epoch.admission_signer_history"),
                 ("pre_lock_session_hello_bytes", "epoch.hello"),
                 (
                     "active_campaign_bytes",
@@ -32898,7 +33038,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
                 .iter()
                 .filter(|(_, source)| source.starts_with("epoch."))
                 .count(),
-            15
+            17
         );
     }
 
@@ -38672,7 +38812,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
 
     #[test]
     fn runner_event_boundary_codes_have_production_emitters() {
-        const ALL_CODES: [RunnerLifecycleAdmissionRejectionCode; 26] = [
+        const ALL_CODES: [RunnerLifecycleAdmissionRejectionCode; 36] = [
             RunnerLifecycleAdmissionRejectionCode::TransportFailure,
             RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
             RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
@@ -38699,11 +38839,25 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
             RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
             RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseWrapperMalformed,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseWrongSigner,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseJoinMismatch,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseOutsideValidity,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseNotBeforeRegression,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePhaseDeferred,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePendingDiscarded,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePhaseIllegalArrival,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseNotAdmitted,
+            RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseExpired,
         ];
-        let production = include_str!("aimock_v3_authority.rs")
-            .split("#[cfg(test)]\nmod tests")
-            .next()
-            .unwrap();
+        let production = [
+            include_str!("aimock_v3_authority.rs")
+                .split("#[cfg(test)]\nmod tests")
+                .next()
+                .unwrap(),
+            include_str!("aimock_v3_authority/freshness_lease.rs"),
+        ]
+        .concat();
         let declaration = production
             .split_once("enum RunnerLifecycleAdmissionRejectionCode {")
             .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
@@ -40856,6 +41010,7 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             readiness: Some((readiness_bytes, readiness_receipt.clone(), validity.clone())),
             revocation: None,
             revoked: false,
+            leases: freshness_lease::FreshnessLeaseState::default(),
         };
         let now = Arc::new(AtomicU64::new(10));
         let roots = test_roots(vec![]);
