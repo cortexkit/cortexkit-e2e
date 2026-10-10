@@ -864,3 +864,48 @@ fn freshness_lease_missing_currency_is_not_authority_cut_drift() {
     assert_eq!(ready.context.lifecycle.leases.pending_digest(), None);
     ready.context.authority_cut().unwrap();
 }
+
+struct FailReadinessRevalidationClock {
+    phase: LiveAuthorityLifecyclePhase,
+    post_append_reads: Arc<AtomicU64>,
+}
+
+impl TrustedMonotonicClock for FailReadinessRevalidationClock {
+    fn boot_id(&self) -> Result<String, WireError> {
+        if matches!(self.phase.get(), LifecyclePhase::Ready | LifecyclePhase::AuthorityReady)
+            && self.post_append_reads.fetch_add(1, Ordering::SeqCst) >= 1
+        {
+            return Err(failure("injected readiness revalidation clock failure"));
+        }
+        Ok("boot".into())
+    }
+
+    fn now_boottime(&self) -> Result<u64, WireError> {
+        Ok(10)
+    }
+}
+
+#[test]
+fn readiness_revalidation_failure_after_append_never_publishes_probe_ready() {
+    let mut fresh = fresh_lifecycle_fixture("readiness-publication-failure");
+    let seal = complete_recovery_seal(&mut fresh);
+    let payload = canonical(&readiness_payload(&fresh, &seal));
+    let root = fresh.fixture.root.clone();
+    let phase = fresh.fixture.adapter.lifecycle.phase.clone();
+    let post_append_reads = Arc::new(AtomicU64::new(0));
+    // The first post-append clock read validates the durable readiness record. The next
+    // read fails context revalidation, independently of whether readiness was published early.
+    fresh.fixture.adapter.clock = Box::new(FailReadinessRevalidationClock {
+        phase: phase.clone(),
+        post_append_reads: post_append_reads.clone(),
+    });
+    assert_error_contains(
+        fresh.fixture.adapter.finish_readiness(&payload),
+        "injected readiness revalidation clock failure",
+    );
+    assert_eq!(post_append_reads.load(Ordering::SeqCst), 2);
+    let replay = authority_journal_replay_from_path(&root).unwrap();
+    assert_eq!(replay.frames.last().unwrap().value["recordKind"], "AuthorityReadiness");
+    assert_eq!(phase.reply_line(), "not-ready Ready\n");
+    assert_eq!(phase.get(), LifecyclePhase::Ready);
+}

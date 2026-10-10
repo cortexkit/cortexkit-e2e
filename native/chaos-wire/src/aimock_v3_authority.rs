@@ -28217,7 +28217,8 @@ impl AuthorityLifecycleAdapter {
         let freshness_head_digest = digest(&freshness.0);
         let receipt = self
             .append_sidecar_lifecycle_payload(AuthorityRecordKind::AuthorityReadiness, payload)?;
-        self.lifecycle.phase.set(LifecyclePhase::AuthorityReady);
+        // The persisted Ready phase permits the pending append, but is still unready to probes.
+        // Publish AuthorityReady only after the complete readiness transaction is revalidated.
         let _ = self.admit_pending_lease()?;
         let secret = self
             .receiver_secret
@@ -28244,7 +28245,8 @@ impl AuthorityLifecycleAdapter {
             validity,
             revoked: false,
         };
-        context.assert_current()?;
+        context.assert_current_before_authority_ready()?;
+        context.lifecycle.phase.set(LifecyclePhase::AuthorityReady);
         Ok(AuthorityReady { context })
     }
 
