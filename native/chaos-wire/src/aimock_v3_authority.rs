@@ -25362,13 +25362,13 @@ fn controller_signature_rejection(
     }
 }
 
-/// Signature evidence only, with no conversion into authorization.
-/// References below are to docs/chaos-suite-design.md: the live cut is the sidecar's current
-/// independently verified authority state, not facts supplied by the action's signer.
-/// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
-/// signingFreshnessLeaseDigest has retained lease evidence; command currentness binding is still unbuilt.
-/// signingAdmissionHeadDigest equals admissionHeadDigest, the retained campaign admission receipt checksum.
-/// scenarioId/universe are verified roots; the unbuilt L815 check must join the signed action to live authority before dispatch.
+/// Signature evidence only; a valid controller signature does not authorize an action.
+/// Authorization must compare the action's declared scope, enrollment, activation and lease
+/// with independently verified live sidecar state before any command is dispatched.
+/// No live source exists yet for phaseAdmissionSha256, the action's phase-admission evidence.
+/// Lease bytes are retained, but the action's signingFreshnessLeaseDigest is not yet joined to them.
+/// signingAdmissionHeadDigest must equal the retained campaign admission checksum (admissionHeadDigest).
+/// This type cannot perform those action-to-authority checks or execute a command.
 struct ControllerSignedActionIdentity {
     action_identity: Value,
     envelope_sha256: String,
@@ -25399,13 +25399,13 @@ struct AuthorityContext {
 }
 
 impl AuthorityContext {
-    /// Signature stage only: verified but not yet called: `AcceptControlCommand` dispatch is unbuilt.
-    /// References below are to docs/chaos-suite-design.md; live facts mean independently verified
-    /// current authority state, which this signature stage does not compare with the signed action.
-    /// The L791 ActionAuthorityJoin check is unbuilt: phaseAdmissionSha256 has no defined live source,
-    /// signingFreshnessLeaseDigest has retained lease evidence; command currentness binding is still unbuilt.
-    /// signingAdmissionHeadDigest equals admissionHeadDigest, the retained campaign admission receipt checksum.
-    /// scenarioId/universe are verified roots; the unbuilt L815 check must join the signed action to live authority before dispatch.
+    /// Verifies canonical envelope bytes, current controller key identity and signature only.
+    /// AcceptControlCommand dispatch is not built, so this method is not called on live commands.
+    /// Revalidating this context does not prove the signed action declares the same authority cut.
+    /// The action's scope/enrollment/activation and signingFreshnessLeaseDigest still need live joins.
+    /// Lease evidence is retained; phaseAdmissionSha256 has no independently verified live source.
+    /// signingAdmissionHeadDigest must join the retained admissionHeadDigest checksum.
+    /// Only a future action-to-authority verifier may authorize effects after these joins pass.
     fn controller_signed_action_identity(
         &self,
         bytes: &[u8],
