@@ -101,22 +101,20 @@ jobs:
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
-      # and core path-deps ../../../commons, and cortexkit-e2e's package.json deps
-      # `@cortexkit/subc-client` at file:../subconscious/clients/subc-client.
+      # and core path-deps ../../../commons. cortexkit-e2e itself takes
+      # `@cortexkit/subc-client` from npm, so its install needs no sibling.
       #
-      # These checkouts FLOAT to each sibling's default branch, deliberately, and this
-      # is the one job in the repository that does. The suite exists to prove the
-      # modules interoperate over the wire, which is a claim about the fleet as it is
-      # NOW; pinning made it a claim about the fleet as it was. Concretely: synapse
-      # shipped a worker-contract break (producer announced engine=llama, consumer
-      # required llama.cpp-worker, so the module rejected its own worker's HELLO) and
-      # this suite stayed green for 469 commits, because it was building their pinned
-      # past. A floating checkout fails the night it lands, which is the entire point.
+      # These checkouts track each sibling's default branch on purpose; this is the one
+      # job in the repository that does. The suite checks that the modules work together
+      # as they are today, so it builds whatever each sibling has merged. When it built
+      # pinned old commits instead, a break between two modules (one announced a worker
+      # engine name the other no longer accepted) stayed green here until someone updated
+      # the pins; tracking the default branch makes such a break fail the first night.
       #
-      # The chaos foundation workflow keeps its reviewed pins and must: it produces
-      # signed evidence about a specific set of bytes, and a specimen whose inputs
-      # moved underneath it proves nothing. Two jobs, two opposite requirements --
-      # do not unify them.
+      # The chaos foundation workflow (chaos-foundation.yml) does the opposite and must
+      # keep its reviewed pins: the evidence it produces is about one exact set of sources,
+      # and that evidence means nothing if the sources change between runs. Don't make the
+      # two workflows share a checkout policy.
       - name: Checkout subconscious
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -522,17 +520,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin
 
-      # The file dependency exports dist/. Build it before Bun snapshots the package into
-      # node_modules, otherwise a fresh runner can install source-only files and fail before
-      # the real spine is exercised.
-      - name: Build subc TypeScript client
-        working-directory: subconscious/clients/subc-client
-        run: |
-          bun install
-          bun run build
-
-      # Resolves @cortexkit/subc-client (file:../subconscious/clients/subc-client) + the
-      # @copilotkit/aimock devDep (the mock LLM server the suite boots).
+      # Resolves @cortexkit/subc-client (the published npm package, at the version in
+      # bun.lock) and the @copilotkit/aimock devDep (the mock LLM server the suite boots).
       - name: Install dependencies
         working-directory: cortexkit-e2e
         run: bun install --frozen-lockfile

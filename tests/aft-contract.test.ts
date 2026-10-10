@@ -62,22 +62,20 @@ function atOrAboveWireV2Floor(version: string): boolean {
   return patch >= floorPatch;
 }
 
-test("resolved sibling subc-client is wire-v2 and exposes handle-based routes", () => {
-  // A FLOOR RATHER THAN AN EXACT PIN, and the difference is the point. This suite
-  // resolves subc-client through a file: dependency on the subconscious checkout, and
-  // the E2E job deliberately floats every sibling to its default branch -- so an exact
-  // pin declares the fleet broken every time subconscious cuts a release, which is the
-  // precise friction floating exists to remove. It also has to be hand-edited to clear,
-  // which makes it a transcription that agrees with its source only when it was typed.
+test("resolved subc-client is wire-v2 and exposes handle-based routes", () => {
+  // This checks a minimum version, not an exact one. The suite takes subc-client from npm
+  // at whatever version bun.lock records, which changes each time the lock is refreshed
+  // onto a new subconscious release; an exact version here would fail on every refresh
+  // and need a hand edit to clear.
   //
-  // What the pin was PROXYING for is wire-v2, and that is a STRUCTURAL property the
-  // assertions below check directly: RouteHandle carries channel and epoch, and the
-  // three route entry points take it. Those are compile-time assertions, so a
-  // regression fails tsc rather than waiting for this file to run. Verified by
-  // mutation: changing epoch to a string type fails typecheck by name.
+  // "Wire-v2" is the client generation in which routes are addressed by a RouteHandle
+  // (a channel plus an epoch) instead of a bare route id. The type assertions above check
+  // that directly: RouteHandle has both fields, and request, subscribe and closeRoute
+  // take a RouteHandle. They're compile-time checks, so losing wire-v2 fails `tsc`.
   //
-  // The floor stays because a version going BACKWARDS below wire-v2 is a real event
-  // this suite should refuse by name, rather than as a confusing import failure.
+  //
+  // The minimum version stays as well, so that a lock that goes back below wire-v2 fails
+  // here with a message naming the version, not as a confusing import error elsewhere.
   const resolved = resolvedSubcClientVersion();
   expect(
     atOrAboveWireV2Floor(resolved),

@@ -18,7 +18,7 @@
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {
-    "@cortexkit/subc-client": "file:../subconscious/clients/subc-client",
+    "@cortexkit/subc-client": "^0.21.2",
     "ajv": "8.17.1",
     "yaml": "2.8.1"
   },
