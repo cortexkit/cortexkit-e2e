@@ -142,6 +142,7 @@ afterAll(() => {
       "unexpected-participant-death",
       "ambiguous-freeze",
       "deleted-executable-fd",
+      "stopped-exec-identity-drift",
       "self-exec-race",
     ],
   });
@@ -259,6 +260,47 @@ describe.if(process.platform === "linux")("Linux InjectionGuard", () => {
     await waitForStopped(handle, 2_000);
     signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL");
     expect((await waitForDead(handle, 2_000)).outcome).toMatch(/gone|zombie/);
+  });
+
+  test("rejects a stopped process that execed after its identity was recorded", async () => {
+    const child = spawn("/bin/bash", ["-c", "printf ready; read -r; exec /bin/sleep 30"], {
+      env: process.env,
+      stdio: ["pipe", "pipe", "pipe"],
+    });
+    await new Promise<void>((resolve, reject) => {
+      child.stdout.once("data", () => resolve());
+      child.once("error", reject);
+      child.once("exit", (code) => reject(new Error(`exec fixture exited before ready: ${String(code)}`)));
+    });
+    if (!child.pid) throw new Error("exec fixture has no PID");
+    const handle = openProcessHandle(child.pid);
+    children.push({ child, handle });
+
+    try {
+      const recordedIdentity = handle.identity;
+      expect(recordedIdentity.executableSha256).toBe(fileSha256("/bin/bash"));
+      child.stdin.end("\n");
+      const execIdentity = await waitForChildExecutableSha256(child.pid, fileSha256("/bin/sleep"));
+      expect(execIdentity.pid).toBe(recordedIdentity.pid);
+      expect(execIdentity.startTicks).toBe(recordedIdentity.startTicks);
+      expect(execIdentity.executableSha256).not.toBe(recordedIdentity.executableSha256);
+
+      // The child object stops the new executable; signalHandle would reject the exec before stopped verification.
+      expect(child.kill("SIGSTOP")).toBe(true);
+      await waitForStopped(handle, 2_000);
+
+      // A stale identity must not authorize a destructive signal, even though the PID and start time still match.
+      expect(() => signalStoppedHandle(verifyStoppedProcess(handle), "SIGKILL")).toThrow(
+        "cannot verify stopped process: process identity changed",
+      );
+      const current = readProcessState(recordedIdentity.pid);
+      expect(current?.startTicks).toBe(recordedIdentity.startTicks);
+      expect(current?.state).toMatch(/^[Tt]$/);
+      expect(readProcessIdentity(recordedIdentity.pid).executableSha256).toBe(execIdentity.executableSha256);
+    } finally {
+      child.kill("SIGKILL");
+      await waitForDead(handle, 2_000);
+    }
   });
 
   test("a self-exec race is killed at the verified stopped identity or quarantined", async () => {
