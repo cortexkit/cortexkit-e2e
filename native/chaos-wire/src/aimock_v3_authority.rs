@@ -20502,9 +20502,11 @@ impl ReceiverLockGuard {
         #[cfg(target_os = "linux")]
         {
             // Linux acquire adds a process-and-inode POSIX lock after the per-description flock.
-            // Any close for this inode can drop only the POSIX half, so both /proc entries must
-            // remain present to rule out a half-armed guard.
-            let fcntl_observation = observe_fcntl_lock(&_metadata)?;
+            // Any close for this inode can drop only the POSIX half. Read both rows from the
+            // retained descriptor's fdinfo: unrelated global lock-list churn can skip rows in
+            // a chunked /proc/locks traversal even while both receiver locks remain held.
+            let locks = read_receiver_fdinfo_once(&self.descriptor)?;
+            let fcntl_observation = observe_proc_lock_in(&_metadata, &locks, "POSIX", "fcntl")?;
             if fcntl_observation.lock_type == libc::F_UNLCK as libc::c_short {
                 return Err(failure("receiver.lock has no held fcntl lock"));
             }
@@ -20517,7 +20519,7 @@ impl ReceiverLockGuard {
                 ));
             }
 
-            let flock_observation = observe_flock_lock(&_metadata)?;
+            let flock_observation = observe_proc_lock_in(&_metadata, &locks, "FLOCK", "flock")?;
             if flock_observation.lock_type == libc::F_UNLCK as libc::c_short {
                 return Err(failure("receiver.lock has no held flock lock"));
             }
@@ -21476,7 +21478,7 @@ impl InheritedFdProcessHardeningProof {
             .descriptor
             .metadata()
             .map_err(|source| failure(format!("hardening receiver.lock fstat failed: {source}")))?;
-        let observation = observe_fcntl_lock(&lock_metadata)?;
+        let observation = observe_fcntl_lock(&receiver_lock.descriptor)?;
         if observation.lock_type == libc::F_UNLCK as libc::c_short {
             return Err(failure("receiver.lock has no held fcntl lock"));
         }
@@ -21530,32 +21532,56 @@ fn assert_descriptor_cloexec(descriptor: &File, label: &str) -> Result<(), WireE
 }
 
 #[cfg(target_os = "linux")]
-fn observe_proc_lock(
-    metadata: &std::fs::Metadata,
-    expected_kind: &str,
-    label: &str,
-) -> Result<LockObservation, WireError> {
-    observe_proc_lock_from_read(
-        metadata,
-        std::fs::read_to_string("/proc/locks"),
-        expected_kind,
-        label,
-    )
+const RECEIVER_FDINFO_CAPACITY: usize = 64 * 1024;
+
+#[cfg(target_os = "linux")]
+fn read_receiver_fdinfo_once(descriptor: &File) -> Result<String, WireError> {
+    let mut source =
+        File::open(format!("/proc/self/fdinfo/{}", descriptor.as_raw_fd())).map_err(|source| {
+            failure(format!(
+                "receiver.lock lock observation unavailable: fdinfo open failed: {source}"
+            ))
+        })?;
+    read_receiver_fdinfo_from(&mut source)
 }
 
 #[cfg(target_os = "linux")]
-fn observe_proc_lock_from_read(
-    metadata: &std::fs::Metadata,
-    locks: Result<String, std::io::Error>,
+fn read_receiver_fdinfo_from(source: &mut impl Read) -> Result<String, WireError> {
+    // Regular-file fdinfo with the two whole-file locks is only a few hundred bytes. Leave
+    // ample headroom, but reject a filled buffer or an unfinished line rather than parse a
+    // possibly truncated witness. One read avoids resuming a proc iterator between chunks.
+    let mut bytes = vec![0; RECEIVER_FDINFO_CAPACITY];
+    let count = source.read(&mut bytes).map_err(|source| {
+        failure(format!(
+            "receiver.lock lock observation unavailable: fdinfo read failed: {source}"
+        ))
+    })?;
+    #[cfg(test)]
+    tests::receiver_fdinfo_tests::after_source_read();
+    if count == bytes.len() || (count != 0 && bytes[count - 1] != b'\n') {
+        return Err(failure(
+            "receiver.lock lock observation unavailable: fdinfo is truncated",
+        ));
+    }
+    bytes.truncate(count);
+    String::from_utf8(bytes).map_err(|source| {
+        failure(format!(
+            "receiver.lock lock observation unavailable: fdinfo is malformed: {source}"
+        ))
+    })
+}
+
+#[cfg(target_os = "linux")]
+fn observe_proc_lock(
+    descriptor: &File,
     expected_kind: &str,
     label: &str,
 ) -> Result<LockObservation, WireError> {
-    let locks = locks.map_err(|source| {
-        failure(format!(
-            "receiver.lock lock observation unavailable: /proc/locks read failed: {source}"
-        ))
-    })?;
-    observe_proc_lock_in(metadata, &locks, expected_kind, label)
+    let metadata = descriptor
+        .metadata()
+        .map_err(|source| failure(format!("receiver.lock live fstat failed: {source}")))?;
+    let locks = read_receiver_fdinfo_once(descriptor)?;
+    observe_proc_lock_in(&metadata, &locks, expected_kind, label)
 }
 
 #[cfg(target_os = "linux")]
@@ -21567,7 +21593,7 @@ fn observe_proc_lock_in(
 ) -> Result<LockObservation, WireError> {
     if !locks.lines().any(|line| !line.trim().is_empty()) {
         return Err(failure(
-            "receiver.lock lock observation unavailable: /proc/locks is empty",
+            "receiver.lock lock observation unavailable: fdinfo is empty",
         ));
     }
 
@@ -21576,17 +21602,40 @@ fn observe_proc_lock_in(
     let expected_minor = widen_to_u64(libc::minor(expected_device));
     let expected_inode = metadata.ino();
     let mut observation = None;
+    let mut headers = [false; 4];
 
     for (line_index, line) in locks.lines().enumerate() {
         if line.trim().is_empty() {
             continue;
         }
-        let fields = line.split_ascii_whitespace().collect::<Vec<_>>();
+        let Some(row) = line.strip_prefix("lock:") else {
+            // A readable fdinfo with metadata but no lock rows proves absence. Do not turn
+            // arbitrary non-empty text into evidence that the descriptor has no locks.
+            let valid_header = line.split_once(':').is_some_and(|(key, value)| {
+                let (index, radix) = match key {
+                    "pos" => (0, 10),
+                    "flags" => (1, 8),
+                    "mnt_id" => (2, 10),
+                    "ino" => (3, 10),
+                    _ => return false,
+                };
+                let unique = !headers[index];
+                headers[index] = true;
+                unique && u64::from_str_radix(value.trim(), radix).is_ok()
+            });
+            if !valid_header {
+                return Err(failure(
+                    "receiver.lock lock observation unavailable: fdinfo is malformed",
+                ));
+            }
+            continue;
+        };
+        let fields = row.split_ascii_whitespace().collect::<Vec<_>>();
         let blocked = fields.get(1) == Some(&"->");
         let kind_index = usize::from(blocked) + 1;
         let malformed = || {
             failure(format!(
-                "receiver.lock lock observation unavailable: /proc/locks line {} is malformed",
+                "receiver.lock lock observation unavailable: fdinfo line {} is malformed",
                 line_index + 1
             ))
         };
@@ -21634,7 +21683,7 @@ fn observe_proc_lock_in(
         let lock_type = match fields[kind_index + 2] {
             "WRITE" => libc::F_WRLCK as libc::c_short,
             "READ" => libc::F_RDLCK as libc::c_short,
-            _ => unreachable!("validated /proc/locks lock mode"),
+            _ => unreachable!("validated fdinfo lock mode"),
         };
         observation.get_or_insert(LockObservation {
             lock_type,
@@ -21642,6 +21691,11 @@ fn observe_proc_lock_in(
         });
     }
 
+    if headers != [true; 4] {
+        return Err(failure(
+            "receiver.lock lock observation unavailable: fdinfo metadata is incomplete",
+        ));
+    }
     Ok(observation.unwrap_or(LockObservation {
         lock_type: libc::F_UNLCK as libc::c_short,
         owner_pid: 0,
@@ -21649,13 +21703,13 @@ fn observe_proc_lock_in(
 }
 
 #[cfg(target_os = "linux")]
-fn observe_fcntl_lock(metadata: &std::fs::Metadata) -> Result<LockObservation, WireError> {
-    observe_proc_lock(metadata, "POSIX", "fcntl")
+fn observe_fcntl_lock(descriptor: &File) -> Result<LockObservation, WireError> {
+    observe_proc_lock(descriptor, "POSIX", "fcntl")
 }
 
-#[cfg(target_os = "linux")]
-fn observe_flock_lock(metadata: &std::fs::Metadata) -> Result<LockObservation, WireError> {
-    observe_proc_lock(metadata, "FLOCK", "flock")
+#[cfg(all(test, target_os = "linux"))]
+fn observe_flock_lock(descriptor: &File) -> Result<LockObservation, WireError> {
+    observe_proc_lock(descriptor, "FLOCK", "flock")
 }
 
 #[cfg(target_os = "macos")]
@@ -21674,7 +21728,7 @@ fn observe_darwin_flock_lock(descriptor: &File) -> Result<LockObservation, WireE
 }
 
 #[cfg(not(target_os = "linux"))]
-fn observe_fcntl_lock(_metadata: &std::fs::Metadata) -> Result<LockObservation, WireError> {
+fn observe_fcntl_lock(_descriptor: &File) -> Result<LockObservation, WireError> {
     Err(failure("fcntl lock observation requires Linux /proc/locks"))
 }
 
@@ -39561,25 +39615,20 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
     }
 
     #[cfg(target_os = "linux")]
+    pub(super) mod receiver_fdinfo_tests {
+        include!("aimock_v3_authority/receiver_fdinfo_tests.rs");
+    }
+
+    #[cfg(target_os = "linux")]
     #[test]
-    fn receiver_lock_identity_and_locks_assertion_requires_linux_proc_locks() {
+    fn receiver_lock_identity_and_locks_assertion_requires_linux_fdinfo() {
         let _serial = serialize_hardening_proof_test();
         let (_cleanup, root, owner) = prepared_store("lock-linux-proc-required");
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
-        let metadata = guard.descriptor.metadata().unwrap();
-        assert_error_contains(
-            observe_proc_lock_from_read(
-                &metadata,
-                Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    "test read denial",
-                )),
-                "POSIX",
-                "fcntl",
-            ),
-            "/proc/locks read failed",
-        );
+        guard.assert_identity_and_locks_held().unwrap();
+        let mut denied = receiver_fdinfo_tests::DeniedRead;
+        assert_error_contains(read_receiver_fdinfo_from(&mut denied), "fdinfo read failed");
     }
 
     #[cfg(target_os = "macos")]
@@ -39638,14 +39687,14 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let (_cleanup, root, owner) = prepared_store("lock-unrelated-close");
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
-        let before = observe_fcntl_lock(&guard.descriptor.metadata().unwrap()).unwrap();
+        let before = observe_fcntl_lock(&guard.descriptor).unwrap();
         assert_eq!(before.lock_type, libc::F_WRLCK as libc::c_short);
         assert_eq!(before.owner_pid, unsafe { libc::getpid() });
 
         let unrelated = File::open(root.join(RECEIVER_LOCK_ENTRY)).unwrap();
         drop(unrelated);
 
-        let after = observe_fcntl_lock(&guard.descriptor.metadata().unwrap()).unwrap();
+        let after = observe_fcntl_lock(&guard.descriptor).unwrap();
         assert_eq!(after.lock_type, libc::F_UNLCK as libc::c_short);
         assert_error_contains(
             guard.assert_identity_and_locks_held(),
@@ -39660,12 +39709,10 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let (_cleanup, root, owner) = prepared_store("lock-acquire-pair");
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
-        let metadata = guard.descriptor.metadata().unwrap();
-
-        let fcntl_observation = observe_fcntl_lock(&metadata).unwrap();
+        let fcntl_observation = observe_fcntl_lock(&guard.descriptor).unwrap();
         assert_eq!(fcntl_observation.lock_type, libc::F_WRLCK as libc::c_short);
         assert_eq!(fcntl_observation.owner_pid, unsafe { libc::getpid() });
-        let flock_observation = observe_flock_lock(&metadata).unwrap();
+        let flock_observation = observe_flock_lock(&guard.descriptor).unwrap();
         assert_eq!(flock_observation.lock_type, libc::F_WRLCK as libc::c_short);
         assert_eq!(flock_observation.owner_pid, unsafe { libc::getpid() });
     }
@@ -39729,12 +39776,31 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             ReceiverLockGuard::acquire(&target_directory, target_owner),
             "receiver.lock fcntl exclusion failed",
         );
-        let target_metadata = target_guard.descriptor.metadata().unwrap();
-        let child_fcntl = observe_fcntl_lock(&target_metadata).unwrap();
-        assert_eq!(child_fcntl.lock_type, libc::F_WRLCK as libc::c_short);
-        assert_eq!(child_fcntl.owner_pid, child);
+        // A foreign POSIX owner is intentionally absent from this descriptor's fdinfo.
+        // F_GETLK independently verifies the failed acquisition left that foreign lock held.
+        let mut child_fcntl = whole_file_fcntl_lock(libc::F_WRLCK as libc::c_short);
         assert_eq!(
-            observe_flock_lock(&target_metadata).unwrap().lock_type,
+            unsafe {
+                libc::fcntl(
+                    target_guard.descriptor.as_raw_fd(),
+                    libc::F_GETLK,
+                    &mut child_fcntl,
+                )
+            },
+            0
+        );
+        assert_eq!(child_fcntl.l_type, libc::F_WRLCK as libc::c_short);
+        assert_eq!(child_fcntl.l_pid, child);
+        assert_eq!(
+            observe_fcntl_lock(&target_guard.descriptor)
+                .unwrap()
+                .lock_type,
+            libc::F_UNLCK as libc::c_short
+        );
+        assert_eq!(
+            observe_flock_lock(&target_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_UNLCK as libc::c_short
         );
 
@@ -39751,11 +39817,15 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         assert!(libc::WIFEXITED(status));
         assert_eq!(libc::WEXITSTATUS(status), 0);
         assert_eq!(
-            observe_fcntl_lock(&target_metadata).unwrap().lock_type,
+            observe_fcntl_lock(&target_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_UNLCK as libc::c_short
         );
         assert_eq!(
-            observe_flock_lock(&target_metadata).unwrap().lock_type,
+            observe_flock_lock(&target_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_UNLCK as libc::c_short
         );
     }
@@ -39769,11 +39839,10 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
         guard.assert_identity_and_locks_held().unwrap();
 
-        let metadata = guard.descriptor.metadata().unwrap();
-        let fcntl_observation = observe_fcntl_lock(&metadata).unwrap();
+        let fcntl_observation = observe_fcntl_lock(&guard.descriptor).unwrap();
         assert_eq!(fcntl_observation.lock_type, libc::F_WRLCK as libc::c_short);
         assert_eq!(fcntl_observation.owner_pid, unsafe { libc::getpid() });
-        let flock_observation = observe_flock_lock(&metadata).unwrap();
+        let flock_observation = observe_flock_lock(&guard.descriptor).unwrap();
         assert_eq!(flock_observation.lock_type, libc::F_WRLCK as libc::c_short);
         assert_eq!(flock_observation.owner_pid, unsafe { libc::getpid() });
     }
@@ -39790,10 +39859,9 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             0
         );
 
-        let metadata = guard.descriptor.metadata().unwrap();
-        let fcntl_observation = observe_fcntl_lock(&metadata).unwrap();
+        let fcntl_observation = observe_fcntl_lock(&guard.descriptor).unwrap();
         assert_eq!(fcntl_observation.lock_type, libc::F_WRLCK as libc::c_short);
-        let flock_observation = observe_flock_lock(&metadata).unwrap();
+        let flock_observation = observe_flock_lock(&guard.descriptor).unwrap();
         assert_eq!(flock_observation.lock_type, libc::F_UNLCK as libc::c_short);
         assert_error_contains(
             guard.assert_identity_and_locks_held(),
@@ -39813,13 +39881,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             0
         );
 
-        let metadata = guard.descriptor.metadata().unwrap();
         assert_eq!(
-            observe_fcntl_lock(&metadata).unwrap().lock_type,
+            observe_fcntl_lock(&guard.descriptor).unwrap().lock_type,
             libc::F_WRLCK as libc::c_short
         );
         assert_eq!(
-            observe_flock_lock(&metadata).unwrap().lock_type,
+            observe_flock_lock(&guard.descriptor).unwrap().lock_type,
             libc::F_RDLCK as libc::c_short
         );
         assert_error_contains(
@@ -39837,19 +39904,12 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
         let metadata = guard.descriptor.metadata().unwrap();
 
-        let unreadable = observe_proc_lock_from_read(
-            &metadata,
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "test read denial",
-            )),
-            "POSIX",
-            "fcntl",
-        )
-        .unwrap_err()
-        .to_string();
+        let mut denied = receiver_fdinfo_tests::DeniedRead;
+        let unreadable = read_receiver_fdinfo_from(&mut denied)
+            .unwrap_err()
+            .to_string();
         assert!(
-            unreadable.contains("/proc/locks read failed"),
+            unreadable.contains("fdinfo read failed"),
             "unexpected observation error: {unreadable}"
         );
         assert!(
@@ -39883,7 +39943,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let metadata = guard.descriptor.metadata().unwrap();
         let device: libc::dev_t = metadata.dev();
         let blocked = format!(
-            "1: -> POSIX ADVISORY WRITE {} {:x}:{:x}:{} 0 EOF\n",
+            "{}lock: 1: -> POSIX ADVISORY WRITE {} {:x}:{:x}:{} 0 EOF\n",
+            receiver_fdinfo_tests::metadata_header(&metadata),
             unsafe { libc::getpid() },
             libc::major(device),
             libc::minor(device),
@@ -39911,22 +39972,28 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let second_guard = ReceiverLockGuard::acquire(&second_directory, second_owner).unwrap();
         assert_ne!(first_guard.identity(), second_guard.identity());
 
-        let first_metadata = first_guard.descriptor.metadata().unwrap();
         assert_eq!(
-            observe_fcntl_lock(&first_metadata).unwrap().lock_type,
+            observe_fcntl_lock(&first_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_UNLCK as libc::c_short
         );
         assert_eq!(
-            observe_flock_lock(&first_metadata).unwrap().lock_type,
+            observe_flock_lock(&first_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_UNLCK as libc::c_short
         );
-        let second_metadata = second_guard.descriptor.metadata().unwrap();
         assert_eq!(
-            observe_fcntl_lock(&second_metadata).unwrap().lock_type,
+            observe_fcntl_lock(&second_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_WRLCK as libc::c_short
         );
         assert_eq!(
-            observe_flock_lock(&second_metadata).unwrap().lock_type,
+            observe_flock_lock(&second_guard.descriptor)
+                .unwrap()
+                .lock_type,
             libc::F_WRLCK as libc::c_short
         );
     }
@@ -39939,18 +40006,8 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = receiver_lock_without_fcntl(&directory, owner);
 
-        // The witness fails closed when /proc/locks is EMPTY, because an empty file cannot
-        // distinguish "this file holds no lock" from "locks are not observable here". This test
-        // needs the second condition ruled out, so it holds an unrelated fcntl lock of its own:
-        // /proc/locks is then non-empty and an absent row for receiver.lock is a real absence.
-        // Without this the test passes only when some UNRELATED process on the host happens to
-        // hold a lock -- true on a busy CI runner, false in an isolated container, and in both
-        // cases an accident of the environment rather than a property of the code.
-        let (_unrelated_cleanup, unrelated_root, unrelated_owner) =
-            prepared_store("hardening-no-fcntl-lock-ambient");
-        let unrelated_directory = VerifiedStoreDirectory::open(&unrelated_root).unwrap();
-        let _unrelated_lock =
-            ReceiverLockGuard::acquire(&unrelated_directory, unrelated_owner).unwrap();
+        // fdinfo's metadata remains readable and non-empty when this descriptor has no locks,
+        // so missing lock rows no longer depend on an ambient lock held elsewhere on the host.
 
         assert_error_contains(
             InheritedFdProcessHardeningProof::observe(&directory, &guard),
@@ -40093,6 +40150,10 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
         let (_cleanup, root, owner) = prepared_store("hardening-foreign-lock-owner");
         let directory = VerifiedStoreDirectory::open(&root).unwrap();
         let guard = receiver_lock_without_fcntl(&directory, owner);
+        assert_eq!(
+            unsafe { libc::flock(guard.descriptor.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+            0
+        );
         let mut ready_pipe = [-1; 2];
         let mut release_pipe = [-1; 2];
         assert_eq!(unsafe { libc::pipe(ready_pipe.as_mut_ptr()) }, 0);
@@ -40130,9 +40191,15 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             libc::close(ready_pipe[0]);
         }
 
+        // fdinfo cannot report the child's POSIX row, but the parent's retained flock alone
+        // must never suffice for readiness. Missing local POSIX ownership is still a refusal.
+        assert_eq!(
+            observe_flock_lock(&guard.descriptor).unwrap().lock_type,
+            libc::F_WRLCK as libc::c_short
+        );
         assert_error_contains(
             InheritedFdProcessHardeningProof::observe(&directory, &guard),
-            "exclusive fcntl lock is not owned by this process",
+            "receiver.lock has no held fcntl lock",
         );
 
         let release = 1_u8;
