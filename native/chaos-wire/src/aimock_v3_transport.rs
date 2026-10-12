@@ -4757,6 +4757,9 @@ mod platform {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let root = temporary_directory("production-socket");
+            // The UID-switched helpers must traverse this root-owned parent even under umask 077.
+            std::fs::set_permissions(&root, Permissions::from_mode(0o755))
+                .expect("set traversable socket test root mode");
             let directory = root.join("authority-run");
             std::fs::create_dir(&directory).expect("create authority directory");
             chown_for_test(&directory, SIDECAR_UID, BUN_GID);
@@ -4825,6 +4828,9 @@ mod platform {
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let root = temporary_directory("production-probe-socket");
+            // The UID-switched helpers must traverse this root-owned parent even under umask 077.
+            std::fs::set_permissions(&root, Permissions::from_mode(0o755))
+                .expect("set traversable probe socket test root mode");
             let directory = root.join("authority-run");
             std::fs::create_dir(&directory).expect("create authority directory");
             chown_for_test(&directory, SIDECAR_UID, BUN_GID);
