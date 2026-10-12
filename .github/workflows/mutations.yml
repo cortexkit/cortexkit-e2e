@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  CK_MUTATE_REV: 2654218fa20fe07637a600c757792fc813c471a8
+  CK_MUTATE_REV: 03f310ecc5ebe95592dd7a8d41a1cefc92b11d74
 
 jobs:
   check:
@@ -61,11 +61,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Each catalogue row changes one guard and runs its named test. A shard replays
-        # its share of those rows in an independent checkout: at 3.3 minutes per row
-        # on two vCPUs, seven rows take about 23 minutes. Four four-vCPU shards
-        # leave room for cold compilation within an hour.
-        shard: [1, 2, 3, 4]
+        # Group-selected controls run named failure witnesses plus the other tests
+        # matched by their filter or explicit list. Independent checkouts isolate
+        # concurrent source mutations; extra shards budget clean-group baseline
+        # tests and cold compilation under the job deadline.
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26]
     steps:
       - *checkout
       - *rust
@@ -77,7 +77,7 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           EVENT_REF: ${{ github.ref }}
           BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
-          SHARD: ${{ matrix.shard }}/4
+          SHARD: ${{ matrix.shard }}/26
         run: |
           set -euo pipefail
           mkdir -p mutation-reports

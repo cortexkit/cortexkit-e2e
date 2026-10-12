@@ -1,11 +1,11 @@
 name: Mutation probe
 
-# Dispatch-only fallback for mutation scripts not yet moved to mutations.toml.
-# Some scripts require unaffected tests to stay green while one test fails; others need
-# root and a compiled Bun listener, or contain replacement text that no longer matches
-# exactly one source location. docs/mutation-catalogue.md lists the retained operations.
-# Converted proofs run automatically through mutations.yml. Partially converted scripts
-# stay available here until all their operations can be replayed with the same guarantees.
+# Manual fallback for tests needing root and a compiled Bun listener, probes that
+# run the entire Rust library rather than a selected test-name group, and operations
+# whose original mutations no longer compile. Three fully converted scripts are
+# embedded by Rust include_str! references and cannot be deleted without Rust changes.
+# docs/mutation-catalogue.md distinguishes retained operations from converted rows
+# whose scripts must still exist. Converted proofs run automatically via mutations.yml.
 on:
   workflow_dispatch:
     inputs:

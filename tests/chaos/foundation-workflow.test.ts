@@ -990,7 +990,7 @@ test("mutation workflow installs a pinned runner and checks every catalogue row"
   expect(triggers.push).toBeNull();
   const env = record(mutations.env, "mutation environment");
   expect(env.CK_MUTATE_REV).toMatch(/^[a-f0-9]{40}$/);
-  expect(env.CK_MUTATE_REV).toBe("2654218fa20fe07637a600c757792fc813c471a8");
+  expect(env.CK_MUTATE_REV).toBe("03f310ecc5ebe95592dd7a8d41a1cefc92b11d74");
   expect(record(mutations.permissions, "mutation permissions")).toEqual({ contents: "read" });
 
   const jobs = record(mutations.jobs, "mutation jobs");
@@ -1025,12 +1025,12 @@ test("mutation workflow shards committed diffs, full master, and nightly broad r
   expect(replay["timeout-minutes"]).toBe(120);
   const strategy = record(replay.strategy, "mutation strategy");
   expect(strategy["fail-fast"]).toBe(false);
-  expect(record(strategy.matrix, "mutation matrix").shard).toEqual([1, 2, 3, 4]);
+  expect(record(strategy.matrix, "mutation matrix").shard).toEqual(Array.from({ length: 26 }, (_, index) => index + 1));
   const steps = replay.steps as Array<Record<string, unknown>>;
   const run = steps.find((step) => step.name === "Replay committed changes, full master, or nightly breadth audit");
   expect(record(run?.env, "mutation replay environment")).toMatchObject({
     BASE_SHA: "${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}",
-    SHARD: "${{ matrix.shard }}/4",
+    SHARD: "${{ matrix.shard }}/26",
   });
   const script = String(run?.run);
   expect(script).toContain('if [ "$EVENT_NAME" = schedule ]; then\n  ckdev-mutate run --all --shard "$SHARD" --broad');
