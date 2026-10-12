@@ -739,6 +739,11 @@ jobs:
     if: ${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}
     runs-on: sengi-standard-2-ubuntu-2404
     permissions:
+      # contents: read as on the alarm job: an explicit permissions block drops every scope it
+      # doesn't list, and gh resolves repository metadata for some issue commands (issue create
+      # failed for six nights without it). The comment and close commands here haven't been
+      # run under issues: write alone, so this keeps the same footing as the alarm.
+      contents: read
       issues: write
     steps:
       - name: Close the matching open nightly issue

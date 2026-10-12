@@ -797,7 +797,10 @@ test("nightly recovery closes the alarm only after every scheduled gate succeeds
     "${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}",
   );
 
-  expect(record(close.permissions, "nightly close permissions")).toEqual({ issues: "write" });
+  expect(record(close.permissions, "nightly close permissions")).toEqual({
+    contents: "read",
+    issues: "write",
+  });
 
   const alarmStep = record((alarm.steps as Record<string, unknown>[])[0], "nightly alarm step");
   const alarmRun = String(alarmStep.run);
