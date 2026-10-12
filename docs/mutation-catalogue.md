@@ -4,8 +4,9 @@
 This is a **verified partial migration**: **309 controls** are catalogued and
 replayed, including **3 deliberate equivalents**; **70 operations** remain in
 scripts. Group selections now preserve the original sibling-isolation checks.
-The latest outcomes are **305 CAUGHT, 3 EQUIVALENT, 1 SURVIVED, 0 WRONG_TEST**.
-The survivor is a finding, not a passing proof or an equivalence disposition.
+The latest outcomes are **306 CAUGHT, 3 EQUIVALENT, 0 SURVIVED, 0 WRONG_TEST**.
+The earlier provisioner-role survivor came from a drifted anchor in a different
+verifier, not a genuine finding; the corrected recipe-role mutation is caught.
 
 ## Runner pin and prerequisites
 
@@ -143,7 +144,7 @@ transition") identify its two stale entry-point insertion controls.
 | host-promotion-ledger-acquisition | 6 | 0 | 6 | 0 / 0 | 0 | Filtered sole-failure matrix converted; script deleted. |
 | host-promotion-ledger | 35 | 0 | 35 | 0 / 0 | 0 | Filtered sole-failure matrix converted; script deleted. |
 | lifecycle-admission | 7 | 0 | 7 | 0 / 0 | 0 | Union of both original groups selected by exact full names; script deleted. |
-| long-lived-enrollment-recipe | 13 | 0 | 13 | 0 / 0 | 0 | Original exact red sets preserved; provisioner-role deletion SURVIVED; script deleted after replay. |
+| long-lived-enrollment-recipe | 13 | 0 | 13 | 0 / 0 | 0 | Original exact red sets preserved; all recipe anchor sites audited; re-anchored provisioner-role clause caught; script deleted after replay. |
 | pre-marker-authority | 27 | 0 | 27 | 0 / 0 | 0 | Filter and ordered multi-edit controls preserved; script deleted. |
 | provisioning-anchor | 32 | 0 | 31 | 0 / 0 | 1 | Current helpers/test identity re-derived; original zero-input-reader signature mutation does not compile. |
 | receiver-lock-bootstrap | 3 | 0 | 3 | 0 / 0 | 0 | Original receiver-lock filter preserved; acquisition anchor re-derived; script deleted. |
@@ -250,7 +251,9 @@ is a successful named-test proof.
 | Full shard 4/8 | 39 | 37 | 0 | 0 | 2 | 0 |
 | Corrected/re-derived controls | 4 | 4 | 0 | 0 | 0 | 0 |
 | Full shard 8/8 | 38 | 38 | 0 | 0 | 0 | 0 |
-| **Latest result per current ID** | **309** | **305** | **3** | **1** | **0** | **0** |
+| Re-anchored enrollment-recipe family | 13 | 13 | 0 | 0 | 0 | 0 |
+| Corrected role row, separate witness | 1 | 1 | 0 | 0 | 0 | 0 |
+| **Latest result per current ID** | **309** | **306** | **3** | **0** | **0** | **0** |
 
 The six full-shard runs partition the catalogue without overlap; the witness and
 correction runs deliberately repeat selected rows. Shards 3/4 and 4/4 were split
@@ -258,13 +261,52 @@ into their two eighth-shards to stay below the server's 30-minute command deadli
 The interrupted first attempt at shard 2 reached that deadline; its output was
 lost and is not counted. The complete rerun above supplies shard 2's evidence.
 
-**The final replay is not all green.**
-`long-lived-enrollment-recipe-06-delete-provisioner-role-guard` is **SURVIVED**:
+**The earlier row-06 SURVIVED result was anchor drift, not a genuine finding.**
+`long-lived-enrollment-recipe-06-delete-provisioner-role-guard` had a unique anchor,
+but it matched `verify_sidecar_signing_key_issuer` at line 2671 rather than the
+recipe verifier its test exercises. The recipe signature-role guard is the second
+clause of the combined condition in `assert_provisioner_signature_metadata` at
+lines 1965–1966. The corrected mutation deletes only that `|| signature.get("role")`
+clause and preserves `provisioner_key.role != "HostPromotionProvisioner"`.
+
+The corrected contextual anchor occurs exactly once. Linux replay reported
+**CAUGHT**: the unchanged
 `aimock_v3_authority::tests::enrollment_recipe_falsification_rejects_wrong_provisioner_role`
-and its selected siblings stayed green after the applied deletion. Its original
-expected failure and `only = true` remain unchanged. This is not one of the three
-deliberate equivalents, and no Rust test or verifier was changed to hide it. The
-automatic replay gate will remain red for this finding until a separate resolution.
+failed while **49 siblings passed**. The observed rejection changed from the
+expected `ProvisionerRoleMismatch` to `RecipeSchemaViolation`. A separate per-row
+replay captured a nonempty stat (**1 insertion, 2 deletions**) and an empty restored
+stat. The complete recipe family then has **13 CAUGHT** controls, with all original
+named expectations and `only` settings retained. No Rust source or test was edited.
+The earlier SURVIVED remains only as a historical failed conversion attempt in the
+raw run evidence; it is not the current outcome or an equivalence disposition.
+
+### Enrollment-recipe anchor-site audit
+
+Every current `old` string occurs once **inside the intended function**, not merely
+once somewhere in the file. The source is
+`native/chaos-wire/src/aimock_v3_authority.rs`; rows 12 and 13 deliberately share
+one verdict-helper anchor. All 13 rows were replayed together after this audit.
+
+| Row | Function and anchor line | Named guard or verdict | Matches intended site |
+| --- | --- | --- | --- |
+| 01 | `assert_recipe_top_level_shape`:1827 | schema-version equality | Yes; 1 match |
+| 02 | `assert_recipe_top_level_shape`:1833 | tag equality | Yes; 1 match |
+| 03 | `assert_recipe_top_level_shape`:1839 | kind equality | Yes; 1 match |
+| 04 | `recipe_from_enrollment_carrier`:1763 | `signedRecipe` alias rejection | Yes; 1 match |
+| 05 | `assert_recipe_top_level_shape`:1877 | actual/expected field closure | Yes; 1 match |
+| 06 | `assert_provisioner_signature_metadata`:1965–1966 | signature role only, keeping key role | Yes; 1 match after correction |
+| 07 | `assert_recipe_anchor_joins`:1930 | provisioning-anchor generation equality | Yes; 1 match |
+| 08 | `verify_subject_recipe`:2364 | all-zero challenge rejection | Yes; 1 match |
+| 09 | `verify_long_lived_enrollment_recipes`:2462 | Runner/HostWitness challenge reuse | Yes; 1 match |
+| 10 | `assert_subject_recipe_digest`:2258 | legacy ordering or old domain | Yes; 1 match |
+| 11 | `assert_subject_recipe_digest`:2274 | digest excluding exact signature bytes | Yes; 1 match |
+| 12 | `long_lived_enrollment_recipe_verdict`:43088 | constant acceptance of recipe verification | Yes; 1 match |
+| 13 | `long_lived_enrollment_recipe_verdict`:43088 | constant rejection of recipe verification | Yes; 1 match |
+
+To check that the audit detects the known mistake, it was also given the former
+row-06 anchor. The location check rejected that anchor: it is unique at line 2671,
+but outside the intended recipe helper. `ckdev-mutate check` proves uniqueness and
+test selection; it does not prove semantic anchor identity.
 
 The raw shard runs above reported five WRONG_TEST results for constant-verdict
 operations whose original scripts did not name required failing tests. These were

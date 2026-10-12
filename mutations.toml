@@ -3123,7 +3123,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(long_lived_reci
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 6.
 [[control]]
 id = "long-lived-enrollment-recipe-06-delete-provisioner-role-guard"
-guards = "delete provisioner role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
+guards = "Enrollment recipes reject a provisioner signature whose role is not HostPromotionProvisioner. Delete only the signature-role clause in assert_provisioner_signature_metadata, preserving the provisioner key's role check. Only the declared expected failure may fail within the original enrollment_recipe_ group."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
 package = "chaos-wire"
@@ -3135,8 +3135,8 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "enrollment_recipe_" }
 file = "native/chaos-wire/src/aimock_v3_authority.rs"
-old = "    if signature.get(\"role\").and_then(Value::as_str) != Some(\"HostPromotionProvisioner\") {"
-new = "/* NON-VACUITY BREAK */    if false {"
+old = "    if provisioner_key.role != \"HostPromotionProvisioner\"\n        || signature.get(\"role\").and_then(Value::as_str) != Some(\"HostPromotionProvisioner\")\n    {"
+new = "/* NON-VACUITY BREAK */    if provisioner_key.role != \"HostPromotionProvisioner\"\n    {"
 
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 7.
 [[control]]
