@@ -4662,6 +4662,7 @@ mod platform {
         }
 
         #[test]
+        #[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
         fn bun_bind_shared_guards_refuse_unhardened_and_wrong_ids() {
             if let Ok(role) = std::env::var("CKE2E_BIND_GUARD_ROLE") {
                 let directory = std::path::PathBuf::from(
@@ -4697,10 +4698,11 @@ mod platform {
                 };
                 std::process::exit(exit);
             }
-            if effective_uid() != 0 {
-                eprintln!("skipped: shared bind guard test requires root for sidecar IDs");
-                return;
-            }
+            assert_eq!(
+                effective_uid(),
+                0,
+                "bind guard test requires root for sidecar IDs"
+            );
             let _guard = socket_exec_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4721,6 +4723,7 @@ mod platform {
                 let output = command
                     .arg("--exact")
                     .arg("aimock_v3_transport::platform::tests::bun_bind_shared_guards_refuse_unhardened_and_wrong_ids")
+                    .arg("--ignored")
                     .arg("--nocapture")
                     .env("CKE2E_BIND_GUARD_ROLE", role)
                     .env("CKE2E_BIND_GUARD_DIRECTORY", &directory)
@@ -4748,11 +4751,9 @@ mod platform {
         }
 
         #[test]
+        #[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
         fn secure_socket_birth_transition_peer_and_cleanup_are_exact() {
-            if effective_uid() != 0 {
-                eprintln!("skipped: exact UID/GID transition requires root");
-                return;
-            }
+            assert_eq!(effective_uid(), 0, "exact UID/GID transition requires root");
             let _guard = socket_exec_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -4819,11 +4820,13 @@ mod platform {
         }
 
         #[test]
+        #[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]
         fn secure_probe_socket_birth_peer_and_cleanup_are_exact() {
-            if effective_uid() != 0 {
-                eprintln!("skipped: exact probe UID/GID transition requires root");
-                return;
-            }
+            assert_eq!(
+                effective_uid(),
+                0,
+                "exact probe UID/GID transition requires root"
+            );
             let _guard = socket_exec_lock()
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);

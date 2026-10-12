@@ -326,9 +326,9 @@ test("the foundation job runs cargo test over every test population", () => {
   expect(clippy).toMatchObject({ run: "cargo clippy --locked --workspace --all-targets -- -D warnings" });
 });
 
-// The real-listener harness tests are #[ignore]d so the plain `cargo test --workspace` (non-root,
-// no compiled listener, parallel) does not run them. Ignored tests that nothing runs are a silent
-// skip, so pin the step that runs them and the count check that makes a zero-test run fail.
+// Root-only listener and transport tests are ignored in the normal unprivileged suite.
+// Pin their root step, its unfiltered selection, and its count check so an ignored group
+// cannot silently disappear from CI coverage.
 test("the foundation job runs the ignored real-listener harness as root and checks its count", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
@@ -341,9 +341,15 @@ test("the foundation job runs the ignored real-listener harness as root and chec
   expect(run).toContain(
     "bun build --compile --target=bun-linux-x64 src/chaos/aimock/production/listener/main.ts --outfile /usr/local/bin/chaos-aimock-listener",
   );
-  expect(run).toContain("cargo test --locked -p chaos-wire --lib bun_ -- --ignored --test-threads=1");
+  expect(run).toContain("cargo test --locked -p chaos-wire --lib -- --ignored --test-threads=1");
   expect(run).toMatch(/sudo env .*cargo test/s);
-  expect(run).toContain(`expected=$(grep -c '^#\\[ignore = "real-listener harness' "$harness")`);
+  expect(run).toContain(`listener_expected=$(grep -c '^#\\[ignore = "real-listener harness' "$harness")`);
+  expect(run).toContain(`expected=$(grep -R -h '^[[:space:]]*#\\[ignore = "real-listener harness' native/chaos-wire/src | wc -l)`);
+  expect(run).toContain('test "$listener_expected" -gt 0');
+  expect(run).toContain('test "$listener_expected" -eq "$(grep -c \'^#\\[test\\]\' "$harness")"');
+  expect(run).toContain('test "$expected" -ge "$listener_expected"');
+  expect(run).toContain("umask 077");
+  expect(run).toContain("sudo install -d -m 0755 /etc/cortexkit /run/cortexkit");
   expect(run).toContain('test "${PIPESTATUS[0]}" -eq 0');
   expect(run).toContain('grep -Eq "^test result: ok\\. ${expected} passed; 0 failed;" /tmp/listener-harness.log');
 
@@ -353,6 +359,20 @@ test("the foundation job runs the ignored real-listener harness as root and chec
   const ignored = harness.match(/^#\[test\]\n#\[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"\]$/gm) ?? [];
   expect(tests.length).toBeGreaterThan(0);
   expect(ignored.length).toBe(tests.length);
+
+  const transport = readFileSync("native/chaos-wire/src/aimock_v3_transport.rs", "utf8");
+  const rootTests = [
+    "bun_bind_shared_guards_refuse_unhardened_and_wrong_ids",
+    "secure_socket_birth_transition_peer_and_cleanup_are_exact",
+    "secure_probe_socket_birth_peer_and_cleanup_are_exact",
+  ];
+  for (const name of rootTests) {
+    expect(transport).toContain(
+      `#[test]\n        #[ignore = "real-listener harness: runs in the chaos-foundation listener-harness job as root with the compiled binary"]\n        fn ${name}()`,
+    );
+  }
+  const transportIgnored = transport.match(/^\s*#\[ignore = "real-listener harness.*$/gm) ?? [];
+  expect(transportIgnored.length).toBe(rootTests.length);
 });
 
 test("uses an exact privileged reusable bridge without manual source inputs", () => {

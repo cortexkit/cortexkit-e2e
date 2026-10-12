@@ -128,20 +128,24 @@ jobs:
       - name: Verify authority reachability baseline
         run: bun scripts/probes/verify-authority-reachability-baseline.ts
 
-      # The bun_listener_process_* harness spawns the compiled Bun listener as UID 65531 against
-      # the in-process sidecar, on fixed paths and ports 8080/7445, so it needs root and the
-      # binary. Those tests are #[ignore]d in the plain cargo test above and run only here, one
-      # at a time. An ignored test nothing runs is a silent skip, so the step fails unless the
-      # run reports exactly as many passes as the harness file has ignored tests.
+      # The listener-process harness spawns the compiled Bun listener as UID 65531 on fixed
+      # paths and ports 8080/7445. The transport socket tests also switch IDs, so both groups
+      # need root and run serially here rather than in the plain cargo test above. Count the
+      # shared ignore marker across the crate and run without a name filter: the secure_socket
+      # and secure_probe tests do not match bun_. A missing group must fail the pass-count check.
       - name: Run real-listener harness as root
         run: |
           harness=native/chaos-wire/src/aimock_v3_bun_listener_process_tests.rs
-          expected=$(grep -c '^#\[ignore = "real-listener harness' "$harness")
-          test "$expected" -gt 0
-          test "$expected" -eq "$(grep -c '^#\[test\]' "$harness")"
+          listener_expected=$(grep -c '^#\[ignore = "real-listener harness' "$harness")
+          test "$listener_expected" -gt 0
+          test "$listener_expected" -eq "$(grep -c '^#\[test\]' "$harness")"
+          expected=$(grep -R -h '^[[:space:]]*#\[ignore = "real-listener harness' native/chaos-wire/src | wc -l)
+          test "$expected" -ge "$listener_expected"
+          umask 077
+          sudo install -d -m 0755 /etc/cortexkit /run/cortexkit
           sudo env "PATH=$PATH" bun build --compile --target=bun-linux-x64 src/chaos/aimock/production/listener/main.ts --outfile /usr/local/bin/chaos-aimock-listener
           sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            cargo test --locked -p chaos-wire --lib bun_ -- --ignored --test-threads=1 2>&1 | tee /tmp/listener-harness.log
+            cargo test --locked -p chaos-wire --lib -- --ignored --test-threads=1 2>&1 | tee /tmp/listener-harness.log
           test "${PIPESTATUS[0]}" -eq 0
           grep -Eq "^test result: ok\. ${expected} passed; 0 failed;" /tmp/listener-harness.log
 

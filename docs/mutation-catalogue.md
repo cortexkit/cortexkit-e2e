@@ -168,12 +168,22 @@ witnesses, 30 empty restorations**. The two failures were `SURVIVED`, not catche
 
 Both expected
 `aimock_v3_transport::platform::tests::bun_bind_shared_guards_refuse_unhardened_and_wrong_ids`.
-That test returns early when `effective_uid() != 0`
-(`native/chaos-wire/src/aimock_v3_transport.rs:4700`), so libtest reports a pass
-without exercising the root-only cases. Those rows remain in their original script;
-they are not marked equivalent or added to the verified catalogue. Other mutations
-in that same source/target were caught, including the expected-peer and request-ID
-checks. No guarding test was rewritten to turn these survivors into successes.
+At the time of that trial, the test returned early unless run as root, so libtest
+reported a pass without exercising the bind guards. It now carries the root harness
+ignore marker and asserts root rather than returning silently. The foundation root
+step runs all ignored library tests without the old `bun_` name filter, including
+the secure socket and probe socket transition tests.
+
+Both mutations are now **CAUGHT under root**: removing the hardening guard fails
+the named test on the `unhardened` child's exit status (90 instead of 71); removing
+the sidecar-ID guard fails it on the `wrong-ids` child's exit status (90 instead of
+72). Each root replay reported **2 passed; 1 failed**, with both socket transition
+tests still passing. The restored root harness reported **54 passed; 0 failed**
+under umask 077 with the compiled Bun listener. These rows remain in their original
+script, not in `mutations.toml`, because the catalogue CI job runs unprivileged.
+They are not equivalent mutations. Other mutations in that same source/target
+were already caught, including the expected-peer and request-ID checks. The bind
+guard assertions themselves were not weakened to turn survivors into successes.
 
 After removing the two unexercised rows, a full `ckdev-mutate run --all` of the
 final catalogue reported **28 rows, 28 CAUGHT, 0 failures, 0 baseline reds**:
