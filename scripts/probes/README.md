@@ -2,6 +2,13 @@
 
 One-off verification scripts, kept as files rather than written inline.
 
+Mutation proofs that can preserve their original selection contract now live in
+[`mutations.toml`](../../mutations.toml) and run through `ckdev-mutate` in CI.
+[`docs/mutation-catalogue.md`](../../docs/mutation-catalogue.md) records the pinned runner,
+per-probe conversion counts, replay evidence, and the reasons other probes remain here.
+The sidecar-signing-key mutation script has been removed after every row was replayed;
+partially converted scripts remain intact until their remaining rows are proved.
+
 ## Why this directory exists
 
 An inline probe (`bun -e '...'`) with nested quotes is a construction hazard, and its failure

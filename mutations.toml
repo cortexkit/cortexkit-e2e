@@ -1,0 +1,538 @@
+# Mutation proofs migrated from scripts/probes/verify-*-mutations.ts.
+# Runner: ckdev-mutate 0.10.0 from the cortexkit/commons GitHub repository.
+# Its immutable install revision is 2654218fa20fe07637a600c757792fc813c471a8.
+# See docs/mutation-catalogue.md for inventory, retained probes, and replay evidence.
+
+# Every declared branch-witness rejection code has a production emitter.
+# Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 7.
+[[control]]
+id = "branch-witness-07-delete-rejection-code-emitter"
+guards = "Every declared branch-witness rejection code has a production emitter. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::branch_witness_rejection_code_emitter_audit_reports_twenty_two_emitters"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        return Err(branch_witness_rejection(\n            BootstrapBranchWitnessRejectionCode::EncodingMismatch,\n            \"branch witness is not CanonicalJson\",\n        ));"
+new = "/* NON-VACUITY BREAK */        return Err(branch_witness_rejection(\n            BootstrapBranchWitnessRejectionCode::SchemaRouteMismatch,\n            \"branch witness is not CanonicalJson\",\n        ));"
+
+# The Bun acceptor factory runs once after readiness, not at the next runner event.
+# Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 3.
+[[control]]
+id = "bun-listener-03-w2-defer-the-factory-to-the-first-runner-event"
+guards = "The Bun acceptor factory runs once after readiness, not at the next runner event. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bun_wiring_tests::bun_authority_accept_factory_runs_once_after_readiness"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+edits = [
+  { file = "native/chaos-wire/src/aimock_v3_authority.rs", old = "                if let Some(factory) = bun_acceptor_factory.take() {\n                    let acceptor = factory().map_err(|error| {", new = "/* NON-VACUITY BREAK */                if let Some(factory) = None::<F> {\n                    let acceptor = factory().map_err(|error| {" },
+  { file = "native/chaos-wire/src/aimock_v3_authority.rs", old = "            // No mutex guard survives the blocking runner-channel receive.\n            let frame = channel.receive_frame().map_err(|error| {\n                runner_lifecycle_rejection(\n                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,\n                    error.to_string(),\n                )\n            })?;\n", new = "/* NON-VACUITY BREAK */            // No mutex guard survives the blocking runner-channel receive.\n            let frame = channel.receive_frame().map_err(|error| {\n                runner_lifecycle_rejection(\n                    RunnerLifecycleAdmissionRejectionCode::TransportFailure,\n                    error.to_string(),\n                )\n            })?;\n        if let Some(factory) = bun_acceptor_factory.take() {\n            if let Ok(acceptor) = factory() {\n                let _ = spawn_bun_accept_loop(acceptor, std::sync::Arc::clone(&shared));\n            }\n        }\n" },
+]
+
+# The Bun acceptor factory runs only after the authority adapter mutex is released.
+# Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 4.
+[[control]]
+id = "bun-listener-04-w2-invoke-the-factory-under-the-held-adapter-guard"
+guards = "The Bun acceptor factory runs only after the authority adapter mutex is released. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bun_wiring_tests::bun_authority_accept_factory_runs_once_after_readiness"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "                    *adapter = Some(ready.into_lifecycle_adapter());\n                    true\n"
+new = "/* NON-VACUITY BREAK */                    *adapter = Some(ready.into_lifecycle_adapter());\n        if let Some(factory) = bun_acceptor_factory.take() {\n            if let Ok(acceptor) = factory() {\n                let _ = spawn_bun_accept_loop(acceptor, std::sync::Arc::clone(&shared));\n            }\n        }\n                    true\n"
+
+# The accept loop hands each connection to the Bun session server.
+# Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 5.
+[[control]]
+id = "bun-listener-05-w3-drop-the-hand-off-to-serve-connection"
+guards = "The accept loop hands each connection to the Bun session server. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bun_wiring_tests::bun_authority_accept_serves_inspect_through_the_bound_socket"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        let _ = crate::aimock_v3_bun_session::serve_connection(connection, shared);\n"
+new = "/* NON-VACUITY BREAK */        drop(connection);\n"
+
+# The accept loop cannot block the runner-channel driver thread.
+# Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 6.
+[[control]]
+id = "bun-listener-06-w4-run-the-accept-loop-on-the-driver-thread"
+guards = "The accept loop cannot block the runner-channel driver thread. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bun_wiring_tests::bun_authority_accept_driver_still_reads_the_runner_channel"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "    std::thread::Builder::new()\n        .name(\"bun-authority-accept\".to_owned())\n        .spawn(move || run_bun_accept_loop(&acceptor, &shared))\n        .map(|_| ())\n"
+new = "/* NON-VACUITY BREAK */    run_bun_accept_loop(&acceptor, &shared);\n    Ok(())\n"
+
+# An authenticated idle Bun session outlives a first-byte read deadline.
+# Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 7.
+[[control]]
+id = "bun-listener-07-w5-deadline-on-the-first-byte-wait"
+guards = "An authenticated idle Bun session outlives a first-byte read deadline. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bun_wiring_tests::bun_authority_accept_idle_session_survives_eight_seconds"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_bun_session.rs"
+old = "                .receive_request_tolerating_idle(V3CapClass::CommandBundle, |bytes| {"
+new = "/* NON-VACUITY BREAK */                .receive_request(V3CapClass::CommandBundle, |bytes| {"
+
+# A started frame remains bounded by its progress deadline.
+# Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 8.
+[[control]]
+id = "bun-listener-08-w6-no-deadline-on-the-rest-of-a-started-frame"
+guards = "A started frame remains bounded by its progress deadline. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bun_wiring_tests::bun_authority_accept_stalled_frame_closes_within_the_progress_deadline"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_transport.rs"
+old = "                wait_for_fd(self.stream.as_raw_fd(), libc::POLLIN, &self.read_deadline)?;\n                match recvmsg_once(self.stream.as_raw_fd(), &mut destination[filled..])? {"
+new = "/* NON-VACUITY BREAK */                wait_for_readable_without_deadline(self.stream.as_raw_fd())?;\n                match recvmsg_once(self.stream.as_raw_fd(), &mut destination[filled..])? {"
+
+# Post-readiness freshness heads are admitted and journaled before revocation.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 1.
+[[control]]
+id = "bun-operation-server-01-post-readiness-freshness-admission"
+guards = "Post-readiness freshness heads are admitted and journaled before revocation. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::post_readiness_freshness_head_keeps_driver_journaling_revocation"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = " | LifecyclePhase::AuthorityReady\n        ) {"
+new = "/* NON-VACUITY BREAK */\n        ) {"
+
+# Peer credentials are checked before a Bun session challenge is emitted.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 4.
+[[control]]
+id = "bun-operation-server-04-expected-peer-credential-guard"
+guards = "Peer credentials are checked before a Bun session challenge is emitted. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_expected_peer_mismatch_closes_before_challenge_without_episode"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_transport.rs"
+old = "            if let Err(error) = verify_expected_peer(transport.peer, expected_peer) {\n                transport.poison();\n                return Err(error);\n            }\n"
+new = "/* NON-VACUITY BREAK */"
+
+# Each Bun connection receives a fresh random challenge.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 5.
+[[control]]
+id = "bun-operation-server-05-per-connection-challenge-freshness"
+guards = "Each Bun connection receives a fresh random challenge. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_session_challenges_and_session_ids_are_fresh_and_inspect_runs"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_bun_session.rs"
+old = "        getrandom::fill(&mut challenge).map_err(|_| TransportError::AuthenticationState)?;\n"
+new = "/* NON-VACUITY BREAK */"
+
+# Each Bun connection receives a fresh random session ID.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 6.
+[[control]]
+id = "bun-operation-server-06-per-connection-session-id-freshness"
+guards = "Each Bun connection receives a fresh random session ID. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_session_challenges_and_session_ids_are_fresh_and_inspect_runs"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_bun_session.rs"
+old = "        getrandom::fill(&mut session_id).map_err(|_| TransportError::AuthenticationState)?;\n"
+new = "/* NON-VACUITY BREAK */"
+
+# Bun Hello rejects extra fields without producing an episode.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 7.
+[[control]]
+id = "bun-operation-server-07-hello-extra-field-refusal"
+guards = "Bun Hello rejects extra fields without producing an episode. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_hello_extra_field_closes_without_episode"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_bun_session.rs"
+old = "object.len() != 3\n            || "
+new = "/* NON-VACUITY BREAK */"
+
+# Bun Hello rejects the wrong challenge without producing an episode.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 8.
+[[control]]
+id = "bun-operation-server-08-hello-wrong-challenge-refusal"
+guards = "Bun Hello rejects the wrong challenge without producing an episode. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_hello_wrong_challenge_closes_without_episode"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_bun_session.rs"
+old = "            || value[\"challenge\"] != hex::encode(challenge)\n"
+new = "/* NON-VACUITY BREAK */"
+
+# Bun Hello rejects a replayed challenge without producing an episode.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 9.
+[[control]]
+id = "bun-operation-server-09-hello-reused-challenge-refusal"
+guards = "Bun Hello rejects a replayed challenge without producing an episode. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_hello_replayed_challenge_closes_without_episode"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_bun_session.rs"
+old = "            || value[\"challenge\"] != hex::encode(challenge)\n"
+new = "/* NON-VACUITY BREAK */"
+
+# Gapped request IDs close the Bun session without store effects.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 10.
+[[control]]
+id = "bun-operation-server-10-request-id-sequencing"
+guards = "Gapped request IDs close the Bun session without store effects. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_gapped_request_id_closes_without_side_effects"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_transport.rs"
+old = "            if metadata.exchange.request_id != self.next_request_id {"
+new = "/* NON-VACUITY BREAK */            if false {"
+
+# Request prefix bindings are checked before a Bun operation is admitted.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 11.
+[[control]]
+id = "bun-operation-server-11-request-prefix-binding"
+guards = "Request prefix bindings are checked before a Bun operation is admitted. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_prefix_digest_mismatch_closes_without_episode"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_transport.rs"
+old = "            if !metadata.matches(&self.bindings) {"
+new = "/* NON-VACUITY BREAK */            if false {"
+
+# Freshness is rechecked under the authority lock and expires at equality.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 12.
+[[control]]
+id = "bun-operation-server-12-under-lock-freshness-recheck"
+guards = "Freshness is rechecked under the authority lock and expires at equality. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_freshness_window_advances_and_expires_at_equality"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        freshness\n            .2\n            .assert_live(adapter.clock.as_ref())\n            .map_err(|_| BunAuthorityError::FreshnessExpired)?;\n"
+new = "/* NON-VACUITY BREAK */"
+
+# Unmatched ingress spools its body and appends exactly one audit record.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 13.
+[[control]]
+id = "bun-operation-server-13-unmatched-ingress-no-episode-arm"
+guards = "Unmatched ingress spools its body and appends exactly one audit record. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_unmatched_ingress_spools_body_then_appends_one_audit_record"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        self.write_unmatched_ingress(request, body)\n            .map_err(|_| BunAuthorityError::AuthorityUnavailable)"
+new = "/* NON-VACUITY BREAK */        Err(BunAuthorityError::AuthorityUnavailable)"
+
+# Oversize provider ingress is refused before spool or journal writes.
+# Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 14.
+[[control]]
+id = "bun-operation-server-14-pre-write-ingress-body-cap"
+guards = "Oversize provider ingress is refused before spool or journal writes. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::freshness_driver_tests::bun_oversize_provider_ingress_authority_prewrite_guard_has_no_store_effects"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        if body.len() > 4 * 1024 * 1024 {\n            return Err(failure(\"ingress body exceeds the 4 MiB pre-write cap\"));\n        }\n"
+new = "/* NON-VACUITY BREAK */"
+
+# The bootstrap semantic vector partition classifies every declared family.
+# Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 5.
+[[control]]
+id = "runtime-observation-05-unclassified-semantic-family"
+guards = "The bootstrap semantic vector partition classifies every declared family. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::bootstrap_epoch_semantic_vector_partition_is_exhaustive_and_disjoint"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+expect_message = "classification rows must preserve the declared family denominator"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "enum BootstrapEpochSemanticVectorFamily {\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n}"
+new = "/* NON-VACUITY BREAK */enum BootstrapEpochSemanticVectorFamily {\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n    UnclassifiedProbe,\n}"
+
+# ArchitectureMismatch retains a production runtime-observation rejection emitter.
+# Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 6.
+[[control]]
+id = "runtime-observation-06-delete-rejection-code-emitter"
+guards = "ArchitectureMismatch retains a production runtime-observation rejection emitter. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::runtime_observation_rejection_code_emitter_audit_reports_twenty_one_emitters"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        return Err(runtime_observation_rejection(\n            BootstrapRuntimeObservationRejectionCode::ArchitectureMismatch,\n            format!(\"runtime observation {index} architecture is not amd64\"),\n        ));"
+new = "/* NON-VACUITY BREAK */        return Err(runtime_observation_rejection(\n            BootstrapRuntimeObservationRejectionCode::SubjectRoleMismatch,\n            format!(\"runtime observation {index} architecture is not amd64\"),\n        ));"
+
+# The production sidecar entry cannot accept without local roots and runner evidence.
+# Originally replayed by scripts/probes/verify-sidecar-authority-wiring-mutations.ts; operation 1.
+[[control]]
+id = "sidecar-authority-wiring-01-constant-accept-production-sidecar-entry"
+guards = "The production sidecar entry cannot accept without local roots and runner evidence. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::run_sidecar_drives_authority_layer_end_to_end"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/lib.rs"
+old = "pub fn run_sidecar() -> Result<(), String> {\n    aimock_v3_authority::run_sidecar()\n}"
+new = "/* NON-VACUITY BREAK */pub fn run_sidecar() -> Result<(), String> {\n    Ok(())\n}"
+
+# An old receiver-compatible domain cannot authenticate a sidecar anchor signing key.
+# Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 1.
+[[control]]
+id = "sidecar-signing-key-01-restore-receiver-compatible-anchor-signature-domain"
+guards = "An old receiver-compatible domain cannot authenticate a sidecar anchor signing key. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::sidecar_session_anchor_rejects_a_well_formed_signature_from_the_old_domain"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "\"cortexkit-chaos-aimock-sidecar-anchor-signing-key-session-checkpoint/v2\""
+new = "/* NON-VACUITY BREAK */\"cortexkit-chaos-aimock-sidecar-session-checkpoint/v2\""
+
+# Independently valid secret and public delivery halves must identify the same enrolled key.
+# Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 2.
+[[control]]
+id = "sidecar-signing-key-02-remove-split-delivery-secret-to-public-join"
+guards = "Independently valid secret and public delivery halves must identify the same enrolled key. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::sidecar_signing_key_refuses_a_secret_that_does_not_join_the_attested_public_key"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "if current_key.spki_der != spki_der\n        || current_key.spki_sha256 != digest(&spki_der)\n        || current_key.key_id != format!(\"sidecar-anchor:{}\", digest(&spki_der))\n    {"
+new = "/* NON-VACUITY BREAK */if false {"
+
+# The sidecar signing secret file must have mode 0600, not group-readable mode 0640.
+# Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 3.
+[[control]]
+id = "sidecar-signing-key-03-accept-group-readable-secret-file"
+guards = "The sidecar signing secret file must have mode 0600, not group-readable mode 0640. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::sidecar_signing_key_refuses_the_wrong_secret_file_mode"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "before.permissions != 0o600"
+new = "/* NON-VACUITY BREAK */before.permissions != 0o640"
+
+# A revoked anchor signer is refused rather than accepted as superseded provenance.
+# Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 4.
+[[control]]
+id = "sidecar-signing-key-04-downgrade-revoked-anchor-signer-to-superseded"
+guards = "A revoked anchor signer is refused rather than accepted as superseded provenance. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::sidecar_session_anchor_signed_by_a_revoked_key_is_tampering_equivalent"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "return Err(sidecar_session_anchor_rejection(\n                SidecarSessionAnchorRejectionCode::RevokedSigningKey,\n                \"retained session anchor was signed by a revoked sidecar signing key\",\n            ));"
+new = "/* NON-VACUITY BREAK */return Ok((\n                key,\n                SidecarSigningKeyDisposition::SupersededWithProvenance,\n            ));"
+
+# Sidecar signing-key issuers must belong to the enrolled provisioner signer class.
+# Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 5.
+[[control]]
+id = "sidecar-signing-key-05-admit-a-non-provisioner-issuer-role"
+guards = "Sidecar signing-key issuers must belong to the enrolled provisioner signer class. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::sidecar_signing_key_refuses_an_enrolled_key_from_the_wrong_signer_class"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "if signature.get(\"role\").and_then(Value::as_str) != Some(\"HostPromotionProvisioner\") {\n        let enrolled_non_issuer = enrollment"
+new = "/* NON-VACUITY BREAK */if signature.get(\"role\").and_then(Value::as_str) == Some(\"HostPromotionProvisioner\") {\n        let enrolled_non_issuer = enrollment"
+
+# CampaignIdMismatch retains a production volume-head rejection emitter.
+# Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 7.
+[[control]]
+id = "volume-head-semantic-07-delete-rejection-code-emitter"
+guards = "CampaignIdMismatch retains a production volume-head rejection emitter. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
+test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
+runner = "cargo"
+package = "chaos-wire"
+target = "--lib"
+expect_red = ["aimock_v3_authority::tests::volume_head_rejection_code_emitter_audit_reports_thirty_two_emitters"]
+only = false
+platforms = ["linux"]
+build_timeout_s = 1800
+timeout_s = 600
+select = "expected"
+file = "native/chaos-wire/src/aimock_v3_authority.rs"
+old = "        (\n            \"campaignId\",\n            BootstrapVolumeHeadVectorRejectionCode::CampaignIdMismatch,\n        ),"
+new = "/* NON-VACUITY BREAK */        (\n            \"campaignId\",\n            BootstrapVolumeHeadVectorRejectionCode::ScenarioIdMismatch,\n        ),"

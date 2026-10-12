@@ -1,10 +1,11 @@
 name: Mutation probe
 
-# Runs one persisted mutation probe (scripts/probes/verify-*-mutations.ts) on a Linux runner,
-# on demand. Each probe edits one guard at a time, requires the named test to fail, and restores
-# the file; a row recompiles the chaos-wire tests, so a probe takes minutes per row. This workflow
-# exists to measure that cost on CI hardware and to re-prove a single probe; it is not a gate, and
-# nothing runs it automatically.
+# Dispatch-only fallback for mutation scripts not yet moved to mutations.toml.
+# Some scripts require unaffected tests to stay green while one test fails; others need
+# root and a compiled Bun listener, or contain replacement text that no longer matches
+# exactly one source location. docs/mutation-catalogue.md lists the retained operations.
+# Converted proofs run automatically through mutations.yml. Partially converted scripts
+# stay available here until all their operations can be replayed with the same guarantees.
 on:
   workflow_dispatch:
     inputs:
