@@ -676,7 +676,7 @@ jobs:
   nightly-alarm:
     name: Report a failed nightly
     needs: [ship-gate, synapse-fixture-cache-hit]
-    if: failure() && github.event_name == 'schedule'
+    if: ${{ always() && github.event_name == 'schedule' && !success() }}
     runs-on: sengi-standard-2-ubuntu-2404
     permissions:
       # contents: read is required, not defensive. An explicit permissions block sets every
@@ -710,7 +710,7 @@ jobs:
           # Create the label rather than assuming it: `gh issue create` FAILS on an
           # unknown label, so an alarm depending on repository state someone has to
           # remember to set up would break at the one moment it matters -- and it would
-          # break silently, because nobody watches a job that only runs on failure.
+          # break silently, because nobody watches a reporter that runs only when the nightly is not green.
           # --force makes it idempotent.
           gh label create nightly-failure --force \
             --color B60205 --description "Nightly cross-module E2E failed against sibling default branches"
@@ -724,13 +724,35 @@ jobs:
           # right way round to be wrong: the cost is a duplicate issue on a night that
           # is already broken, not a missed alarm, and deduping harder would risk the
           # opposite.
-          existing="$(gh issue list --label nightly-failure --state open --limit 1 --json number --jq '.[0].number // empty')"
+          existing="$(gh issue list --label nightly-failure --state open --search 'in:title "Nightly cross-module E2E failed"' --limit 1 --json number,title --jq '.[] | select(.title == "Nightly cross-module E2E failed") | .number')"
           if [ -n "$existing" ]; then
             gh issue comment "$existing" --body "Nightly failed again: ${RUN_URL}"
           else
             gh issue create --label nightly-failure \
               --title "Nightly cross-module E2E failed" \
               --body "$(printf 'The nightly run against the siblings default branches failed.\n\n%s\n\nThe run summary lists the exact sibling commits under test, which is where to start: the suite floats every sibling checkout, so a failure here usually means a sibling landed a breaking change rather than that this repository regressed.\n\nThis issue is reused for subsequent nightly failures; close it once the run is green.' "${RUN_URL}")"
+          fi
+
+  nightly-close:
+    name: Close a recovered nightly alarm
+    needs: [ship-gate, synapse-fixture-cache-hit]
+    if: ${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}
+    runs-on: sengi-standard-2-ubuntu-2404
+    permissions:
+      issues: write
+    steps:
+      - name: Close the matching open nightly issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          existing="$(gh issue list --label nightly-failure --state open --search 'in:title "Nightly cross-module E2E failed"' --limit 1 --json number,title --jq '.[] | select(.title == "Nightly cross-module E2E failed") | .number')"
+          if [ -n "$existing" ]; then
+            gh issue comment "$existing" --body "$(printf 'Nightly passed: %s\n\nHead SHA: %s' "$RUN_URL" "$HEAD_SHA")"
+            gh issue close "$existing"
           fi
 
   chaos-foundation:

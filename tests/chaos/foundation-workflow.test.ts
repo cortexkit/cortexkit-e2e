@@ -626,13 +626,13 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(ledgerScript).toContain('rev-parse", "HEAD"');
   expect(ledgerScript).toContain("GITHUB_STEP_SUMMARY");
 
-  // The nightly alarm. Every clause here is load-bearing and each fails silently if
-  // dropped, because this job runs ONLY when a scheduled run has already failed -- so
-  // nobody watches it, and a defect surfaces as an absence of alarm rather than an error.
+  // The nightly alarm. Every clause here is load-bearing: it reports scheduled runs when a gating
+  // job is not successful, and defects surface as an absent or misrouted report.
   const alarm = record(record(e2e.jobs, "e2e jobs")["nightly-alarm"], "nightly-alarm job");
   // Scheduled runs only: a push or pull_request failure is already in front of the
   // person who caused it, and filing for those trains everyone to ignore the label.
-  expect(String(alarm.if)).toContain("failure()");
+  expect(String(alarm.if)).toContain("always()");
+  expect(String(alarm.if)).toContain("!success()");
   expect(String(alarm.if)).toContain("github.event_name == 'schedule'");
   // Without `needs` the job races the gates instead of reacting to them.
   expect(alarm.needs).toEqual(["ship-gate", "synapse-fixture-cache-hit"]);
@@ -777,6 +777,44 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     "working-directory": "magic-context",
     run: "cargo build --locked --release -p mc-module --bin ck-mc\nmc_version=\"$(target/release/ck-mc --version)\"\ntest \"$mc_version\" = \"ck-mc 0.1.0\"\n",
   });
+});
+
+test("nightly recovery closes the alarm only after every scheduled gate succeeds", () => {
+  const e2e = workflow(".github/workflows/e2e.yml");
+  const jobs = record(e2e.jobs, "E2E jobs");
+  const gates = ["ship-gate", "synapse-fixture-cache-hit"];
+  const alarm = record(jobs["nightly-alarm"], "nightly alarm job");
+  const close = record(jobs["nightly-close"], "nightly close job");
+
+  expect(alarm.needs).toEqual(gates);
+  expect(close.needs).toEqual(gates);
+  expect(String(alarm.if)).toContain("always()");
+  expect(String(alarm.if)).toContain("github.event_name == 'schedule'");
+  expect(String(alarm.if)).toContain("!success()");
+
+  const closeCondition = String(close.if);
+  expect(closeCondition).toBe(
+    "${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}",
+  );
+
+  expect(record(close.permissions, "nightly close permissions")).toEqual({ issues: "write" });
+
+  const alarmStep = record((alarm.steps as Record<string, unknown>[])[0], "nightly alarm step");
+  const alarmRun = String(alarmStep.run);
+  const closeStep = record((close.steps as Record<string, unknown>[])[0], "nightly close step");
+  const closeEnv = record(closeStep.env, "nightly close environment");
+  const closeRun = String(closeStep.run);
+  for (const run of [alarmRun, closeRun]) {
+    expect(run).toContain("--label nightly-failure");
+    expect(run).toContain('in:title "Nightly cross-module E2E failed"');
+    expect(run).toContain('select(.title == "Nightly cross-module E2E failed")');
+  }
+  expect(closeRun).toContain("gh issue comment");
+  expect(closeRun).toContain("$RUN_URL");
+  expect(closeRun).toContain("$HEAD_SHA");
+  expect(closeRun).toContain("gh issue close");
+  expect(String(closeEnv.RUN_URL)).toContain("github.run_id");
+  expect(closeEnv.HEAD_SHA).toBe("${{ github.sha }}");
 });
 
 test("records the detached harness revision required by the foundation workflow", () => {
