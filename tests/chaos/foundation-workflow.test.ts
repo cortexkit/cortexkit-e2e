@@ -996,7 +996,7 @@ test("mutation workflow installs a pinned runner and checks every catalogue row"
   expect(triggers.push).toBeNull();
   const env = record(mutations.env, "mutation environment");
   expect(env.CK_MUTATE_REV).toMatch(/^[a-f0-9]{40}$/);
-  expect(env.CK_MUTATE_REV).toBe("03f310ecc5ebe95592dd7a8d41a1cefc92b11d74");
+  expect(env.CK_MUTATE_REV).toBe("be120e9254c4972191b39b2e6814987918206afc");
   expect(record(mutations.permissions, "mutation permissions")).toEqual({ contents: "read" });
 
   const jobs = record(mutations.jobs, "mutation jobs");

@@ -1,24 +1,25 @@
 # Mutation catalogue
 
 `mutations.toml` is the checked-in catalogue, replayed by `ckdev-mutate`.
-This is a **verified partial migration**: **309 controls** are catalogued and
-replayed, including **3 deliberate equivalents**; **70 operations** remain in
-scripts. Group selections now preserve the original sibling-isolation checks.
-The latest outcomes are **306 CAUGHT, 3 EQUIVALENT, 0 SURVIVED, 0 WRONG_TEST**.
-The earlier provisioner-role survivor came from a drifted anchor in a different
-verifier, not a genuine finding; the corrected recipe-role mutation is caught.
+All **309 controls** now have bounded anchor scopes and pass the 0.12.0 catalogue
+check. The migration still includes **3 deliberate equivalents** and leaves
+**70 operations** in scripts; group selections preserve sibling-isolation checks.
+The current scoped replay samples **35 controls across all 28 catalogue probe
+families**: **35 CAUGHT, 0 SURVIVED, 0 WRONG_TEST**. The other **274 scoped controls**
+were checked, not replayed in this run. The previous full replay belonged to
+0.11.0; it is not evidence that every scoped row was freshly replayed.
 
 ## Runner pin and prerequisites
 
-Use **cortexkit-mutate 0.11.0** from commons commit
-**`03f310ecc5ebe95592dd7a8d41a1cefc92b11d74`**. The workflow and catalogue header
+Use **cortexkit-mutate 0.12.0** from commons commit
+**`be120e9254c4972191b39b2e6814987918206afc`**. The workflow and catalogue header
 carry the same immutable pin. The
-[README and schema at that revision](https://github.com/cortexkit/commons/blob/03f310ecc5ebe95592dd7a8d41a1cefc92b11d74/crates/cortexkit-mutate/README.md)
+[README and schema at that revision](https://github.com/cortexkit/commons/blob/be120e9254c4972191b39b2e6814987918206afc/crates/cortexkit-mutate/README.md)
 are the authority for supported fields and outcomes.
 
 ```sh
 cargo install --locked --git https://github.com/cortexkit/commons \
-  --rev 03f310ecc5ebe95592dd7a8d41a1cefc92b11d74 cortexkit-mutate
+  --rev be120e9254c4972191b39b2e6814987918206afc cortexkit-mutate
 ckdev-mutate --version
 ckdev-mutate check
 ckdev-mutate run --all --report mutation-reports/all.json
@@ -34,17 +35,15 @@ on Linux (the listing reported **1269 tests, 0 benchmarks**). No converted row
 uses additional features, an integration target, a command runner, or ignored tests.
 The Linux platform gate also avoids creating a chaos-wire build tree on the Mac.
 
-**Version 0.11.0 has no `selftest` or `baseline` subcommands.** Every `run`
+**Version 0.12.0 has no `selftest` or `baseline` subcommands.** Every `run`
 invocation performs a fresh clean baseline before mutating; the expected tests
 must be green and must actually execute. No repository-specific compatibility
 adapter is added here.
 
-Installing from the pinned Git revision provided the local 0.11.0 runner. For the offline Linux build server,
-the pinned commons archive was fetched locally from GitHub and `cargo install
---offline --locked --path <extracted-source>/crates/cortexkit-mutate` installed the
-runner within each remote job. The job explicitly selected that installed binary
-rather than the server's older default. It reported `ckdev-mutate 0.11.0`; Cargo
-reported `cargo 1.96.0 (30a34c682 2026-05-25)`. No chaos-wire build ran locally.
+The pinned Git install ran on the Linux build server with network access and
+reported `ckdev-mutate 0.12.0`. The server's default runner also reported 0.12.0.
+Cargo reported `cargo 1.96.0 (30a34c682 2026-05-25)`. Native proof compilation
+and replay ran on Linux, keeping the development Mac free of native test builds.
 
 ## Selection and proof strength
 
@@ -77,13 +76,13 @@ the runner does not separately enforce a minimum green count for these rows.
 No original named failure or `only = true` contract was relaxed.
 
 The three dominated acceptance-artifact deletions declare `equivalent` and
-`equivalent_guard` with their original decoding/schema reasons. In 0.11.0, a run-set
+`equivalent_guard` with their original decoding/schema reasons. In 0.12.0, a run-set
 selection still requires nonempty `expect_red`, even on an equivalent row, so these
 rows name the positive acceptance witness for membership validation. Equivalence
 grading overrides the normal red expectation: all selected tests must stay green,
 and a newly red test is EQUIVALENT_CAUGHT, not a successful equivalence claim.
 
-**`--broad` does not widen selected rows in 0.11.0.** Expected-only and filter/list
+**`--broad` does not widen selected rows in 0.12.0.** Expected-only and filter/list
 rows report `breadth_observed = false`. These proofs observe their declared groups,
 not package-wide or cross-target collateral; the nightly flag must not be described
 as adding breadth to this catalogue.
@@ -118,8 +117,8 @@ The inventory at base commit
 `8586b4290154848d12d7b9c07534e77d61cc9704` contains **29 probe scripts**, **374 mutation
 array entries**, and **5 additional operations outside those arrays**: **379 total**.
 Instrument-only pattern misses and intentional compile failures are not additional
-mutation-proof rows. **309 controls are converted and replayed; 70 operations remain
-in scripts.** Converted includes the **3 equivalent controls**; those are not added
+mutation-proof rows. **309 controls were converted and replayed during the 0.11.0 migration;
+70 operations remain in scripts.** Converted includes the **3 equivalent controls**; those are not added
 again when reconciling converted + retained. All controls invoke Cargo tests;
 none uses the runner mode for arbitrary external commands.
 
@@ -187,7 +186,7 @@ The other remaining scripts contain the 70 retained operations:
 
 ### Re-derived anchors and test identities
 
-All re-derived catalogue rows were replayed. The current source differs from the
+The 0.11.0 migration replayed all re-derived catalogue rows. The source differs from the
 old probe literals in these places:
 
 - The retained Bun-listener W1/first-W2 insertion expected `let result = (|| {`
@@ -227,147 +226,188 @@ No missing operation was silently discarded, and no Rust source or test was chan
 
 ## Replay evidence and CI budget
 
-[`scripts/probes/mutation-catalogue-evidence.json`](../scripts/probes/mutation-catalogue-evidence.json)
-replaces the previous run record. It contains each run's reported outcomes, named
-red and green tests, failure excerpts, application/restoration stats, and a latest
-result for every current catalogue ID. Replays ran sequentially on **ck-motor,
-Linux, 8 vCPUs** with the pinned runner. No tests failed in the clean, unmutated
-baselines (**0 baseline-red tests**).
+The [current replay summary](../scripts/probes/mutation-catalogue-evidence.json)
+replaces the old full-migration JSON. It records the pinned runner, selected IDs,
+family witnesses, row outcomes, clean-baseline timings and the wrong-function
+negative control. Shards 2–4 also retain reported red names and green counts;
+shard 1 retains its row-labeled console outcomes, not its per-test JSON details.
+Reports were produced in each remote job's temporary directory, and the summaries
+were copied into this checked-in record rather than left under `target/`.
 
-CAUGHT means the declared failing tests failed after mutation. EQUIVALENT means
-a deliberate equivalent left the selected tests passing. SURVIVED means the
-expected failures did not occur. WRONG_TEST means a different failure set was
-observed, and DID_NOT_COMPILE means the mutated source could not build; neither
-is a successful named-test proof.
+### Anchor scope contract (0.12.0)
 
-| Run | Rows | CAUGHT | EQUIVALENT | SURVIVED | WRONG_TEST | DID_NOT_COMPILE |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Per-row witness minimum | 52 | 49 | 3 | 0 | 0 | 0 |
-| Full shard 1/4 | 78 | 74 | 2 | 0 | 1 | 1 |
-| Full shard 2/4 | 77 | 76 | 0 | 0 | 1 | 0 |
-| Full shard 3/8 | 39 | 36 | 1 | 1 | 1 | 0 |
-| Corrected unnamed verdicts | 2 | 2 | 0 | 0 | 0 | 0 |
-| Full shard 7/8 | 38 | 38 | 0 | 0 | 0 | 0 |
-| Full shard 4/8 | 39 | 37 | 0 | 0 | 2 | 0 |
-| Corrected/re-derived controls | 4 | 4 | 0 | 0 | 0 | 0 |
-| Full shard 8/8 | 38 | 38 | 0 | 0 | 0 | 0 |
-| Re-anchored enrollment-recipe family | 13 | 13 | 0 | 0 | 0 | 0 |
-| Corrected role row, separate witness | 1 | 1 | 0 | 0 | 0 | 0 |
-| **Latest result per current ID** | **309** | **306** | **3** | **0** | **0** | **0** |
+Every row has both `after` and `before`. `after` must occur exactly once in the
+edited file; the region starts immediately **after** that text. `before` ends it
+at the **first** subsequent match, and each `old` must occur exactly once inside
+that region. All edits of a multi-edit row share the same region and file.
 
-The six full-shard runs partition the catalogue without overlap; the witness and
-correction runs deliberately repeat selected rows. Shards 3/4 and 4/4 were split
-into their two eighth-shards to stay below the server's 30-minute command deadline.
-The interrupted first attempt at shard 2 reached that deadline; its output was
-lost and is not counted. The complete rerun above supplies shard 2's evidence.
+Function scopes name the guard's helper or method, not a neighboring verifier.
+Most end at the same-indentation closing brace (`"\n}"`, `"\n    }"`, or
+`"\n        }"`), which also bounds the last method of an impl. The Linux accept-loop
+spawner ends at the next `"\nfn "` so its old anchor's trailing newline remains
+inside the region. Overloaded platform methods include their cfg or signature
+context. A leading newline distinguishes real declarations from source-audit
+string literals that quote the same function or enum name.
 
-**The earlier row-06 SURVIVED result was anchor drift, not a genuine finding.**
-`long-lived-enrollment-recipe-06-delete-provisioner-role-guard` had a unique anchor,
-but it matched `verify_sidecar_signing_key_issuer` at line 2671 rather than the
-recipe verifier its test exercises. The recipe signature-role guard is the second
-clause of the combined condition in `assert_provisioner_signature_metadata` at
-lines 1965–1966. The corrected mutation deletes only that `|| signature.get("role")`
-clause and preserves `provisioner_key.role != "HostPromotionProvisioner"`.
+Constants are bounded to their declaration value through the end of that line.
+The unclassified-family rows are bounded to the body of
+`BootstrapEpochSemanticVectorFamily`. These are declaration mutations, not
+function guards, so assigning them a verifier scope would hide their real target.
+No TypeScript file is an edit target in the current catalogue.
 
-The corrected contextual anchor occurs exactly once. Linux replay reported
-**CAUGHT**: the unchanged
-`aimock_v3_authority::tests::enrollment_recipe_falsification_rejects_wrong_provisioner_role`
-failed while **49 siblings passed**. The observed rejection changed from the
-expected `ProvisionerRoleMismatch` to `RecipeSchemaViolation`. A separate per-row
-replay captured a nonempty stat (**1 insertion, 2 deletions**) and an empty restored
-stat. The complete recipe family then has **13 CAUGHT** controls, with all original
-named expectations and `only` settings retained. No Rust source or test was edited.
-The earlier SURVIVED remains only as a historical failed conversion attempt in the
-raw run evidence; it is not the current outcome or an equivalence disposition.
+Nine anchors had unchanged declaration/header context removed from `old` and
+`new`, so their scopes can start after that context. Applying either the original
+or shortened edit produces identical source bytes after removing only the
+`NON-VACUITY BREAK` comment marker:
 
-### Enrollment-recipe anchor-site audit
+- `active-campaign-marker-02`, `-03` and `-07`: constant values and the open flags,
+  leaving the declaration or function header outside `old`.
+- `bootstrap-v2-transport-01`, `-03` and `-12`: constant values only.
+- `runtime-observation-05` and `volume-head-semantic-06`: enum members only,
+  retaining the enum declaration and closing brace.
+- `sidecar-authority-wiring-01`: the entry function's body only, retaining its
+  signature and closing brace.
 
-Every current `old` string occurs once **inside the intended function**, not merely
-once somewhere in the file. The source is
-`native/chaos-wire/src/aimock_v3_authority.rs`; rows 12 and 13 deliberately share
-one verdict-helper anchor. All 13 rows were replayed together after this audit.
+All nine were replayed below. No current anchor needed relocation to a different
+production guard. Expected failures (`expect_red`), test selection (`select`),
+sibling-isolation settings (`only`) and equivalence declarations are unchanged.
+In particular, recipe row 06 is scoped to `assert_provisioner_signature_metadata`,
+not the issuer-role verifier that caused the earlier drift.
 
-| Row | Function and anchor line | Named guard or verdict | Matches intended site |
-| --- | --- | --- | --- |
-| 01 | `assert_recipe_top_level_shape`:1827 | schema-version equality | Yes; 1 match |
-| 02 | `assert_recipe_top_level_shape`:1833 | tag equality | Yes; 1 match |
-| 03 | `assert_recipe_top_level_shape`:1839 | kind equality | Yes; 1 match |
-| 04 | `recipe_from_enrollment_carrier`:1763 | `signedRecipe` alias rejection | Yes; 1 match |
-| 05 | `assert_recipe_top_level_shape`:1877 | actual/expected field closure | Yes; 1 match |
-| 06 | `assert_provisioner_signature_metadata`:1965–1966 | signature role only, keeping key role | Yes; 1 match after correction |
-| 07 | `assert_recipe_anchor_joins`:1930 | provisioning-anchor generation equality | Yes; 1 match |
-| 08 | `verify_subject_recipe`:2364 | all-zero challenge rejection | Yes; 1 match |
-| 09 | `verify_long_lived_enrollment_recipes`:2462 | Runner/HostWitness challenge reuse | Yes; 1 match |
-| 10 | `assert_subject_recipe_digest`:2258 | legacy ordering or old domain | Yes; 1 match |
-| 11 | `assert_subject_recipe_digest`:2274 | digest excluding exact signature bytes | Yes; 1 match |
-| 12 | `long_lived_enrollment_recipe_verdict`:43088 | constant acceptance of recipe verification | Yes; 1 match |
-| 13 | `long_lived_enrollment_recipe_verdict`:43088 | constant rejection of recipe verification | Yes; 1 match |
+### Whole-catalogue check and negative control
 
-To check that the audit detects the known mistake, it was also given the former
-row-06 anchor. The location check rejected that anchor: it is unique at line 2671,
-but outside the intended recipe helper. `ckdev-mutate check` proves uniqueness and
-test selection; it does not prove semantic anchor identity.
+`ckdev-mutate check` passed on Linux with `ckdev-mutate 0.12.0`: **309/309 rows
+scoped**, with anchors and full test names verified. A separate structural check
+also confirmed each row's edits fit wholly inside its declared region.
 
-The raw shard runs above reported five WRONG_TEST results for constant-verdict
-operations whose original scripts did not name required failing tests. These were
-conversion errors, not failures of original sole-failure contracts:
+For the negative control, the live catalogue was staged first and its unstaged
+stat was empty. The deliberate edit was labeled `NON-VACUITY BREAK`: recipe row
+06's `old` was replaced with the issuer-role guard from a different function,
+while its scope still named the intended recipe helper. This models anchor drift
+that remains globally unique but must fail the scoped check. The changed catalogue
+had a nonempty stat:
+`mutations.toml | 3 ++-` (**2 insertions, 1 deletion**). A temporary scratch copy
+was given to `ckdev-mutate check`; no Rust source was edited. It exited **2** and
+refused exactly this row:
 
-- `host-promotion-authority-17-constant-reject-verdict`
-- `long-lived-enrollment-recipe-13-constant-reject-verdict`
-- `provisioning-anchor-31-constant-accept-verdict`
-- `active-campaign-marker-22-constant-accept-marker-verdict`
-- `pre-marker-authority-26-constant-accept-verdict`
+```text
+long-lived-enrollment-recipe-06-delete-provisioner-role-guard:
+ANCHOR_SCOPE_OLD_MISSING native/chaos-wire/src/aimock_v3_authority.rs:
+old anchor matched 0 occurrences inside scope
+```
 
-The initial conversion guessed which named tests would fail; those stayed green
-while other selected tests failed. The current declarations instead name the tests
-actually observed failing in the mutant runs, retaining `only = false` and
-documenting the original any-red assertion. The two
-correction runs caught all five. The canonical-SPKI DID_NOT_COMPILE was the stale
-anchor described above; its re-derived row is also CAUGHT. These original trial
-outcomes remain in the JSON rather than being overwritten or counted as catches.
+The substituted `HostPromotionProvisioner` issuer-role anchor occurs once in
+`verify_sidecar_signing_key_issuer`, outside
+`assert_provisioner_signature_metadata`. This demonstrates the failure that a
+whole-file uniqueness check would miss. `git checkout -- mutations.toml && touch
+mutations.toml` restored the staged live catalogue, and the unstaged stat was empty.
+The final whole-catalogue check passed again after restoration.
 
-The 52-control per-row witness selection ran at least one row from every newly
-converted probe, all three deliberate-equivalence controls and all then-re-derived rows, with a nonempty `git diff --stat` during each
-mutation and an empty stat after each per-row restoration. The later canonical-SPKI
-re-derivation has the same per-row witnesses. Full shards captured mutant stats
-and an empty restored stat at shard completion; the runner additionally verifies
-saved source bytes after each row. Targets were staged locally before replay, and
-local `git checkout -- <targets> && touch <targets>` completed restoration. No Rust
-source has a committed diff. `ckdev-mutate check` passed on the whole catalogue on
-Linux and again locally.
+### Scoped replay selection and outcomes
 
-`.github/workflows/mutations.yml` checks every push and uses **26 independent
-sengi-standard-4-ubuntu-2404 checkouts**. PRs compare with the PR base SHA;
+Replays ran sequentially on **ck-motor, Linux, 8 vCPUs** with the pinned 0.12.0
+runner. A probe family is the ID prefix before its operation number, such as
+`acceptance-artifacts` or `sidecar-signing-key`. The selected set is the first
+sorted ID from each family, all nine
+shortened anchors, and the known recipe-role drift regression. A scratch catalogue
+preserved those rows verbatim, including their scopes and test expectations.
+Four runner shards split this selection; each command was capped at **1650 seconds**
+with SIGINT and a 30-second forced-cleanup allowance, below the 30-minute job limit.
+All shards completed normally with exit zero. None reported a clean-baseline error.
+
+```sh
+# Keep the selected_ids from scripts/probes/mutation-catalogue-evidence.json
+# as unchanged catalogue blocks, including their guard scopes and expectations.
+python3 - <<'PY'
+import json, os, tomllib
+from pathlib import Path
+text = Path("mutations.toml").read_text()
+rows = tomllib.loads(text)["control"]
+ids = set(json.loads(Path("scripts/probes/mutation-catalogue-evidence.json").read_text())["selected_ids"])
+blocks = text.split("[[control]]")
+selected = blocks[0] + "".join("[[control]]" + block for block, row in zip(blocks[1:], rows) if row["id"] in ids)
+Path(os.environ["TMPDIR"], "scope-replay.toml").write_text(selected)
+PY
+ckdev-mutate --catalogue "$TMPDIR/scope-replay.toml" check
+# Run N = 1, 2, 3, 4 sequentially, in separate build-server commands:
+timeout --signal=INT --kill-after=30s 1650s ckdev-mutate \
+  --catalogue "$TMPDIR/scope-replay.toml" run --all --shard N/4 \
+  --report "$TMPDIR/scope-replay-N.json"
+```
+
+| Shard | Rows | CAUGHT | SURVIVED | WRONG_TEST | Baseline build / test (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 1/4 | 9 | 9 | 0 | 0 | 2117 / 246323 |
+| 2/4 | 9 | 9 | 0 | 0 | 8346 / 78222 |
+| 3/4 | 9 | 9 | 0 | 0 | 12692 / 55910 |
+| 4/4 | 8 | 8 | 0 | 0 | 7185 / 97576 |
+| **Total** | **35** | **35** | **0** | **0** | |
+
+The table below accounts for every replayed ID. All other catalogue IDs were
+scoped and checked but **not replayed** in this run. No EQUIVALENT row was selected;
+the three equivalence declarations remain unchanged, not freshly re-proven here.
+
+| Row ID | Shard | Outcome |
+| --- | --- | --- |
+| `acceptance-artifacts-01-delete-wrapper-field-set-arm` | 1/4 | CAUGHT |
+| `active-campaign-marker-02-substitute-the-fixed-active-campaign-path` | 2/4 | CAUGHT |
+| `active-campaign-marker-03-weaken-the-active-campaign-cap-to-2-mib` | 3/4 | CAUGHT |
+| `active-campaign-marker-07-delete-active-campaign-o-nofollow-open-flag` | 4/4 | CAUGHT |
+| `bootstrap-epoch-01-constant-accept-verdict` | 1/4 | CAUGHT |
+| `bootstrap-v2-transport-01-raise-v2-aggregate-connection-cap` | 2/4 | CAUGHT |
+| `bootstrap-v2-transport-03-restore-stale-maximum-inbound-frame-count` | 3/4 | CAUGHT |
+| `bootstrap-v2-transport-12-raise-unchanged-v1-connection-cap` | 4/4 | CAUGHT |
+| `branch-witness-01-delete-branch-digest-rejection` | 1/4 | CAUGHT |
+| `bun-listener-03-w2-defer-the-factory-to-the-first-runner-event` | 2/4 | CAUGHT |
+| `bun-operation-server-01-post-readiness-freshness-admission` | 3/4 | CAUGHT |
+| `host-promotion-authority-01-delete-mandatory-runner-signature-guard` | 4/4 | CAUGHT |
+| `host-promotion-ledger-01-delete-kind-selected-ledger-guard` | 1/4 | CAUGHT |
+| `host-promotion-ledger-acquisition-01-reorder-fixed-runner-and-machine-acquisition-slots` | 2/4 | CAUGHT |
+| `lifecycle-admission-01-reclaim-transport-before-complete` | 3/4 | CAUGHT |
+| `long-lived-enrollment-recipe-01-delete-exact-recipe-schema-version-guard` | 4/4 | CAUGHT |
+| `long-lived-enrollment-recipe-06-delete-provisioner-role-guard` | 1/4 | CAUGHT |
+| `pre-marker-authority-01-delete-exact-epoch-frame-binding-guard` | 2/4 | CAUGHT |
+| `provisioning-anchor-02-delete-fixed-path-guard` | 3/4 | CAUGHT |
+| `receiver-lock-bootstrap-01-acquire-a-second-receiver-guard-before-bootstrap` | 4/4 | CAUGHT |
+| `runner-carrier-resolver-01-delete-missing-witness-rejection` | 1/4 | CAUGHT |
+| `runner-lifecycle-arrival-01-delete-single-signer-arrival-verification` | 2/4 | CAUGHT |
+| `runner-session-ledger-01-delete-physical-eof-guard` | 3/4 | CAUGHT |
+| `runtime-observation-01-delete-runtime-digest-rejection` | 4/4 | CAUGHT |
+| `runtime-observation-05-unclassified-semantic-family` | 1/4 | CAUGHT |
+| `sidecar-authority-wiring-01-constant-accept-production-sidecar-entry` | 2/4 | CAUGHT |
+| `sidecar-bootstrap-exchange-01-combine-the-two-entropy-operations` | 3/4 | CAUGHT |
+| `sidecar-local-observation-01-delete-the-two-fstat-stable-identity-comparison` | 4/4 | CAUGHT |
+| `sidecar-runner-channel-01-continue-after-the-refusal-post-append-carrier` | 1/4 | CAUGHT |
+| `sidecar-session-anchor-01-downgrade-established-connection-to-genesis` | 2/4 | CAUGHT |
+| `sidecar-signing-key-01-restore-receiver-compatible-anchor-signature-domain` | 3/4 | CAUGHT |
+| `store-replay-head-mint-01-remove-production-replay-head-mint-after-enrollment` | 4/4 | CAUGHT |
+| `trust-roster-crypto-01-delete-high-s-guard` | 1/4 | CAUGHT |
+| `volume-head-semantic-01-delete-campaign-invariant-rejection` | 2/4 | CAUGHT |
+| `volume-head-semantic-06-unclassified-semantic-vector-family` | 3/4 | CAUGHT |
+
+CAUGHT means the declared failures occurred; rows with `only = false` can also
+report collateral. This run reported collateral for the inbound-frame-count,
+receiver-lock, entropy-operation and established-session/genesis controls. Those
+expectations were not relaxed. These are selected-group proofs, not package-wide
+breadth audits. There were **no SURVIVED or WRONG_TEST findings** to disposition.
+
+### CI budget
+
+The workflow still checks every push and uses **26 independent
+sengi-standard-4-ubuntu-2404 checkouts**. PRs compare with their base SHA;
 non-master pushes use `github.event.before`; master and manual dispatch replay all
 rows. Missing/all-zero bases fall back to `--all`; nightly passes `--all --broad`.
 Reports are uploaded even after a failing replay, outside `target/`.
 
-At the previous conservative **3.3 minutes per row on 2 vCPUs**, at most **12 rows
-per shard** budget **39.6 minutes**, before baseline, cold compilation and runner
-install overhead. The warm 8-vCPU replay is not a Sengi CI measurement; do not use
-it to shrink that budget. Jobs retain the 120-minute hard cap, and group/baseline
-costs should be monitored in CI. The dispatch-only mutation-probe workflow now
-explains only the root/Bun, complete-library, noncompiling and Rust-embedded cases
-that remain. The foundation tsconfig still covers every remaining probe.
+The previous conservative **3.3 minutes per row on 2 vCPUs** budgets at most
+**12 rows per shard**, or **39.6 minutes**, before baseline, cold compilation and
+runner installation. This warm 8-vCPU sample is not a Sengi CI measurement and
+does not justify shrinking that budget. CI retains its 120-minute hard cap.
 
 ## Workflow and TypeScript verification
 
-After the final script deletions, `bun test tests/chaos/foundation-workflow.test.ts
---timeout 30000` reported **27 pass, 0 fail, 610 assertions** with Bun
-**1.4.2 (744846f84)**. `bun run typecheck` (`tsc --noEmit`) exited zero with
-TypeScript **5.9.3**. These light gates ran locally with reviewer approval while
-remote workspace recovery was being resolved; no native build ran on the Mac.
-No package manifest or lockfile changed. Only the mutations-workflow assertions
-were edited in the shared foundation test file.
-
-To prove the workflow contract tests detect broken configuration, two deliberate
-workflow mutations were separately staged, applied, observed and restored:
-shortening `CK_MUTATE_REV` to 39 hex characters, and collapsing the shard inventory
-to four entries while leaving the denominator at 26. Each run reported
-**26 pass, 1 fail**. The pin break failed only
-`mutation workflow installs a pinned runner and checks every catalogue row`;
-the shard break failed only
-`mutation workflow shards committed diffs, full master, and nightly broad replay`.
-Each had a nonempty workflow `git diff --stat` during the break and an empty diff
-after `git checkout -- .github/workflows/mutations.yml && touch .github/workflows/mutations.yml`.
-All other tests remained green, and the final restored suite passed again.
+`bun test tests/chaos/foundation-workflow.test.ts --timeout 30000` passed on Linux
+with Bun **1.4.2 (744846f84)**: **28 tests, 0 failures, 631 assertions**.
+`bun run typecheck` (`tsc --noEmit`) exited zero with TypeScript **5.9.3**.
+Only the exact runner-pin assertion changed in the shared foundation test file.
+No package manifest, lockfile, Rust source or other TypeScript source changed.

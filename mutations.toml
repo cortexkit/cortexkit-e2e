@@ -1,6 +1,6 @@
 # Mutation proofs migrated from scripts/probes/verify-*-mutations.ts.
-# Runner: ckdev-mutate 0.11.0 from the cortexkit/commons GitHub repository.
-# Its immutable install revision is 03f310ecc5ebe95592dd7a8d41a1cefc92b11d74.
+# Runner: ckdev-mutate 0.12.0 from the cortexkit/commons GitHub repository.
+# Its immutable install revision is be120e9254c4972191b39b2e6814987918206afc.
 # See docs/mutation-catalogue.md for inventory, retained probes, and replay evidence.
 # Provenance numbers enumerate mutation-array entries first, then extra operations.
 # Each provenance comment belongs to the following control; its ID and guards field
@@ -10,6 +10,7 @@
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 7.
 [[control]]
 id = "branch-witness-07-delete-rejection-code-emitter"
+scope = { after = "fn verify_bootstrap_branch_witnesses(", before = "\n}" }
 guards = "Every declared branch-witness rejection code has a production emitter. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -29,6 +30,7 @@ new = "/* NON-VACUITY BREAK */        return Err(branch_witness_rejection(\n    
 # Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 3.
 [[control]]
 id = "bun-listener-03-w2-defer-the-factory-to-the-first-runner-event"
+scope = { after = "fn drive_runner_lifecycle_events_with_bun_acceptor<", before = "\n}" }
 guards = "The Bun acceptor factory runs once after readiness, not at the next runner event. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
 runner = "cargo"
@@ -49,6 +51,7 @@ edits = [
 # Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 4.
 [[control]]
 id = "bun-listener-04-w2-invoke-the-factory-under-the-held-adapter-guard"
+scope = { after = "fn drive_runner_lifecycle_events_with_bun_acceptor<", before = "\n}" }
 guards = "The Bun acceptor factory runs only after the authority adapter mutex is released. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
 runner = "cargo"
@@ -68,6 +71,7 @@ new = "/* NON-VACUITY BREAK */                    *adapter = Some(ready.into_lif
 # Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 5.
 [[control]]
 id = "bun-listener-05-w3-drop-the-hand-off-to-serve-connection"
+scope = { after = "fn run_bun_accept_loop<", before = "\n}" }
 guards = "The accept loop hands each connection to the Bun session server. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
 runner = "cargo"
@@ -87,6 +91,7 @@ new = "/* NON-VACUITY BREAK */        drop(connection);\n"
 # Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 6.
 [[control]]
 id = "bun-listener-06-w4-run-the-accept-loop-on-the-driver-thread"
+scope = { after = "fn spawn_bun_accept_loop<A: BunSessionAcceptor>(\n    acceptor: A,", before = "\nfn " }
 guards = "The accept loop cannot block the runner-channel driver thread. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
 runner = "cargo"
@@ -106,6 +111,7 @@ new = "/* NON-VACUITY BREAK */    run_bun_accept_loop(&acceptor, &shared);\n    
 # Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 7.
 [[control]]
 id = "bun-listener-07-w5-deadline-on-the-first-byte-wait"
+scope = { after = "fn serve_connection(", before = "\n    }" }
 guards = "An authenticated idle Bun session outlives a first-byte read deadline. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
 runner = "cargo"
@@ -125,6 +131,7 @@ new = "/* NON-VACUITY BREAK */                .receive_request(V3CapClass::Comma
 # Originally replayed by scripts/probes/verify-bun-listener-mutations.ts; operation 8.
 [[control]]
 id = "bun-listener-08-w6-no-deadline-on-the-rest-of-a-started-frame"
+scope = { after = "fn receive_exact(", before = "\n        }" }
 guards = "A started frame remains bounded by its progress deadline. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_bun_wiring_tests.rs"
 runner = "cargo"
@@ -144,6 +151,7 @@ new = "/* NON-VACUITY BREAK */                wait_for_readable_without_deadline
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 1.
 [[control]]
 id = "bun-operation-server-01-post-readiness-freshness-admission"
+scope = { after = "fn admit_freshness_head(", before = "\n    }" }
 guards = "Post-readiness freshness heads are admitted and journaled before revocation. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -163,6 +171,7 @@ new = "/* NON-VACUITY BREAK */\n        ) {"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 4.
 [[control]]
 id = "bun-operation-server-04-expected-peer-credential-guard"
+scope = { after = "fn from_stream(\n            stream: UnixStream,\n            expected_peer: PeerCredentials,", before = "\n        }" }
 guards = "Peer credentials are checked before a Bun session challenge is emitted. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -182,6 +191,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 5.
 [[control]]
 id = "bun-operation-server-05-per-connection-challenge-freshness"
+scope = { after = "fn serve_connection(", before = "\n    }" }
 guards = "Each Bun connection receives a fresh random challenge. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -201,6 +211,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 6.
 [[control]]
 id = "bun-operation-server-06-per-connection-session-id-freshness"
+scope = { after = "fn serve_connection(", before = "\n    }" }
 guards = "Each Bun connection receives a fresh random session ID. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -220,6 +231,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 7.
 [[control]]
 id = "bun-operation-server-07-hello-extra-field-refusal"
+scope = { after = "fn serve_connection(", before = "\n    }" }
 guards = "Bun Hello rejects extra fields without producing an episode. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -239,6 +251,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 8.
 [[control]]
 id = "bun-operation-server-08-hello-wrong-challenge-refusal"
+scope = { after = "fn serve_connection(", before = "\n    }" }
 guards = "Bun Hello rejects the wrong challenge without producing an episode. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -258,6 +271,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 9.
 [[control]]
 id = "bun-operation-server-09-hello-reused-challenge-refusal"
+scope = { after = "fn serve_connection(", before = "\n    }" }
 guards = "Bun Hello rejects a replayed challenge without producing an episode. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -277,6 +291,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 10.
 [[control]]
 id = "bun-operation-server-10-request-id-sequencing"
+scope = { after = "fn receive_request<T>(", before = "\n        }" }
 guards = "Gapped request IDs close the Bun session without store effects. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -296,6 +311,7 @@ new = "/* NON-VACUITY BREAK */            if false {"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 11.
 [[control]]
 id = "bun-operation-server-11-request-prefix-binding"
+scope = { after = "fn receive_request<T>(", before = "\n        }" }
 guards = "Request prefix bindings are checked before a Bun operation is admitted. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -315,6 +331,7 @@ new = "/* NON-VACUITY BREAK */            if false {"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 12.
 [[control]]
 id = "bun-operation-server-12-under-lock-freshness-recheck"
+scope = { after = "fn with_current_operation<", before = "\n    }" }
 guards = "Freshness is rechecked under the authority lock and expires at equality. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -334,6 +351,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 13.
 [[control]]
 id = "bun-operation-server-13-unmatched-ingress-no-episode-arm"
+scope = { after = "fn unmatched_ingress(", before = "\n    }" }
 guards = "Unmatched ingress spools its body and appends exactly one audit record. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -353,6 +371,7 @@ new = "/* NON-VACUITY BREAK */        Err(BunAuthorityError::AuthorityUnavailabl
 # Originally replayed by scripts/probes/verify-bun-operation-server-mutations.ts; operation 14.
 [[control]]
 id = "bun-operation-server-14-pre-write-ingress-body-cap"
+scope = { after = "fn write_unmatched_ingress(", before = "\n    }" }
 guards = "Oversize provider ingress is refused before spool or journal writes. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority_tests.rs"
 runner = "cargo"
@@ -372,6 +391,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 5.
 [[control]]
 id = "runtime-observation-05-unclassified-semantic-family"
+scope = { after = "\nenum BootstrapEpochSemanticVectorFamily {", before = "\n}" }
 guards = "The bootstrap semantic vector partition classifies every declared family. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -385,13 +405,14 @@ timeout_s = 600
 select = "expected"
 expect_message = "classification rows must preserve the declared family denominator"
 file = "native/chaos-wire/src/aimock_v3_authority.rs"
-old = "enum BootstrapEpochSemanticVectorFamily {\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n}"
-new = "/* NON-VACUITY BREAK */enum BootstrapEpochSemanticVectorFamily {\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n    UnclassifiedProbe,\n}"
+old = "\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,"
+new = "/* NON-VACUITY BREAK */\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n    UnclassifiedProbe,"
 
 # ArchitectureMismatch retains a production runtime-observation rejection emitter.
 # Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 6.
 [[control]]
 id = "runtime-observation-06-delete-rejection-code-emitter"
+scope = { after = "fn assert_runtime_observation_constants(", before = "\n}" }
 guards = "ArchitectureMismatch retains a production runtime-observation rejection emitter. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -411,6 +432,7 @@ new = "/* NON-VACUITY BREAK */        return Err(runtime_observation_rejection(\
 # Originally replayed by scripts/probes/verify-sidecar-authority-wiring-mutations.ts; operation 1.
 [[control]]
 id = "sidecar-authority-wiring-01-constant-accept-production-sidecar-entry"
+scope = { after = "fn run_sidecar(", before = "\n}" }
 guards = "The production sidecar entry cannot accept without local roots and runner evidence. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -423,13 +445,14 @@ build_timeout_s = 1800
 timeout_s = 600
 select = "expected"
 file = "native/chaos-wire/src/lib.rs"
-old = "pub fn run_sidecar() -> Result<(), String> {\n    aimock_v3_authority::run_sidecar()\n}"
-new = "/* NON-VACUITY BREAK */pub fn run_sidecar() -> Result<(), String> {\n    Ok(())\n}"
+old = "    aimock_v3_authority::run_sidecar()"
+new = "/* NON-VACUITY BREAK */    Ok(())"
 
 # An old receiver-compatible domain cannot authenticate a sidecar anchor signing key.
 # Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 1.
 [[control]]
 id = "sidecar-signing-key-01-restore-receiver-compatible-anchor-signature-domain"
+scope = { after = "const SIDECAR_SESSION_ANCHOR_SIGNATURE_DOMAIN: &str =\n    ", before = "\n" }
 guards = "An old receiver-compatible domain cannot authenticate a sidecar anchor signing key. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -449,6 +472,7 @@ new = "/* NON-VACUITY BREAK */\"cortexkit-chaos-aimock-sidecar-session-checkpoin
 # Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 2.
 [[control]]
 id = "sidecar-signing-key-02-remove-split-delivery-secret-to-public-join"
+scope = { after = "fn verify_sidecar_signing_key_delivery(", before = "\n}" }
 guards = "Independently valid secret and public delivery halves must identify the same enrolled key. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -468,6 +492,7 @@ new = "/* NON-VACUITY BREAK */if false {"
 # Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 3.
 [[control]]
 id = "sidecar-signing-key-03-accept-group-readable-secret-file"
+scope = { after = "fn read_sidecar_signing_key_file(", before = "\n}" }
 guards = "The sidecar signing secret file must have mode 0600, not group-readable mode 0640. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -487,6 +512,7 @@ new = "/* NON-VACUITY BREAK */before.permissions != 0o640"
 # Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 4.
 [[control]]
 id = "sidecar-signing-key-04-downgrade-revoked-anchor-signer-to-superseded"
+scope = { after = "fn resolve_signer(", before = "\n    }" }
 guards = "A revoked anchor signer is refused rather than accepted as superseded provenance. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -506,6 +532,7 @@ new = "/* NON-VACUITY BREAK */return Ok((\n                key,\n               
 # Originally replayed by scripts/probes/verify-sidecar-signing-key-mutations.ts; operation 5.
 [[control]]
 id = "sidecar-signing-key-05-admit-a-non-provisioner-issuer-role"
+scope = { after = "fn verify_sidecar_signing_key_issuer(", before = "\n}" }
 guards = "Sidecar signing-key issuers must belong to the enrolled provisioner signer class. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -525,6 +552,7 @@ new = "/* NON-VACUITY BREAK */if signature.get(\"role\").and_then(Value::as_str)
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 7.
 [[control]]
 id = "volume-head-semantic-07-delete-rejection-code-emitter"
+scope = { after = "fn verify_bootstrap_volume_head_vectors(", before = "\n}" }
 guards = "CampaignIdMismatch retains a production volume-head rejection emitter. The original probe executes only this named test; expected-only selection preserves that scope and makes no collateral-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -543,6 +571,7 @@ new = "/* NON-VACUITY BREAK */        (\n            \"campaignId\",\n          
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 1.
 [[control]]
 id = "acceptance-artifacts-01-delete-wrapper-field-set-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper field-set arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -561,6 +590,7 @@ new = "/* NON-VACUITY BREAK */        if false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 2.
 [[control]]
 id = "acceptance-artifacts-02-delete-wrapper-schema-version-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper schema-version arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -579,6 +609,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 3.
 [[control]]
 id = "acceptance-artifacts-03-delete-wrapper-schema-id-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper schema-id arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -597,6 +628,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 4.
 [[control]]
 id = "acceptance-artifacts-04-delete-wrapper-encoding-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper encoding arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -615,6 +647,7 @@ new = "/* NON-VACUITY BREAK */            || wrapper.get(\"schemaId\").and_then(
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 5.
 [[control]]
 id = "acceptance-artifacts-05-delete-dominated-wrapper-canonical-base64-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete dominated wrapper canonical-base64 arm. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -635,6 +668,7 @@ equivalent_guard = "native/chaos-wire/src/aimock_v3_authority.rs::verified_accep
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 6.
 [[control]]
 id = "acceptance-artifacts-06-delete-wrapper-cap-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper cap arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -653,6 +687,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 7.
 [[control]]
 id = "acceptance-artifacts-07-delete-wrapper-byte-length-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper byte-length arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -671,6 +706,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 8.
 [[control]]
 id = "acceptance-artifacts-08-delete-wrapper-sha256-arm"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete wrapper sha256 arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -689,6 +725,7 @@ new = "/* NON-VACUITY BREAK */            || wrapper.get(\"byteLength\").and_the
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 9.
 [[control]]
 id = "acceptance-artifacts-09-delete-nested-observation-trailing-digest-guard"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete nested observation trailing-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -707,6 +744,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 10.
 [[control]]
 id = "acceptance-artifacts-10-delete-outer-to-nested-observation-digest-guard"
+scope = { after = "fn observation_value(", before = "\n    }" }
 guards = "delete outer-to-nested observation digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -725,6 +763,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 11.
 [[control]]
 id = "acceptance-artifacts-11-delete-campaign-active-marker-arm"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete campaign active-marker arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -743,6 +782,7 @@ new = "/* NON-VACUITY BREAK */        if false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 12.
 [[control]]
 id = "acceptance-artifacts-12-delete-sidecar-active-marker-arm"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete sidecar active-marker arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -761,6 +801,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 13.
 [[control]]
 id = "acceptance-artifacts-13-delete-runner-active-marker-arm"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete runner active-marker arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -779,6 +820,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 14.
 [[control]]
 id = "acceptance-artifacts-14-delete-sidecar-connection-attempt-arm"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete sidecar connection-attempt arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -797,6 +839,7 @@ new = "/* NON-VACUITY BREAK */        if false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 15.
 [[control]]
 id = "acceptance-artifacts-15-delete-runner-connection-attempt-arm"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete runner connection-attempt arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -815,6 +858,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 16.
 [[control]]
 id = "acceptance-artifacts-16-delete-challenge-length-arm"
+scope = { after = "fn challenge_digest(", before = "\n    }" }
 guards = "delete challenge length arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -833,6 +877,7 @@ new = "/* NON-VACUITY BREAK */        if false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 17.
 [[control]]
 id = "acceptance-artifacts-17-delete-dominated-challenge-canonical-base64-arm"
+scope = { after = "fn challenge_digest(", before = "\n    }" }
 guards = "delete dominated challenge canonical-base64 arm. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -853,6 +898,7 @@ equivalent_guard = "verified_acceptance_artifacts::challenge_digest uses BASE64.
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 18.
 [[control]]
 id = "acceptance-artifacts-18-delete-challenge-digest-arm"
+scope = { after = "fn challenge_digest(", before = "\n    }" }
 guards = "delete challenge digest arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -871,6 +917,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 19.
 [[control]]
 id = "acceptance-artifacts-19-delete-verified-replay-head-guard"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete verified replay-head guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -889,6 +936,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 20.
 [[control]]
 id = "acceptance-artifacts-20-trust-caller-carried-uniqueness-digest"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "trust caller-carried uniqueness digest. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -907,6 +955,7 @@ new = "/* NON-VACUITY BREAK */        let uniqueness_key = recipe\n            .
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 21.
 [[control]]
 id = "acceptance-artifacts-21-delete-uniqueness-recomputation-guard"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete uniqueness recomputation guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -925,6 +974,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 22.
 [[control]]
 id = "acceptance-artifacts-22-delete-bootstrap-epoch-id-recomputation-guard"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete bootstrap epoch-id recomputation guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -943,6 +993,7 @@ new = "/* NON-VACUITY BREAK */                if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 23.
 [[control]]
 id = "acceptance-artifacts-23-delete-response-recipe-trailing-digest-guard"
+scope = { after = "fn assert_recipe_digest(", before = "\n    }" }
 guards = "delete response recipe trailing-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -961,6 +1012,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 24.
 [[control]]
 id = "acceptance-artifacts-24-delete-duplicate-acceptance-prohibition"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete duplicate-acceptance prohibition. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -979,6 +1031,7 @@ new = "/* NON-VACUITY BREAK */                if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 25.
 [[control]]
 id = "acceptance-artifacts-25-delete-first-accepted-epoch-citation-guard"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete first-accepted epoch citation guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -997,6 +1050,7 @@ new = "/* NON-VACUITY BREAK */                if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 26.
 [[control]]
 id = "acceptance-artifacts-26-delete-exact-first-accepted-carrier-citation-guard"
+scope = { after = "fn verify_acceptance_artifacts(", before = "\n    }" }
 guards = "delete exact first-accepted carrier citation guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1015,6 +1069,7 @@ new = "/* NON-VACUITY BREAK */                if false {"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 27.
 [[control]]
 id = "acceptance-artifacts-27-delete-dominated-signature-role-arm"
+scope = { after = "fn verify_signature(", before = "\n    }" }
 guards = "delete dominated signature-role arm. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1035,6 +1090,7 @@ equivalent_guard = "verified_acceptance_artifacts::verify_signature runs after t
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 28.
 [[control]]
 id = "acceptance-artifacts-28-delete-signature-key-join-arm"
+scope = { after = "fn verify_signature(", before = "\n    }" }
 guards = "delete signature key-join arm. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1053,6 +1109,7 @@ new = "/* NON-VACUITY BREAK */            || false"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 29.
 [[control]]
 id = "acceptance-artifacts-29-delete-dual-signature-crypto-guard"
+scope = { after = "fn verify_signature(", before = "\n    }" }
 guards = "delete dual-signature crypto guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1071,6 +1128,7 @@ new = "/* NON-VACUITY BREAK */        Ok(())"
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 30.
 [[control]]
 id = "acceptance-artifacts-30-constant-accept-verdict"
+scope = { after = "fn acceptance_artifacts_test_verdict(", before = "\n    }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1089,6 +1147,7 @@ new = "/* NON-VACUITY BREAK */        let _ = fixture;\n        AcceptanceArtifa
 # Originally replayed by scripts/probes/verify-acceptance-artifacts-mutations.ts; operation 31.
 [[control]]
 id = "acceptance-artifacts-31-constant-reject-verdict"
+scope = { after = "fn acceptance_artifacts_test_verdict(", before = "\n    }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1107,6 +1166,7 @@ new = "/* NON-VACUITY BREAK */        let _ = fixture;\n        AcceptanceArtifa
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 2.
 [[control]]
 id = "active-campaign-marker-02-substitute-the-fixed-active-campaign-path"
+scope = { after = "const LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH: &str = ", before = "\n" }
 guards = "substitute the fixed active-campaign path. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1119,12 +1179,13 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "active_campaign_marker_" }
 file = "native/chaos-wire/src/aimock_v3_authority.rs"
-old = "const LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH: &str = \"/var/lib/cortexkit-chaos/active-campaign.json\";"
-new = "/* NON-VACUITY BREAK */const LOCAL_ACTIVE_CAMPAIGN_MARKER_PATH: &str = \"/tmp/active-campaign.json\";"
+old = "\"/var/lib/cortexkit-chaos/active-campaign.json\";"
+new = "/* NON-VACUITY BREAK */\"/tmp/active-campaign.json\";"
 
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 3.
 [[control]]
 id = "active-campaign-marker-03-weaken-the-active-campaign-cap-to-2-mib"
+scope = { after = "const MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES: usize = ", before = "\n" }
 guards = "weaken the active-campaign cap to 2 MiB. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1137,12 +1198,13 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "active_campaign_marker_" }
 file = "native/chaos-wire/src/aimock_v3_authority.rs"
-old = "const MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES: usize = 1024 * 1024;"
-new = "/* NON-VACUITY BREAK */const MAX_LOCAL_ACTIVE_CAMPAIGN_MARKER_BYTES: usize = 2 * 1024 * 1024;"
+old = "1024 * 1024;"
+new = "/* NON-VACUITY BREAK */2 * 1024 * 1024;"
 
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 4.
 [[control]]
 id = "active-campaign-marker-04-substitute-the-production-root-owner"
+scope = { after = "fn read_local_active_campaign_marker_at_fixed_path(", before = "\n}" }
 guards = "substitute the production root owner. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1161,6 +1223,7 @@ new = "/* NON-VACUITY BREAK */    verify_opened_local_active_campaign_marker(fil
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 5.
 [[control]]
 id = "active-campaign-marker-05-add-a-second-descriptor-content-read"
+scope = { after = "fn verify_opened_local_active_campaign_marker(", before = "\n}" }
 guards = "add a second descriptor content read. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1179,6 +1242,7 @@ new = "/* NON-VACUITY BREAK */    let exact_fixed_bytes = read_active_campaign_m
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 6.
 [[control]]
 id = "active-campaign-marker-06-delete-fixed-active-campaign-path-guard"
+scope = { after = "fn read_local_active_campaign_marker_at_fixed_path(", before = "\n}" }
 guards = "delete fixed active-campaign path guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1197,6 +1261,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 7.
 [[control]]
 id = "active-campaign-marker-07-delete-active-campaign-o-nofollow-open-flag"
+scope = { after = "fn open_active_campaign_marker_descriptor(", before = "\n}" }
 guards = "delete active-campaign O_NOFOLLOW open flag. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1209,12 +1274,13 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "active_campaign_marker_" }
 file = "native/chaos-wire/src/aimock_v3_authority.rs"
-old = "fn open_active_campaign_marker_descriptor(\n    path: &Path,\n) -> Result<File, ActiveCampaignMarkerRejection> {\n    let path_bytes = CString::new(path.as_os_str().as_bytes()).map_err(|_| {\n        active_campaign_marker_rejection(\n            ActiveCampaignMarkerRejectionCode::OpenFailed,\n            \"local active-campaign marker path contains NUL\",\n        )\n    })?;\n    let descriptor = unsafe {\n        libc::open(\n            path_bytes.as_ptr(),\n            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,\n        )"
-new = "/* NON-VACUITY BREAK */fn open_active_campaign_marker_descriptor(\n    path: &Path,\n) -> Result<File, ActiveCampaignMarkerRejection> {\n    let path_bytes = CString::new(path.as_os_str().as_bytes()).map_err(|_| {\n        active_campaign_marker_rejection(\n            ActiveCampaignMarkerRejectionCode::OpenFailed,\n            \"local active-campaign marker path contains NUL\",\n        )\n    })?;\n    let descriptor = unsafe {\n        libc::open(\n            path_bytes.as_ptr(),\n            libc::O_RDONLY | libc::O_CLOEXEC,\n        )"
+old = "            libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,"
+new = "/* NON-VACUITY BREAK */            libc::O_RDONLY | libc::O_CLOEXEC,"
 
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 8.
 [[control]]
 id = "active-campaign-marker-08-delete-active-campaign-o-rdonly-descriptor-guard"
+scope = { after = "fn assert_active_campaign_marker_descriptor_flags(", before = "\n}" }
 guards = "delete active-campaign O_RDONLY descriptor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1233,6 +1299,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 9.
 [[control]]
 id = "active-campaign-marker-09-delete-active-campaign-o-cloexec-descriptor-guard"
+scope = { after = "fn assert_active_campaign_marker_descriptor_flags(", before = "\n}" }
 guards = "delete active-campaign O_CLOEXEC descriptor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1251,6 +1318,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 10.
 [[control]]
 id = "active-campaign-marker-10-delete-active-campaign-root-owner-guard"
+scope = { after = "fn assert_active_campaign_marker_metadata(", before = "\n}" }
 guards = "delete active-campaign root-owner guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1269,6 +1337,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 11.
 [[control]]
 id = "active-campaign-marker-11-delete-active-campaign-regular-file-guard"
+scope = { after = "fn assert_active_campaign_marker_metadata(", before = "\n}" }
 guards = "delete active-campaign regular-file guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1287,6 +1356,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 12.
 [[control]]
 id = "active-campaign-marker-12-delete-active-campaign-exact-0444-guard"
+scope = { after = "fn assert_active_campaign_marker_metadata(", before = "\n}" }
 guards = "delete active-campaign exact-0444 guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1305,6 +1375,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 13.
 [[control]]
 id = "active-campaign-marker-13-delete-active-campaign-no-special-bits-guard"
+scope = { after = "fn assert_active_campaign_marker_metadata(", before = "\n}" }
 guards = "delete active-campaign no-special-bits guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1323,6 +1394,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 14.
 [[control]]
 id = "active-campaign-marker-14-delete-active-campaign-nlink-one-guard"
+scope = { after = "fn assert_active_campaign_marker_metadata(", before = "\n}" }
 guards = "delete active-campaign nlink-one guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1341,6 +1413,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 15.
 [[control]]
 id = "active-campaign-marker-15-delete-active-campaign-1-mib-metadata-cap"
+scope = { after = "fn assert_active_campaign_marker_metadata(", before = "\n}" }
 guards = "delete active-campaign 1-MiB metadata cap. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1359,6 +1432,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 16.
 [[control]]
 id = "active-campaign-marker-16-delete-active-campaign-bounded-read-cap"
+scope = { after = "fn read_active_campaign_marker_descriptor_bytes(", before = "\n}" }
 guards = "delete active-campaign bounded-read cap. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1377,6 +1451,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 17.
 [[control]]
 id = "active-campaign-marker-17-delete-active-campaign-metadata-stability-guard"
+scope = { after = "fn assert_active_campaign_marker_metadata_stable(", before = "\n}" }
 guards = "delete active-campaign metadata-stability guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1395,6 +1470,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(active_campaign
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 18.
 [[control]]
 id = "active-campaign-marker-18-delete-active-campaign-duplicate-key-fatal-verdict"
+scope = { after = "fn strict_active_campaign_marker_json(", before = "\n}" }
 guards = "delete active-campaign duplicate-key fatal verdict. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1413,6 +1489,7 @@ new = "/* NON-VACUITY BREAK */                BootstrapV2ParityErrorCode::Duplic
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 19.
 [[control]]
 id = "active-campaign-marker-19-delete-active-campaign-lone-surrogate-fatal-verdict"
+scope = { after = "fn strict_active_campaign_marker_json(", before = "\n}" }
 guards = "delete active-campaign lone-surrogate fatal verdict. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1431,6 +1508,7 @@ new = "/* NON-VACUITY BREAK */                BootstrapV2ParityErrorCode::JsonFo
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 20.
 [[control]]
 id = "active-campaign-marker-20-substitute-active-campaign-invalid-json-verdict"
+scope = { after = "fn strict_active_campaign_marker_json(", before = "\n}" }
 guards = "substitute active-campaign invalid-JSON verdict. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1449,6 +1527,7 @@ new = "/* NON-VACUITY BREAK */                _ => ActiveCampaignMarkerRejection
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 21.
 [[control]]
 id = "active-campaign-marker-21-delete-closed-active-campaign-schema-guard"
+scope = { after = "fn verify_opened_local_active_campaign_marker(", before = "\n}" }
 guards = "delete closed active-campaign schema guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1467,6 +1546,7 @@ new = "/* NON-VACUITY BREAK */    let _ = &value;"
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 22.
 [[control]]
 id = "active-campaign-marker-22-constant-accept-marker-verdict"
+scope = { after = "fn active_campaign_marker_read_verdict<", before = "\n    }" }
 guards = "The original constant-verdict probe asserted only any red test and a named green survivor, not a particular failure or sole failure. These full test names were observed red in replay; only = false preserves the absence of a sibling-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1485,6 +1565,7 @@ new = "/* NON-VACUITY BREAK */        let _ = result;\n        ActiveCampaignMar
 # Originally replayed by scripts/probes/verify-active-campaign-marker-mutations.ts; operation 23.
 [[control]]
 id = "active-campaign-marker-23-constant-reject-marker-verdict"
+scope = { after = "fn active_campaign_marker_read_verdict<", before = "\n    }" }
 guards = "constant reject marker verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1503,6 +1584,7 @@ new = "/* NON-VACUITY BREAK */        let _ = result;\n        ActiveCampaignMar
 # Originally replayed by scripts/probes/verify-bootstrap-epoch-mutations.ts; operation 1.
 [[control]]
 id = "bootstrap-epoch-01-constant-accept-verdict"
+scope = { after = "fn verified_bootstrap_epoch_mint_contract_verdict(", before = "\n    }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1521,6 +1603,7 @@ new = "/* NON-VACUITY BREAK */    let _ = authority_bearing_rows;\n        Verif
 # Originally replayed by scripts/probes/verify-bootstrap-epoch-mutations.ts; operation 2.
 [[control]]
 id = "bootstrap-epoch-02-constant-reject-verdict"
+scope = { after = "fn verified_bootstrap_epoch_mint_contract_verdict(", before = "\n    }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1539,6 +1622,7 @@ new = "/* NON-VACUITY BREAK */    let _ = authority_bearing_rows;\n        Verif
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 1.
 [[control]]
 id = "bootstrap-v2-transport-01-raise-v2-aggregate-connection-cap"
+scope = { after = "const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = ", before = "\n" }
 guards = "raise v2 aggregate connection cap. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1551,12 +1635,13 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "bootstrap_v2_transport_tests" }
 file = "native/chaos-wire/src/aimock_v3_transport.rs"
-old = "const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 24 * 1024 * 1024;"
-new = "/* NON-VACUITY BREAK */const BOOTSTRAP_V2_AGGREGATE_CONNECTION_LIMIT: usize = 25 * 1024 * 1024;"
+old = "24 * 1024 * 1024;"
+new = "/* NON-VACUITY BREAK */25 * 1024 * 1024;"
 
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 2.
 [[control]]
 id = "bootstrap-v2-transport-02-accept-decoded-payload-at-cap-plus-one"
+scope = { after = "fn inspect_bootstrap_v2_frame(", before = "\n}" }
 guards = "accept decoded payload at cap plus one. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1575,6 +1660,7 @@ new = "/* NON-VACUITY BREAK */    if payload.len() > decoded_payload_limit + 1 {
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 3.
 [[control]]
 id = "bootstrap-v2-transport-03-restore-stale-maximum-inbound-frame-count"
+scope = { after = "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = ", before = "\n" }
 guards = "restore stale maximum inbound frame count. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1587,12 +1673,13 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "bootstrap_v2_transport_tests" }
 file = "native/chaos-wire/src/aimock_v3_transport.rs"
-old = "const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 71;"
-new = "/* NON-VACUITY BREAK */const BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES: usize = 70;"
+old = "71;"
+new = "/* NON-VACUITY BREAK */70;"
 
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 4.
 [[control]]
 id = "bootstrap-v2-transport-04-open-the-epoch-before-acceptance-append-evidence"
+scope = { after = "fn record_inbound_frame(", before = "\n    }" }
 guards = "open the epoch before acceptance append evidence. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1611,6 +1698,7 @@ new = "/* NON-VACUITY BREAK */self.state = BootstrapV2ConnectionState::Receiving
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 5.
 [[control]]
 id = "bootstrap-v2-transport-05-close-refusal-before-refusal-append-evidence"
+scope = { after = "fn record_inbound_frame(", before = "\n    }" }
 guards = "close refusal before refusal append evidence. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1629,6 +1717,7 @@ new = "/* NON-VACUITY BREAK */self.state = BootstrapV2ConnectionState::Refused;"
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 6.
 [[control]]
 id = "bootstrap-v2-transport-06-continue-the-epoch-before-admission-append-evidence"
+scope = { after = "fn record_inbound_frame(", before = "\n    }" }
 guards = "continue the epoch before admission append evidence. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1647,6 +1736,7 @@ new = "/* NON-VACUITY BREAK */self.state = BootstrapV2ConnectionState::Receiving
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 7.
 [[control]]
 id = "bootstrap-v2-transport-07-admit-predecessor-on-genesis-connection"
+scope = { after = "fn ensure_inbound_frame(", before = "\n    }" }
 guards = "admit predecessor on genesis connection. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1665,6 +1755,7 @@ new = "/* NON-VACUITY BREAK */if self.replay_mode != BootstrapV2ReplayMode::Reta
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 8.
 [[control]]
 id = "bootstrap-v2-transport-08-admit-duplicate-predecessor-carrier"
+scope = { after = "fn ensure_inbound_frame(", before = "\n    }" }
 guards = "admit duplicate predecessor carrier. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1683,6 +1774,7 @@ new = "/* NON-VACUITY BREAK */if self.predecessor_seen && false {"
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 9.
 [[control]]
 id = "bootstrap-v2-transport-09-restrict-predecessor-routing-to-the-accepted-arm"
+scope = { after = "fn bootstrap_v2_route_limit(", before = "\n}" }
 guards = "restrict predecessor routing to the accepted arm. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1701,6 +1793,7 @@ new = "/* NON-VACUITY BREAK */route_frame_kind == Some(\"ChallengeAccepted\")"
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 10.
 [[control]]
 id = "bootstrap-v2-transport-10-erase-typed-predecessor-ingress"
+scope = { after = "fn inspect_bootstrap_v2_frame(", before = "\n}" }
 guards = "erase typed predecessor ingress. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1719,6 +1812,7 @@ new = "/* NON-VACUITY BREAK */BootstrapV2IngressKind::ChallengeAccepted"
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 11.
 [[control]]
 id = "bootstrap-v2-transport-11-ignore-replay-mode-challenge-contradiction"
+scope = { after = "fn validate_bootstrap_v2_challenge(", before = "\n}" }
 guards = "ignore replay mode challenge contradiction. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1737,6 +1831,7 @@ new = "/* NON-VACUITY BREAK */if !checkpoint_matches_mode && false {"
 # Originally replayed by scripts/probes/verify-bootstrap-v2-transport-mutations.ts; operation 12.
 [[control]]
 id = "bootstrap-v2-transport-12-raise-unchanged-v1-connection-cap"
+scope = { after = "pub const CONNECTION_BUFFER_LIMIT: usize = ", before = "\n" }
 guards = "raise unchanged v1 connection cap. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -1749,12 +1844,13 @@ build_timeout_s = 1800
 timeout_s = 600
 select = { filter = "bootstrap_v2_transport_tests" }
 file = "native/chaos-wire/src/aimock_v3_transport.rs"
-old = "pub const CONNECTION_BUFFER_LIMIT: usize = 16 * 1024 * 1024;"
-new = "/* NON-VACUITY BREAK */pub const CONNECTION_BUFFER_LIMIT: usize = 24 * 1024 * 1024;"
+old = "16 * 1024 * 1024;"
+new = "/* NON-VACUITY BREAK */24 * 1024 * 1024;"
 
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 1.
 [[control]]
 id = "branch-witness-01-delete-branch-digest-rejection"
+scope = { after = "fn verify_bootstrap_branch_witnesses(", before = "\n}" }
 guards = "delete branch digest rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1773,6 +1869,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(branch_witness_
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 2.
 [[control]]
 id = "branch-witness-02-delete-runner-signature-verification"
+scope = { after = "fn verify_bootstrap_branch_witnesses(", before = "\n}" }
 guards = "delete runner signature verification. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1791,6 +1888,7 @@ new = "/* NON-VACUITY BREAK */    let _runner_signature_check_deleted = status;"
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 3.
 [[control]]
 id = "branch-witness-03-delete-host-witness-signature-verification"
+scope = { after = "fn verify_bootstrap_branch_witnesses(", before = "\n}" }
 guards = "delete host-witness signature verification. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1809,6 +1907,7 @@ new = "/* NON-VACUITY BREAK */    let _host_signature_check_deleted = status;"
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 4.
 [[control]]
 id = "branch-witness-04-delete-branch-authority-resolution"
+scope = { after = "fn verify_bootstrap_branch_witnesses(", before = "\n}" }
 guards = "delete branch authority resolution. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1827,6 +1926,7 @@ new = "/* NON-VACUITY BREAK */    let _authority_resolution_deleted = (kind, sta
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 5.
 [[control]]
 id = "branch-witness-05-constant-accept-verdict"
+scope = { after = "fn bootstrap_branch_witness_verdict(", before = "\n}" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1845,6 +1945,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (selected, status, status_replay, admi
 # Originally replayed by scripts/probes/verify-branch-witness-mutations.ts; operation 6.
 [[control]]
 id = "branch-witness-06-constant-reject-verdict"
+scope = { after = "fn bootstrap_branch_witness_verdict(", before = "\n}" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1863,6 +1964,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (selected, status, status_replay, admi
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 1.
 [[control]]
 id = "host-promotion-authority-01-delete-mandatory-runner-signature-guard"
+scope = { after = "fn assert_host_promotion_authority_roles_and_signatures(", before = "\n}" }
 guards = "delete mandatory Runner signature guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1881,6 +1983,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 2.
 [[control]]
 id = "host-promotion-authority-02-delete-mandatory-hostwitness-signature-guard"
+scope = { after = "fn assert_host_promotion_authority_roles_and_signatures(", before = "\n}" }
 guards = "delete mandatory HostWitness signature guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1899,6 +2002,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 3.
 [[control]]
 id = "host-promotion-authority-03-delete-authority-signature-role-separation-guard"
+scope = { after = "fn assert_host_promotion_authority_roles_and_signatures(", before = "\n}" }
 guards = "delete authority-signature role-separation guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1917,6 +2021,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 4.
 [[control]]
 id = "host-promotion-authority-04-delete-admissionauthority-subject-role-guard"
+scope = { after = "fn assert_host_promotion_authority_roles_and_signatures(", before = "\n}" }
 guards = "delete AdmissionAuthority subject-role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1935,6 +2040,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 5.
 [[control]]
 id = "host-promotion-authority-05-delete-admissionauthority-key-role-guard"
+scope = { after = "fn assert_host_promotion_authority_roles_and_signatures(", before = "\n}" }
 guards = "delete AdmissionAuthority key-role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1953,6 +2059,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 6.
 [[control]]
 id = "host-promotion-authority-06-delete-admissionauthority-key-proof-role-guard"
+scope = { after = "fn assert_host_promotion_authority_roles_and_signatures(", before = "\n}" }
 guards = "delete AdmissionAuthority key-proof-role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1971,6 +2078,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 7.
 [[control]]
 id = "host-promotion-authority-07-delete-provisioning-anchor-domain-digest-guard"
+scope = { after = "fn assert_host_promotion_authority_anchor_digest(", before = "\n}" }
 guards = "delete provisioning-anchor domain-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -1989,6 +2097,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 8.
 [[control]]
 id = "host-promotion-authority-08-delete-runner-enrolled-key-provenance-guard"
+scope = { after = "fn verify_runner_host_promotion_authority_signature(", before = "\n}" }
 guards = "delete Runner enrolled-key provenance guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2007,6 +2116,7 @@ new = "    let signature = &authority[\"runnerSignature\"];\n/* NON-VACUITY BREA
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 9.
 [[control]]
 id = "host-promotion-authority-09-delete-hostwitness-enrolled-key-provenance-guard"
+scope = { after = "fn verify_host_witness_host_promotion_authority_signature(", before = "\n}" }
 guards = "delete HostWitness enrolled-key provenance guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2025,6 +2135,7 @@ new = "    let signature = &authority[\"hostWitnessSignature\"];\n/* NON-VACUITY
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 10.
 [[control]]
 id = "host-promotion-authority-10-delete-inverted-validity-guard"
+scope = { after = "fn verify_host_promotion_authority_signatures(", before = "\n}" }
 guards = "delete inverted-validity guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2043,6 +2154,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(host_promotion_
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 11.
 [[control]]
 id = "host-promotion-authority-11-delete-not-yet-valid-guard"
+scope = { after = "fn verify_host_promotion_authority_signatures(", before = "\n}" }
 guards = "delete not-yet-valid guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2061,6 +2173,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 12.
 [[control]]
 id = "host-promotion-authority-12-delete-expiry-guard"
+scope = { after = "fn verify_host_promotion_authority_signatures(", before = "\n}" }
 guards = "delete expiry guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2079,6 +2192,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 13.
 [[control]]
 id = "host-promotion-authority-13-delete-exact-authority-digest-field-set-guard"
+scope = { after = "fn verify_host_promotion_authority_signatures(", before = "\n}" }
 guards = "delete exact authority-digest field-set guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2097,6 +2211,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 14.
 [[control]]
 id = "host-promotion-authority-14-delete-runner-authority-signature-crypto-guard"
+scope = { after = "fn verify_runner_host_promotion_authority_signature(", before = "\n}" }
 guards = "delete Runner authority-signature crypto guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2115,6 +2230,7 @@ new = "/* NON-VACUITY BREAK */    Ok(())"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 15.
 [[control]]
 id = "host-promotion-authority-15-delete-hostwitness-authority-signature-crypto-guard"
+scope = { after = "fn verify_host_witness_host_promotion_authority_signature(", before = "\n}" }
 guards = "delete HostWitness authority-signature crypto guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2133,6 +2249,7 @@ new = "/* NON-VACUITY BREAK */    Ok(())"
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 16.
 [[control]]
 id = "host-promotion-authority-16-constant-accept-verdict"
+scope = { after = "fn verdict(&self) -> HostPromotionAuthorityTestVerdict", before = "\n        }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2151,6 +2268,7 @@ new = "/* NON-VACUITY BREAK */            HostPromotionAuthorityTestVerdict::Acc
 # Originally replayed by scripts/probes/verify-host-promotion-authority-mutations.ts; operation 17.
 [[control]]
 id = "host-promotion-authority-17-constant-reject-verdict"
+scope = { after = "fn verdict(&self) -> HostPromotionAuthorityTestVerdict", before = "\n        }" }
 guards = "The original constant-reject probe asserted only any red test and a named green survivor, not a particular failure or sole failure. These full test names were observed red in replay; only = false preserves the absence of a sibling-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2169,6 +2287,7 @@ new = "/* NON-VACUITY BREAK */            HostPromotionAuthorityTestVerdict::Aut
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts; operation 1.
 [[control]]
 id = "host-promotion-ledger-acquisition-01-reorder-fixed-runner-and-machine-acquisition-slots"
+scope = { after = "\nfn read_host_promotion_ledger_replays_before_bootstrap(", before = "\n}" }
 guards = "reorder fixed Runner and Machine acquisition slots. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2187,6 +2306,7 @@ new = "/* NON-VACUITY BREAK */        read_one_host_promotion_ledger_replay(Long
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts; operation 2.
 [[control]]
 id = "host-promotion-ledger-acquisition-02-delete-metadata-stability-rejection"
+scope = { after = "fn assert_host_promotion_ledger_snapshot_complete(", before = "\n}" }
 guards = "delete metadata-stability rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2205,6 +2325,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (\n        before,\n        after,\n  
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts; operation 3.
 [[control]]
 id = "host-promotion-ledger-acquisition-03-delete-byte-count-versus-eof-rejection"
+scope = { after = "fn assert_host_promotion_ledger_snapshot_complete(", before = "\n}" }
 guards = "delete byte-count versus EOF rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2223,6 +2344,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (\n        byte_count,\n        HostPr
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts; operation 4.
 [[control]]
 id = "host-promotion-ledger-acquisition-04-misclassify-malformed-jsonl-as-a-kind-mismatch"
+scope = { after = "fn parse_host_promotion_ledger_jsonl(", before = "\n}" }
 guards = "misclassify malformed JSONL as a kind mismatch. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2241,6 +2363,7 @@ new = "/* NON-VACUITY BREAK */                HostPromotionLedgerAcquisitionReje
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts; operation 5.
 [[control]]
 id = "host-promotion-ledger-acquisition-05-delete-fixed-path-record-kind-rejection"
+scope = { after = "fn parse_host_promotion_ledger_jsonl(", before = "\n}" }
 guards = "delete fixed-path record-kind rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2259,6 +2382,7 @@ new = "/* NON-VACUITY BREAK */        let _ = HostPromotionLedgerAcquisitionReje
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-acquisition-mutations.ts; operation 6.
 [[control]]
 id = "host-promotion-ledger-acquisition-06-replace-opened-descriptor-identity-during-record-reconstruction"
+scope = { after = "fn parse_host_promotion_ledger_jsonl(", before = "\n}" }
 guards = "replace opened descriptor identity during record reconstruction. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2277,6 +2401,7 @@ new = "/* NON-VACUITY BREAK */            line,\n            &Value::Null,\n    
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 1.
 [[control]]
 id = "host-promotion-ledger-01-delete-kind-selected-ledger-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete kind-selected ledger guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2295,6 +2420,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 2.
 [[control]]
 id = "host-promotion-ledger-02-delete-ledger-file-identity-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete ledger file-identity guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2313,6 +2439,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 3.
 [[control]]
 id = "host-promotion-ledger-03-delete-cross-ledger-replay-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete cross-ledger replay guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2331,6 +2458,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 4.
 [[control]]
 id = "host-promotion-ledger-04-delete-cross-anchor-replay-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete cross-anchor replay guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2349,6 +2477,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 5.
 [[control]]
 id = "host-promotion-ledger-05-delete-runner-bootstrap-substitution-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete runner-bootstrap substitution guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2367,6 +2496,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 6.
 [[control]]
 id = "host-promotion-ledger-06-delete-missing-recipe-guard"
+scope = { after = "fn host_promotion_ledger_wrapper_bytes(", before = "\n}" }
 guards = "delete missing recipe guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2385,6 +2515,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 7.
 [[control]]
 id = "host-promotion-ledger-07-delete-forged-recipe-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete forged recipe guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2403,6 +2534,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 8.
 [[control]]
 id = "host-promotion-ledger-08-delete-reordered-recipe-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete reordered recipe guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2421,6 +2553,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 9.
 [[control]]
 id = "host-promotion-ledger-09-delete-missing-record-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete missing record guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2439,6 +2572,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 10.
 [[control]]
 id = "host-promotion-ledger-10-delete-forged-record-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete forged record guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2457,6 +2591,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 11.
 [[control]]
 id = "host-promotion-ledger-11-delete-reordered-record-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete reordered record guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2475,6 +2610,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 12.
 [[control]]
 id = "host-promotion-ledger-12-delete-missing-root-guard"
+scope = { after = "fn current_host_promotion_ledger_artifacts(", before = "\n}" }
 guards = "delete missing root guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2493,6 +2629,7 @@ new = "/* NON-VACUITY BREAK */        let root = witness\n            .get(\"lon
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 13.
 [[control]]
 id = "host-promotion-ledger-13-delete-forged-root-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete forged root guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2511,6 +2648,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 14.
 [[control]]
 id = "host-promotion-ledger-14-delete-reordered-root-guard"
+scope = { after = "fn verify_host_promotion_enrollment_ledgers(", before = "\n}" }
 guards = "delete reordered root guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2529,6 +2667,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 15.
 [[control]]
 id = "host-promotion-ledger-15-delete-missing-receipt-guard"
+scope = { after = "fn parse_host_promotion_ledger_record(", before = "\n}" }
 guards = "delete missing receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2547,6 +2686,7 @@ new = "/* NON-VACUITY BREAK */    let receipt = object\n        .get(\"receipt\"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 16.
 [[control]]
 id = "host-promotion-ledger-16-delete-forged-receipt-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete forged receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2565,6 +2705,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 17.
 [[control]]
 id = "host-promotion-ledger-17-delete-reordered-receipt-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete reordered receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2583,6 +2724,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 18.
 [[control]]
 id = "host-promotion-ledger-18-delete-missing-head-guard"
+scope = { after = "fn parse_host_promotion_ledger_record(", before = "\n}" }
 guards = "delete missing head guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2601,6 +2743,7 @@ new = "/* NON-VACUITY BREAK */    let resulting_head = object\n        .get(\"re
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 19.
 [[control]]
 id = "host-promotion-ledger-19-delete-forged-head-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete forged head guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2619,6 +2762,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 20.
 [[control]]
 id = "host-promotion-ledger-20-delete-reordered-head-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete reordered head guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2637,6 +2781,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 21.
 [[control]]
 id = "host-promotion-ledger-21-delete-successor-gap-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete successor gap guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2655,6 +2800,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 22.
 [[control]]
 id = "host-promotion-ledger-22-delete-duplicate-successor-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete duplicate successor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2673,6 +2819,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 23.
 [[control]]
 id = "host-promotion-ledger-23-delete-omitted-successor-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete omitted successor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2691,6 +2838,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 24.
 [[control]]
 id = "host-promotion-ledger-24-delete-stale-root-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete stale root guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2709,6 +2857,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 25.
 [[control]]
 id = "host-promotion-ledger-25-delete-null-post-genesis-receipt-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete null post-genesis receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2727,6 +2876,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 26.
 [[control]]
 id = "host-promotion-ledger-26-delete-non-null-genesis-receipt-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete non-null genesis receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2745,6 +2895,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 27.
 [[control]]
 id = "host-promotion-ledger-27-delete-skipped-enrollment-epoch-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete skipped enrollment epoch guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2763,6 +2914,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 28.
 [[control]]
 id = "host-promotion-ledger-28-delete-regressed-enrollment-epoch-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete regressed enrollment epoch guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2781,6 +2933,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 29.
 [[control]]
 id = "host-promotion-ledger-29-delete-skipped-receipt-sequence-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete skipped receipt sequence guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2799,6 +2952,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 30.
 [[control]]
 id = "host-promotion-ledger-30-delete-regressed-receipt-sequence-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete regressed receipt sequence guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2817,6 +2971,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 31.
 [[control]]
 id = "host-promotion-ledger-31-delete-own-receipt-or-head-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete own receipt-or-head guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2835,6 +2990,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 32.
 [[control]]
 id = "host-promotion-ledger-32-delete-future-receipt-or-head-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete future receipt-or-head guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2853,6 +3009,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 33.
 [[control]]
 id = "host-promotion-ledger-33-delete-runner-ledger-domain-substitution-guard"
+scope = { after = "fn verify_one_host_promotion_ledger_chain(", before = "\n}" }
 guards = "delete runner-ledger domain-substitution guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2871,6 +3028,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 34.
 [[control]]
 id = "host-promotion-ledger-34-constant-accept-verdict"
+scope = { after = "fn verdict(&self) -> HostPromotionLedgerVerdict", before = "\n        }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2889,6 +3047,7 @@ new = "/* NON-VACUITY BREAK */            let _ = (root, &self.replays);\n      
 # Originally replayed by scripts/probes/verify-host-promotion-ledger-mutations.ts; operation 35.
 [[control]]
 id = "host-promotion-ledger-35-constant-reject-verdict"
+scope = { after = "fn verdict(&self) -> HostPromotionLedgerVerdict", before = "\n        }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2907,6 +3066,7 @@ new = "/* NON-VACUITY BREAK */            let _ = (root, &self.replays);\n      
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 1.
 [[control]]
 id = "lifecycle-admission-01-reclaim-transport-before-complete"
+scope = { after = "fn bootstrap_v2_lifecycle_transport_available(", before = "\n}" }
 guards = "reclaim transport before Complete. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_transport.rs"
 runner = "cargo"
@@ -2925,6 +3085,7 @@ new = "/* NON-VACUITY BREAK */state != BootstrapV2ConnectionState::Complete"
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 2.
 [[control]]
 id = "lifecycle-admission-02-route-genesis-to-supersession"
+scope = { after = "fn admit_runner_lifecycle_event(", before = "\n}" }
 guards = "route genesis to supersession. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2943,6 +3104,7 @@ new = "/* NON-VACUITY BREAK */AuthorityRecordKind::ReceiverSuperseded,\n        
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 3.
 [[control]]
 id = "lifecycle-admission-03-accept-a-gapped-event-sequence"
+scope = { after = "fn parse_runner_lifecycle_event(", before = "\n}" }
 guards = "accept a gapped event sequence. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2961,6 +3123,7 @@ new = "/* NON-VACUITY BREAK */if sequence == expected_sequence {\n        return
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 4.
 [[control]]
 id = "lifecycle-admission-04-omit-the-connection-attempt-from-the-possession-preimage"
+scope = { after = "fn receiver_key_possession_preimage(", before = "\n}" }
 guards = "omit the connection attempt from the possession preimage. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2979,6 +3142,7 @@ new = "/* NON-VACUITY BREAK */        \"challengeBase64\": challenge_base64,"
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 5.
 [[control]]
 id = "lifecycle-admission-05-allow-a-second-publication-on-one-connection"
+scope = { after = "fn emit_receiver_key_publication(", before = "\n    }" }
 guards = "allow a second publication on one connection. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -2997,6 +3161,7 @@ new = "/* NON-VACUITY BREAK */        if false && self.receiver_key_publication_
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 6.
 [[control]]
 id = "lifecycle-admission-06-erase-the-post-enrollment-refusal-classification"
+scope = { after = "fn emit_receiver_key_publication(", before = "\n    }" }
 guards = "erase the post-enrollment refusal classification. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3015,6 +3180,7 @@ new = "/* NON-VACUITY BREAK */            let code = if false && self.lifecycle.
 # Originally replayed by scripts/probes/verify-lifecycle-admission-mutations.ts; operation 7.
 [[control]]
 id = "lifecycle-admission-07-skip-possession-signature-verification"
+scope = { after = "fn verify_receiver_key_publication(", before = "\n}" }
 guards = "skip possession signature verification. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3033,6 +3199,7 @@ new = "/* NON-VACUITY BREAK */    Ok(()).map_err(|_: ed25519_dalek::SignatureErr
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 1.
 [[control]]
 id = "long-lived-enrollment-recipe-01-delete-exact-recipe-schema-version-guard"
+scope = { after = "fn assert_recipe_top_level_shape(", before = "\n}" }
 guards = "delete exact recipe schema-version guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3051,6 +3218,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 2.
 [[control]]
 id = "long-lived-enrollment-recipe-02-delete-exact-recipe-tag-guard"
+scope = { after = "fn assert_recipe_top_level_shape(", before = "\n}" }
 guards = "delete exact recipe tag guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3069,6 +3237,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 3.
 [[control]]
 id = "long-lived-enrollment-recipe-03-delete-exact-recipe-kind-guard"
+scope = { after = "fn assert_recipe_top_level_shape(", before = "\n}" }
 guards = "delete exact recipe kind guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3087,6 +3256,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 4.
 [[control]]
 id = "long-lived-enrollment-recipe-04-delete-signedrecipe-alias-rejection"
+scope = { after = "fn recipe_from_enrollment_carrier(", before = "\n}" }
 guards = "delete signedRecipe alias rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3105,6 +3275,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 5.
 [[control]]
 id = "long-lived-enrollment-recipe-05-delete-recipe-field-closure-guard"
+scope = { after = "fn assert_recipe_top_level_shape(", before = "\n}" }
 guards = "delete recipe field-closure guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3123,6 +3294,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(long_lived_reci
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 6.
 [[control]]
 id = "long-lived-enrollment-recipe-06-delete-provisioner-role-guard"
+scope = { after = "fn assert_provisioner_signature_metadata(", before = "\n}" }
 guards = "Enrollment recipes reject a provisioner signature whose role is not HostPromotionProvisioner. Delete only the signature-role clause in assert_provisioner_signature_metadata, preserving the provisioner key's role check. Only the declared expected failure may fail within the original enrollment_recipe_ group."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3141,6 +3313,7 @@ new = "/* NON-VACUITY BREAK */    if provisioner_key.role != \"HostPromotionProv
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 7.
 [[control]]
 id = "long-lived-enrollment-recipe-07-delete-anchor-generation-join"
+scope = { after = "fn assert_recipe_anchor_joins(", before = "\n}" }
 guards = "delete anchor generation join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3159,6 +3332,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 8.
 [[control]]
 id = "long-lived-enrollment-recipe-08-delete-all-zero-challenge-rejection"
+scope = { after = "fn verify_subject_recipe(", before = "\n}" }
 guards = "delete all-zero challenge rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3177,6 +3351,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 9.
 [[control]]
 id = "long-lived-enrollment-recipe-09-delete-cross-role-challenge-reuse-rejection"
+scope = { after = "fn verify_long_lived_enrollment_recipes(", before = "\n}" }
 guards = "delete cross-role challenge reuse rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3195,6 +3370,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 10.
 [[control]]
 id = "long-lived-enrollment-recipe-10-delete-legacy-ordering-and-domain-rejection"
+scope = { after = "fn assert_subject_recipe_digest(", before = "\n}" }
 guards = "delete legacy ordering and domain rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3213,6 +3389,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 11.
 [[control]]
 id = "long-lived-enrollment-recipe-11-delete-exact-subject-signature-byte-inclusion-rejection"
+scope = { after = "fn assert_subject_recipe_digest(", before = "\n}" }
 guards = "delete exact subject-signature byte inclusion rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3231,6 +3408,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 12.
 [[control]]
 id = "long-lived-enrollment-recipe-12-constant-accept-verdict"
+scope = { after = "fn long_lived_enrollment_recipe_verdict(", before = "\n    }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3249,6 +3427,7 @@ new = "/* NON-VACUITY BREAK */        let _ = root;\n        LongLivedRecipeVerd
 # Originally replayed by scripts/probes/verify-long-lived-enrollment-recipe-mutations.ts; operation 13.
 [[control]]
 id = "long-lived-enrollment-recipe-13-constant-reject-verdict"
+scope = { after = "fn long_lived_enrollment_recipe_verdict(", before = "\n    }" }
 guards = "The original constant-verdict probe asserted only any red test and a named green survivor, not a particular failure or sole failure. These full test names were observed red in replay; only = false preserves the absence of a sibling-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3267,6 +3446,7 @@ new = "/* NON-VACUITY BREAK */        let _ = root;\n        LongLivedRecipeVerd
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 1.
 [[control]]
 id = "pre-marker-authority-01-delete-exact-epoch-frame-binding-guard"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete exact epoch-frame binding guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3285,6 +3465,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 2.
 [[control]]
 id = "pre-marker-authority-02-delete-decoded-1-mib-cap-guard"
+scope = { after = "fn strict_bundle_json(", before = "\n    }" }
 guards = "delete decoded 1 MiB cap guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3303,6 +3484,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 3.
 [[control]]
 id = "pre-marker-authority-03-delete-canonicaljson-byte-equality-guard"
+scope = { after = "fn strict_bundle_json(", before = "\n    }" }
 guards = "delete CanonicalJson byte-equality guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3321,6 +3503,7 @@ new = "/* NON-VACUITY BREAK */                if false {\n                    re
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 4.
 [[control]]
 id = "pre-marker-authority-04-delete-exact-schemaversion-guard"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete exact schemaVersion guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3339,6 +3522,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 5.
 [[control]]
 id = "pre-marker-authority-05-delete-exact-tag-guard"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete exact tag guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3357,6 +3541,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 6.
 [[control]]
 id = "pre-marker-authority-06-delete-closed-bundle-schema-validation"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete closed bundle-schema validation. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3375,6 +3560,7 @@ new = "/* NON-VACUITY BREAK */        let _closed_bundle_schema_deleted = &bundl
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 7.
 [[control]]
 id = "pre-marker-authority-07-delete-independent-local-marker-digest-join"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete independent local-marker digest join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3393,6 +3579,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 8.
 [[control]]
 id = "pre-marker-authority-08-delete-canonicalbytes-length-and-digest-join"
+scope = { after = "fn decode_canonical_bytes(", before = "\n    }" }
 guards = "delete CanonicalBytes length and digest join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3411,6 +3598,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 9.
 [[control]]
 id = "pre-marker-authority-09-delete-campaign-intent-joins"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete campaign-intent joins. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3427,6 +3615,7 @@ edits = [{ file = "native/chaos-wire/src/aimock_v3_authority.rs", old = "       
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 10.
 [[control]]
 id = "pre-marker-authority-10-delete-admission-record-kind-restrictions"
+scope = { after = "fn parse_admission_record_ref(", before = "\n    }" }
 guards = "delete admission-record kind restrictions. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3443,6 +3632,7 @@ edits = [{ file = "native/chaos-wire/src/aimock_v3_authority.rs", old = "       
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 11.
 [[control]]
 id = "pre-marker-authority-11-delete-exact-position-vector-join"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete exact position-vector join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3461,6 +3651,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 12.
 [[control]]
 id = "pre-marker-authority-12-delete-local-marker-position-join"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete local-marker position join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3479,6 +3670,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 13.
 [[control]]
 id = "pre-marker-authority-13-delete-common-authority-source-file-term-join"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete common authority source-file-term join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3497,6 +3689,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 14.
 [[control]]
 id = "pre-marker-authority-14-delete-strict-seven-record-ordering-guard"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete strict seven-record ordering guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3515,6 +3708,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 15.
 [[control]]
 id = "pre-marker-authority-15-delete-declared-lifecycle-and-admission-head-join"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete declared-lifecycle and admission-head join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3533,6 +3727,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 16.
 [[control]]
 id = "pre-marker-authority-16-delete-bundle-trailing-digest-guard"
+scope = { after = "fn verify_pre_marker_authority_bundle_frame(", before = "\n    }" }
 guards = "delete bundle trailing-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3551,6 +3746,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 17.
 [[control]]
 id = "pre-marker-authority-17-delete-fence-recipe-digest-guard"
+scope = { after = "fn verify_fence(", before = "\n    }" }
 guards = "delete fence recipe-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3569,6 +3765,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 18.
 [[control]]
 id = "pre-marker-authority-18-delete-admissionauthority-holder-role-guard"
+scope = { after = "fn verify_fence(", before = "\n    }" }
 guards = "delete AdmissionAuthority holder-role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3587,6 +3784,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 19.
 [[control]]
 id = "pre-marker-authority-19-delete-admissionauthority-holder-key-role-guard"
+scope = { after = "fn verify_fence(", before = "\n    }" }
 guards = "delete AdmissionAuthority holder-key-role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3605,6 +3803,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 20.
 [[control]]
 id = "pre-marker-authority-20-delete-fence-to-hostpromotionauthority-join"
+scope = { after = "fn verify_fence(", before = "\n    }" }
 guards = "delete fence-to-HostPromotionAuthority join. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3623,6 +3822,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 21.
 [[control]]
 id = "pre-marker-authority-21-delete-live-fence-validity-guard"
+scope = { after = "fn verify_fence(", before = "\n    }" }
 guards = "delete live fence-validity guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3641,6 +3841,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 22.
 [[control]]
 id = "pre-marker-authority-22-delete-ordered-two-signature-guard"
+scope = { after = "fn verify_fence_signatures(", before = "\n    }" }
 guards = "delete ordered two-signature guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3659,6 +3860,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 23.
 [[control]]
 id = "pre-marker-authority-23-delete-enrolled-signature-key-provenance-guard"
+scope = { after = "fn verify_fence_signatures(", before = "\n    }" }
 guards = "delete enrolled signature-key provenance guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3677,6 +3879,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 24.
 [[control]]
 id = "pre-marker-authority-24-delete-fence-signature-cryptographic-guard"
+scope = { after = "fn verify_fence_signatures(", before = "\n    }" }
 guards = "delete fence signature cryptographic guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3695,6 +3898,7 @@ new = "/* NON-VACUITY BREAK */            let _signature_crypto_guard_deleted = 
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 25.
 [[control]]
 id = "pre-marker-authority-25-substitute-another-replay-retained-admission-pointer"
+scope = { after = "fn verified_campaign_declared(", before = "\n        }" }
 guards = "substitute another replay-retained admission pointer. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3713,6 +3917,7 @@ new = "/* NON-VACUITY BREAK */            let (record_sha256, retained) = replay
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 26.
 [[control]]
 id = "pre-marker-authority-26-constant-accept-verdict"
+scope = { after = "fn verdict(&self) -> PreMarkerAuthorityTestVerdict", before = "\n        }" }
 guards = "The original constant-verdict probe asserted only any red test and a named green survivor, not a particular failure or sole failure. These full test names were observed red in replay; only = false preserves the absence of a sibling-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3731,6 +3936,7 @@ new = "/* NON-VACUITY BREAK */            PreMarkerAuthorityTestVerdict::Accepte
 # Originally replayed by scripts/probes/verify-pre-marker-authority-mutations.ts; operation 27.
 [[control]]
 id = "pre-marker-authority-27-constant-reject-verdict"
+scope = { after = "fn verdict(&self) -> PreMarkerAuthorityTestVerdict", before = "\n        }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3749,6 +3955,7 @@ new = "/* NON-VACUITY BREAK */            PreMarkerAuthorityTestVerdict::BundleR
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 2.
 [[control]]
 id = "provisioning-anchor-02-delete-fixed-path-guard"
+scope = { after = "fn read_local_provisioning_anchor_at_fixed_path(", before = "\n}" }
 guards = "delete fixed-path guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3767,6 +3974,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 3.
 [[control]]
 id = "provisioning-anchor-03-delete-o-nofollow-open-flag"
+scope = { after = "fn open_provisioning_anchor_descriptor(", before = "\n}" }
 guards = "delete O_NOFOLLOW open flag. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3785,6 +3993,7 @@ new = "        )\n    })?;\n    let descriptor = unsafe {\n/* NON-VACUITY BREAK 
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 4.
 [[control]]
 id = "provisioning-anchor-04-delete-o-rdonly-descriptor-guard"
+scope = { after = "fn assert_provisioning_anchor_descriptor_flags(", before = "\n}" }
 guards = "delete O_RDONLY descriptor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3803,6 +4012,7 @@ new = "    }\n/* NON-VACUITY BREAK */    if false {\n        return Err(provisio
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 5.
 [[control]]
 id = "provisioning-anchor-05-delete-o-cloexec-descriptor-guard"
+scope = { after = "fn assert_provisioning_anchor_descriptor_flags(", before = "\n}" }
 guards = "delete O_CLOEXEC descriptor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3821,6 +4031,7 @@ new = "    }\n/* NON-VACUITY BREAK */    if false {\n        return Err(provisio
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 6.
 [[control]]
 id = "provisioning-anchor-06-delete-root-owner-guard"
+scope = { after = "fn assert_provisioning_anchor_metadata(", before = "\n}" }
 guards = "delete root-owner guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3839,6 +4050,7 @@ new = ") -> Result<(), ProvisioningAnchorRejection> {\n/* NON-VACUITY BREAK */  
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 7.
 [[control]]
 id = "provisioning-anchor-07-delete-regular-file-guard"
+scope = { after = "fn assert_provisioning_anchor_metadata(", before = "\n}" }
 guards = "delete regular-file guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3857,6 +4069,7 @@ new = "    }\n/* NON-VACUITY BREAK */    if false {\n        return Err(provisio
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 8.
 [[control]]
 id = "provisioning-anchor-08-delete-exact-0444-guard"
+scope = { after = "fn assert_provisioning_anchor_metadata(", before = "\n}" }
 guards = "delete exact-0444 guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3875,6 +4088,7 @@ new = "    }\n/* NON-VACUITY BREAK */    if false {\n        return Err(provisio
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 9.
 [[control]]
 id = "provisioning-anchor-09-delete-no-special-bits-guard"
+scope = { after = "fn assert_provisioning_anchor_metadata(", before = "\n}" }
 guards = "delete no-special-bits guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3893,6 +4107,7 @@ new = "    }\n/* NON-VACUITY BREAK */    if false {\n        return Err(provisio
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 10.
 [[control]]
 id = "provisioning-anchor-10-delete-nlink-one-guard"
+scope = { after = "fn assert_provisioning_anchor_metadata(", before = "\n}" }
 guards = "delete nlink-one guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3911,6 +4126,7 @@ new = "    }\n/* NON-VACUITY BREAK */    if false {\n        return Err(provisio
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 11.
 [[control]]
 id = "provisioning-anchor-11-delete-8-kib-metadata-cap"
+scope = { after = "fn assert_provisioning_anchor_metadata(", before = "\n}" }
 guards = "delete 8-KiB metadata cap. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3929,6 +4145,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 12.
 [[control]]
 id = "provisioning-anchor-12-delete-metadata-stability-guard"
+scope = { after = "fn assert_provisioning_anchor_metadata_stable(", before = "\n}" }
 guards = "delete metadata-stability guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3947,6 +4164,7 @@ new = ") -> Result<(), ProvisioningAnchorRejection> {\n/* NON-VACUITY BREAK */  
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 13.
 [[control]]
 id = "provisioning-anchor-13-delete-byte-stability-guard"
+scope = { after = "fn assert_provisioning_anchor_bytes_stable(", before = "\n}" }
 guards = "delete byte-stability guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3965,6 +4183,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 14.
 [[control]]
 id = "provisioning-anchor-14-delete-duplicate-key-fatal-verdict"
+scope = { after = "fn strict_canonical_provisioning_json(", before = "\n}" }
 guards = "delete duplicate-key fatal verdict. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -3983,6 +4202,7 @@ new = "/* NON-VACUITY BREAK */                BootstrapV2ParityErrorCode::Duplic
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 15.
 [[control]]
 id = "provisioning-anchor-15-delete-lone-surrogate-fatal-verdict"
+scope = { after = "fn strict_canonical_provisioning_json(", before = "\n}" }
 guards = "delete lone-surrogate fatal verdict. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4001,6 +4221,7 @@ new = "/* NON-VACUITY BREAK */                BootstrapV2ParityErrorCode::JsonFo
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 16.
 [[control]]
 id = "provisioning-anchor-16-delete-canonicaljsonv2-byte-equality-guard"
+scope = { after = "fn strict_canonical_provisioning_json(", before = "\n}" }
 guards = "delete CanonicalJsonV2 byte-equality guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4019,6 +4240,7 @@ new = "        } => {\n/* NON-VACUITY BREAK */            if false {\n          
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 17.
 [[control]]
 id = "provisioning-anchor-17-delete-closed-local-anchor-schema-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete closed local-anchor schema guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4037,6 +4259,7 @@ new = "/* NON-VACUITY BREAK */    let _ = value;"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 18.
 [[control]]
 id = "provisioning-anchor-18-delete-hostpromotionprovisioner-role-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete HostPromotionProvisioner role guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4055,6 +4278,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 19.
 [[control]]
 id = "provisioning-anchor-19-delete-ed25519-algorithm-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete Ed25519 algorithm guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4073,6 +4297,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 20.
 [[control]]
 id = "provisioning-anchor-20-delete-provisioner-key-id-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete provisioner key-ID guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4091,6 +4316,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 21.
 [[control]]
 id = "provisioning-anchor-21-delete-canonical-ed25519-spki-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete canonical Ed25519 SPKI guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4109,6 +4335,7 @@ new = "/* NON-VACUITY BREAK */    let _ = algorithm;"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 22.
 [[control]]
 id = "provisioning-anchor-22-delete-spki-digest-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete SPKI digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4127,6 +4354,7 @@ new = "        .unwrap_or_default();\n/* NON-VACUITY BREAK */    if false {\n   
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 23.
 [[control]]
 id = "provisioning-anchor-23-delete-provisioner-key-domain-digest-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete provisioner-key domain-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4145,6 +4373,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 24.
 [[control]]
 id = "provisioning-anchor-24-delete-anchor-domain-digest-guard"
+scope = { after = "fn verify_local_provisioning_anchor_value(", before = "\n}" }
 guards = "delete anchor domain-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4163,6 +4392,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 25.
 [[control]]
 id = "provisioning-anchor-25-delete-caller-keyring-guard"
+scope = { after = "fn verify_provisioning_anchor_convergence(", before = "\n}" }
 guards = "delete caller-keyring guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4181,6 +4411,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 26.
 [[control]]
 id = "provisioning-anchor-26-delete-complete-anchor-not-digest-guard"
+scope = { after = "fn verify_provisioning_anchor_convergence(", before = "\n}" }
 guards = "delete complete-anchor-not-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4199,6 +4430,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 27.
 [[control]]
 id = "provisioning-anchor-27-delete-second-full-anchor-guard"
+scope = { after = "fn verify_provisioning_anchor_convergence(", before = "\n}" }
 guards = "delete second-full-anchor guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4217,6 +4449,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 28.
 [[control]]
 id = "provisioning-anchor-28-delete-closed-hostpromotionauthority-schema-guard"
+scope = { after = "fn verify_provisioning_anchor_convergence(", before = "\n}" }
 guards = "delete closed HostPromotionAuthority schema guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4235,6 +4468,7 @@ new = "/* NON-VACUITY BREAK */    let _ = &authority;"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 29.
 [[control]]
 id = "provisioning-anchor-29-delete-canonicalbytesv2-wrapper-guard"
+scope = { after = "fn verify_provisioning_anchor_convergence(", before = "\n}" }
 guards = "delete CanonicalBytesV2 wrapper guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4253,6 +4487,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 30.
 [[control]]
 id = "provisioning-anchor-30-delete-independent-source-byte-identity-comparison"
+scope = { after = "fn verify_provisioning_anchor_convergence(", before = "\n}" }
 guards = "delete independent-source byte-identity comparison. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4271,6 +4506,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 31.
 [[control]]
 id = "provisioning-anchor-31-constant-accept-verdict"
+scope = { after = "fn provisioning_anchor_convergence_verdict(", before = "\n    }" }
 guards = "The original constant-verdict probe asserted only any red test and a named green survivor, not a particular failure or sole failure. These full test names were observed red in replay; only = false preserves the absence of a sibling-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4289,6 +4525,7 @@ new = "/* NON-VACUITY BREAK */        let _ = (local_anchor, authority_bytes);\n
 # Originally replayed by scripts/probes/verify-provisioning-anchor-mutations.ts; operation 32.
 [[control]]
 id = "provisioning-anchor-32-constant-reject-verdict"
+scope = { after = "fn provisioning_anchor_convergence_verdict(", before = "\n    }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4307,6 +4544,7 @@ new = "/* NON-VACUITY BREAK */        let _ = (local_anchor, authority_bytes);\n
 # Originally replayed by scripts/probes/verify-receiver-lock-bootstrap-mutations.ts; operation 1.
 [[control]]
 id = "receiver-lock-bootstrap-01-acquire-a-second-receiver-guard-before-bootstrap"
+scope = { after = "fn acquire(path: &Path, owner: RequiredStoreOwner)", before = "\n    }" }
 guards = "acquire a second receiver guard before bootstrap. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4325,6 +4563,7 @@ new = "/* NON-VACUITY BREAK */        let receiver_lock = ReceiverLockGuard::acq
 # Originally replayed by scripts/probes/verify-receiver-lock-bootstrap-mutations.ts; operation 2.
 [[control]]
 id = "receiver-lock-bootstrap-02-replace-receiver-entry-fstatat-with-root-fstat"
+scope = { after = "fn assert_identity(", before = "\n    }" }
 guards = "replace receiver entry fstatat with root fstat. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4343,6 +4582,7 @@ new = "/* NON-VACUITY BREAK */            libc::fstat(self.root_directory.as_raw
 # Originally replayed by scripts/probes/verify-receiver-lock-bootstrap-mutations.ts; operation 3.
 [[control]]
 id = "receiver-lock-bootstrap-03-read-the-first-authority-anchor-before-acquiring-the-receiver-store"
+scope = { after = "fn run_sidecar_authority(", before = "\n}" }
 guards = "read the first authority anchor before acquiring the receiver store. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4361,6 +4601,7 @@ new = "/* NON-VACUITY BREAK */    // Two independent descriptor reads: the pre-m
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 1.
 [[control]]
 id = "runner-carrier-resolver-01-delete-missing-witness-rejection"
+scope = { after = "\n    pub(super) fn resolve_runner_carrier(", before = "\n    }" }
 guards = "delete missing-witness rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4379,6 +4620,7 @@ new = "/* NON-VACUITY BREAK */        let candidates = replay\n            .reta
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 2.
 [[control]]
 id = "runner-carrier-resolver-02-delete-duplicate-alias-rejection"
+scope = { after = "\n    pub(super) fn resolve_runner_carrier(", before = "\n    }" }
 guards = "delete duplicate-alias rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4397,6 +4639,7 @@ new = "            .expect(\"verified runner replay retains nonempty digest buck
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 3.
 [[control]]
 id = "runner-carrier-resolver-03-delete-exact-object-digest-rejection"
+scope = { after = "\n    pub(super) fn resolve_runner_carrier(", before = "\n    }" }
 guards = "delete exact-object digest rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4415,6 +4658,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 4.
 [[control]]
 id = "runner-carrier-resolver-04-delete-receipt-cross-join-rejection"
+scope = { after = "\n    pub(super) fn resolve_runner_carrier(", before = "\n    }" }
 guards = "delete receipt cross-join rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4433,6 +4677,7 @@ new = "        }\n/* NON-VACUITY BREAK */        if false {\n            return 
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 5.
 [[control]]
 id = "runner-carrier-resolver-05-delete-head-cross-join-rejection"
+scope = { after = "\n    pub(super) fn resolve_runner_carrier(", before = "\n    }" }
 guards = "delete head cross-join rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4451,6 +4696,7 @@ new = "        }\n/* NON-VACUITY BREAK */        if false {\n            return 
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 6.
 [[control]]
 id = "runner-carrier-resolver-06-constant-accept-verdict"
+scope = { after = "fn runner_carrier_resolver_test_verdict(", before = "\n    }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4469,6 +4715,7 @@ new = "/* NON-VACUITY BREAK */        let _ = (pointer, replay);\n        Runner
 # Originally replayed by scripts/probes/verify-runner-carrier-resolver-mutations.ts; operation 7.
 [[control]]
 id = "runner-carrier-resolver-07-constant-reject-verdict"
+scope = { after = "fn runner_carrier_resolver_test_verdict(", before = "\n    }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4487,6 +4734,7 @@ new = "/* NON-VACUITY BREAK */        let _ = (pointer, replay);\n        Runner
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 1.
 [[control]]
 id = "runner-lifecycle-arrival-01-delete-single-signer-arrival-verification"
+scope = { after = "fn verify_lifecycle_envelope(", before = "\n    }" }
 guards = "delete single-signer arrival verification. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4505,6 +4753,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 2.
 [[control]]
 id = "runner-lifecycle-arrival-02-delete-volume-phase-guard"
+scope = { after = "fn admit_volume_enrollment_head(", before = "\n    }" }
 guards = "delete volume phase guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4523,6 +4772,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 3.
 [[control]]
 id = "runner-lifecycle-arrival-03-delete-volume-sequence-and-prior-digest-guard"
+scope = { after = "fn admit_volume_enrollment_head(", before = "\n    }" }
 guards = "delete volume sequence and prior-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4541,6 +4791,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 4.
 [[control]]
 id = "runner-lifecycle-arrival-04-delete-volume-receipt-regression-guard"
+scope = { after = "fn verify_non_regressing_lifecycle_head_vector(", before = "\n}" }
 guards = "delete volume receipt-regression guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4559,6 +4810,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 5.
 [[control]]
 id = "runner-lifecycle-arrival-05-delete-process-activation-phase-guard"
+scope = { after = "fn admit_process_activation(", before = "\n    }" }
 guards = "delete process activation phase guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4577,6 +4829,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 6.
 [[control]]
 id = "runner-lifecycle-arrival-06-delete-process-activation-enrollment-digest-and-receipt-guard"
+scope = { after = "fn verify_process_activation_durable_effect(", before = "\n    }" }
 guards = "delete process activation enrollment digest and receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4595,6 +4848,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 7.
 [[control]]
 id = "runner-lifecycle-arrival-07-delete-freshness-phase-guard"
+scope = { after = "fn admit_freshness_head(", before = "\n    }" }
 guards = "delete freshness phase guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4613,6 +4867,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 8.
 [[control]]
 id = "runner-lifecycle-arrival-08-delete-freshness-sequence-and-prior-digest-guard"
+scope = { after = "fn admit_freshness_head(", before = "\n    }" }
 guards = "delete freshness sequence and prior-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4631,6 +4886,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 9.
 [[control]]
 id = "runner-lifecycle-arrival-09-delete-freshness-activation-digest-and-receipt-guard"
+scope = { after = "fn verify_freshness_head_durable_effect(", before = "\n    }" }
 guards = "delete freshness activation digest and receipt guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4649,6 +4905,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 10.
 [[control]]
 id = "runner-lifecycle-arrival-10-delete-authoritative-supersession-dispatcher-admission"
+scope = { after = "fn admit_runner_lifecycle_event(", before = "\n}" }
 guards = "delete authoritative supersession dispatcher admission. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4667,6 +4924,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-lifecycle-arrival-mutations.ts; operation 11.
 [[control]]
 id = "runner-lifecycle-arrival-11-delete-post-readiness-revocation-dispatcher-admission"
+scope = { after = "fn admit_runner_lifecycle_event(", before = "\n}" }
 guards = "delete post-readiness revocation dispatcher admission. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4685,6 +4943,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 1.
 [[control]]
 id = "runner-session-ledger-01-delete-physical-eof-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete physical EOF guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4703,6 +4962,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 2.
 [[control]]
 id = "runner-session-ledger-02-delete-receipt-derived-file-identity-digest-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete receipt-derived file-identity digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4721,6 +4981,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 3.
 [[control]]
 id = "runner-session-ledger-03-delete-replayed-head-digest-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete replayed head-digest guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4739,6 +5000,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 4.
 [[control]]
 id = "runner-session-ledger-04-delete-sequence-gap-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete sequence-gap guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4757,6 +5019,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 5.
 [[control]]
 id = "runner-session-ledger-05-delete-duplicate-sequence-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete duplicate-sequence guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4775,6 +5038,7 @@ new = "/* NON-VACUITY BREAK */        if false {\n            return Err(runner_
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 6.
 [[control]]
 id = "runner-session-ledger-06-delete-sequence-regression-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete sequence-regression guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4793,6 +5057,7 @@ new = "/* NON-VACUITY BREAK */        if false {\n            return Err(runner_
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 7.
 [[control]]
 id = "runner-session-ledger-07-delete-record-kind-ledger-selection-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete record-kind ledger-selection guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4811,6 +5076,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 8.
 [[control]]
 id = "runner-session-ledger-08-delete-opened-file-identity-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete opened-file identity guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4829,6 +5095,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 9.
 [[control]]
 id = "runner-session-ledger-09-delete-closed-record-kind-guard"
+scope = { after = "fn verify_runner_ledger(", before = "\n}" }
 guards = "delete closed record-kind guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4847,6 +5114,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 10.
 [[control]]
 id = "runner-session-ledger-10-constant-accept-verdict"
+scope = { after = "fn runner_session_ledger_test_verdict(", before = "\n    }" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4865,6 +5133,7 @@ new = "/* NON-VACUITY BREAK */        let _ = fixture;\n        RunnerSessionLed
 # Originally replayed by scripts/probes/verify-runner-session-ledger-mutations.ts; operation 11.
 [[control]]
 id = "runner-session-ledger-11-constant-reject-verdict"
+scope = { after = "fn runner_session_ledger_test_verdict(", before = "\n    }" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4883,6 +5152,7 @@ new = "/* NON-VACUITY BREAK */        let _ = fixture;\n        RunnerSessionLed
 # Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 1.
 [[control]]
 id = "runtime-observation-01-delete-runtime-digest-rejection"
+scope = { after = "fn verify_bootstrap_runtime_observation_vectors(", before = "\n}" }
 guards = "delete runtime digest rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4901,6 +5171,7 @@ new = "/* NON-VACUITY BREAK */        if false {\n            return Err(runtime
 # Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 2.
 [[control]]
 id = "runtime-observation-02-delete-host-witness-signature-verification"
+scope = { after = "fn verify_bootstrap_runtime_observation_vectors(", before = "\n}" }
 guards = "delete host-witness signature verification. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4919,6 +5190,7 @@ new = "/* NON-VACUITY BREAK */        let _ = (arm, status);"
 # Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 3.
 [[control]]
 id = "runtime-observation-03-constant-accept-verdict"
+scope = { after = "fn bootstrap_runtime_observation_verdict(", before = "\n}" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4937,6 +5209,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (selected, status);\n    BootstrapRunt
 # Originally replayed by scripts/probes/verify-runtime-observation-mutations.ts; operation 4.
 [[control]]
 id = "runtime-observation-04-constant-reject-verdict"
+scope = { after = "fn bootstrap_runtime_observation_verdict(", before = "\n}" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4955,6 +5228,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (selected, status);\n    BootstrapRunt
 # Originally replayed by scripts/probes/verify-sidecar-authority-wiring-mutations.ts; operation 2.
 [[control]]
 id = "sidecar-authority-wiring-02-collapse-exchange-rejection-into-accepted-missing"
+scope = { after = "fn verify_sidecar_bootstrap_authority(", before = "\n}" }
 guards = "collapse exchange rejection into accepted-missing. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4973,6 +5247,7 @@ new = "    /* NON-VACUITY BREAK */.map_err(|_| SidecarAuthorityRejection::Accept
 # Originally replayed by scripts/probes/verify-sidecar-bootstrap-exchange-mutations.ts; operation 1.
 [[control]]
 id = "sidecar-bootstrap-exchange-01-combine-the-two-entropy-operations"
+scope = { after = "fn emit_sidecar_bootstrap_challenge(", before = "\n}" }
 guards = "combine the two entropy operations. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -4991,6 +5266,7 @@ new = "/* NON-VACUITY BREAK */    let connection_attempt = fill_entropy(entropy,
 # Originally replayed by scripts/probes/verify-sidecar-bootstrap-exchange-mutations.ts; operation 2.
 [[control]]
 id = "sidecar-bootstrap-exchange-02-delete-challenge-expiry-guard"
+scope = { after = "fn verify_response_and_project(", before = "\n    }" }
 guards = "delete challenge expiry guard. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5009,6 +5285,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-sidecar-bootstrap-exchange-mutations.ts; operation 3.
 [[control]]
 id = "sidecar-bootstrap-exchange-03-delete-exact-post-append-framed-byte-guard"
+scope = { after = "fn verify_post_append_carrier(", before = "\n}" }
 guards = "delete exact post-append framed-byte guard. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5027,6 +5304,7 @@ new = "/* NON-VACUITY BREAK */        || false"
 # Originally replayed by scripts/probes/verify-sidecar-bootstrap-exchange-mutations.ts; operation 4.
 [[control]]
 id = "sidecar-bootstrap-exchange-04-delete-exact-response-observation-guard"
+scope = { after = "fn verify_response_and_project(", before = "\n    }" }
 guards = "delete exact response observation guard. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5045,6 +5323,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-sidecar-local-observation-mutations.ts; operation 1.
 [[control]]
 id = "sidecar-local-observation-01-delete-the-two-fstat-stable-identity-comparison"
+scope = { after = "fn observe_descriptor_with_action<", before = "\n}" }
 guards = "delete the two-fstat stable identity comparison. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5063,6 +5342,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-sidecar-local-observation-mutations.ts; operation 2.
 [[control]]
 id = "sidecar-local-observation-02-accept-non-root-runner-peer-credentials"
+scope = { after = "#[cfg(target_os = \"linux\")]\n    fn observe_inner(", before = "\n    }" }
 guards = "accept non-root runner peer credentials. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5081,6 +5361,7 @@ new = "/* NON-VACUITY BREAK */        if false {"
 # Originally replayed by scripts/probes/verify-sidecar-local-observation-mutations.ts; operation 3.
 [[control]]
 id = "sidecar-local-observation-03-treat-an-o-path-symlink-as-the-socket-node"
+scope = { after = "fn file_type_name(", before = "\n}" }
 guards = "treat an O_PATH symlink as the socket node. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5099,6 +5380,7 @@ new = "/* NON-VACUITY BREAK */        libc::S_IFLNK => Some(\"Socket\"),"
 # Originally replayed by scripts/probes/verify-sidecar-local-observation-mutations.ts; operation 4.
 [[control]]
 id = "sidecar-local-observation-04-delete-the-16-kib-canonical-observation-cap"
+scope = { after = "fn enforce_observation_cap(", before = "\n}" }
 guards = "delete the 16 KiB canonical observation cap. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5117,6 +5399,7 @@ new = "/* NON-VACUITY BREAK */    if false {"
 # Originally replayed by scripts/probes/verify-sidecar-runner-channel-mutations.ts; operation 1.
 [[control]]
 id = "sidecar-runner-channel-01-continue-after-the-refusal-post-append-carrier"
+scope = { after = "fn receive_runner_channel_inputs(", before = "\n}" }
 guards = "continue after the refusal post-append carrier. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5135,6 +5418,7 @@ new = "/* NON-VACUITY BREAK */                response_post_append_carrier = Som
 # Originally replayed by scripts/probes/verify-sidecar-runner-channel-mutations.ts; operation 2.
 [[control]]
 id = "sidecar-runner-channel-02-drop-admission-post-append-frames-from-the-epoch-vector"
+scope = { after = "fn receive_runner_channel_inputs(", before = "\n}" }
 guards = "drop admission post-append frames from the epoch vector. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5153,6 +5437,7 @@ new = "/* NON-VACUITY BREAK */                }\n            }\n            Boot
 # Originally replayed by scripts/probes/verify-sidecar-runner-channel-mutations.ts; operation 3.
 [[control]]
 id = "sidecar-runner-channel-03-reconcile-disagreeing-wire-and-signed-admission-recipes"
+scope = { after = "fn admission_signed_frame_from_carrier(", before = "\n}" }
 guards = "reconcile disagreeing wire and signed admission recipes. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5171,6 +5456,7 @@ new = "/* NON-VACUITY BREAK */    if signed_recipe != canonical(wire_recipe) && 
 # Originally replayed by scripts/probes/verify-sidecar-session-anchor-mutations.ts; operation 1.
 [[control]]
 id = "sidecar-session-anchor-01-downgrade-established-connection-to-genesis"
+scope = { after = "fn select_session_anchor_replay_start(", before = "\n    }" }
 guards = "downgrade established connection to genesis. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5189,6 +5475,7 @@ new = "/* NON-VACUITY BREAK */            ReceiverConnectionHistory::Established
 # Originally replayed by scripts/probes/verify-sidecar-session-anchor-mutations.ts; operation 2.
 [[control]]
 id = "sidecar-session-anchor-02-rename-missing-retained-anchor-refusal"
+scope = { after = "fn read_anchor_bytes(", before = "\n    }" }
 guards = "rename missing retained anchor refusal. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5207,6 +5494,7 @@ new = "/* NON-VACUITY BREAK */            let code = if error.raw_os_error() == 
 # Originally replayed by scripts/probes/verify-sidecar-session-anchor-mutations.ts; operation 3.
 [[control]]
 id = "sidecar-session-anchor-03-delete-retained-campaign-binding"
+scope = { after = "fn read_retained(", before = "\n    }" }
 guards = "delete retained campaign binding. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5225,6 +5513,7 @@ new = "/* NON-VACUITY BREAK */        if false {\n            return Err(sidecar
 # Originally replayed by scripts/probes/verify-sidecar-session-anchor-mutations.ts; operation 4.
 [[control]]
 id = "sidecar-session-anchor-04-delete-anchor-countersignature-verification"
+scope = { after = "fn read_retained(", before = "\n    }" }
 guards = "delete anchor countersignature verification. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5243,6 +5532,7 @@ new = "/* NON-VACUITY BREAK */        let _ = (trusted_signing_key, &preimage, &
 # Originally replayed by scripts/probes/verify-sidecar-session-anchor-mutations.ts; operation 5.
 [[control]]
 id = "sidecar-session-anchor-05-ack-interrupted-session-before-anchor-rename"
+scope = { after = "fn persist_anchor_bytes(", before = "\n    }" }
 guards = "ack interrupted session before anchor rename. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5261,6 +5551,7 @@ new = "/* NON-VACUITY BREAK */            if false {\n                return Err
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 1.
 [[control]]
 id = "store-replay-head-mint-01-remove-production-replay-head-mint-after-enrollment"
+scope = { after = "fn admit_runner_lifecycle_event(", before = "\n}" }
 guards = "remove production replay-head mint after enrollment. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5279,6 +5570,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 2.
 [[control]]
 id = "store-replay-head-mint-02-assert-replay-completion-without-completing-descriptor-replay"
+scope = { after = "fn complete_descriptor_replay(", before = "\n    }" }
 guards = "assert replay completion without completing descriptor replay. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5297,6 +5589,7 @@ new = "/* NON-VACUITY BREAK */            let replay = self\n                .re
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 3.
 [[control]]
 id = "store-replay-head-mint-03-ignore-disagreement-between-descriptor-and-retained-replay-heads"
+scope = { after = "fn complete_descriptor_replay(", before = "\n    }" }
 guards = "ignore disagreement between descriptor and retained replay heads. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5315,6 +5608,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 4.
 [[control]]
 id = "store-replay-head-mint-04-skip-live-receiver-lock-observation-at-both-mint-cuts"
+scope = { after = "fn mint_store_replay_head_receipt(", before = "\n    }" }
 guards = "skip live receiver-lock observation at both mint cuts. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5331,6 +5625,7 @@ edits = [{ file = "native/chaos-wire/src/aimock_v3_authority.rs", old = "       
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 5.
 [[control]]
 id = "store-replay-head-mint-05-skip-signer-equality-with-receiver-enrollment"
+scope = { after = "fn mint_store_replay_head_receipt(", before = "\n    }" }
 guards = "skip signer equality with receiver enrollment. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5349,6 +5644,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 6.
 [[control]]
 id = "store-replay-head-mint-06-skip-enrollment-digest-and-receipt-equality-with-replay"
+scope = { after = "fn mint_store_replay_head_receipt(", before = "\n    }" }
 guards = "skip enrollment digest and receipt equality with replay. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5367,6 +5663,7 @@ new = "/* NON-VACUITY BREAK */"
 # Originally replayed by scripts/probes/verify-store-replay-head-mint-mutations.ts; operation 7.
 [[control]]
 id = "store-replay-head-mint-07-write-replaycompleted-false-into-minted-payload"
+scope = { after = "fn mint_store_replay_head_receipt(", before = "\n    }" }
 guards = "write replayCompleted false into minted payload. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5385,6 +5682,7 @@ new = "/* NON-VACUITY BREAK */            \"replayCompleted\": false,"
 # Originally replayed by scripts/probes/verify-trust-roster-crypto-mutations.ts; operation 1.
 [[control]]
 id = "trust-roster-crypto-01-delete-high-s-guard"
+scope = { after = "fn verify_trusted_bootstrap_signature(", before = "\n}" }
 guards = "delete high-S guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5403,6 +5701,7 @@ new = "/* NON-VACUITY BREAK */            if false {"
 # Originally replayed by scripts/probes/verify-trust-roster-crypto-mutations.ts; operation 2.
 [[control]]
 id = "trust-roster-crypto-02-delete-strict-der-guard"
+scope = { after = "fn verify_trusted_bootstrap_signature(", before = "\n}" }
 guards = "delete strict-DER guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5421,6 +5720,7 @@ new = "/* NON-VACUITY BREAK */            if false {"
 # Originally replayed by scripts/probes/verify-trust-roster-crypto-mutations.ts; operation 3.
 [[control]]
 id = "trust-roster-crypto-03-delete-rsa-pss-salt32-guard"
+scope = { after = "fn verify_trusted_bootstrap_signature(", before = "\n}" }
 guards = "delete RSA-PSS salt32 guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5439,6 +5739,7 @@ new = "/* NON-VACUITY BREAK */            if false {"
 # Originally replayed by scripts/probes/verify-trust-roster-crypto-mutations.ts; operation 4.
 [[control]]
 id = "trust-roster-crypto-04-delete-rsa-modulus-guard"
+scope = { after = "fn validate_trusted_bootstrap_key_material(", before = "\n}" }
 guards = "delete RSA modulus guard. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5457,6 +5758,7 @@ new = "/* NON-VACUITY BREAK */            if false {"
 # Originally replayed by scripts/probes/verify-trust-roster-crypto-mutations.ts; operation 5.
 [[control]]
 id = "trust-roster-crypto-05-constant-accept-verdict"
+scope = { after = "fn bootstrap_trust_roster_verdict(", before = "\n}" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5475,6 +5777,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (accumulated, local_anchors);\n    Boo
 # Originally replayed by scripts/probes/verify-trust-roster-crypto-mutations.ts; operation 6.
 [[control]]
 id = "trust-roster-crypto-06-constant-reject-verdict"
+scope = { after = "fn bootstrap_trust_roster_verdict(", before = "\n}" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5493,6 +5796,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (accumulated, local_anchors);\n    Boo
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 1.
 [[control]]
 id = "volume-head-semantic-01-delete-campaign-invariant-rejection"
+scope = { after = "fn verify_volume_head_constant(", before = "\n}" }
 guards = "delete campaign invariant rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5511,6 +5815,7 @@ new = "/* NON-VACUITY BREAK */    if false {\n        return Err(volume_head_vec
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 2.
 [[control]]
 id = "volume-head-semantic-02-delete-prior-digest-rejection"
+scope = { after = "fn verify_bootstrap_volume_head_vectors(", before = "\n}" }
 guards = "delete prior-digest rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5529,6 +5834,7 @@ new = "/* NON-VACUITY BREAK */            if false {\n                return Err
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 3.
 [[control]]
 id = "volume-head-semantic-03-delete-generation-regression-rejection"
+scope = { after = "fn verify_bootstrap_volume_head_vectors(", before = "\n}" }
 guards = "delete generation-regression rejection. The original probe's run set is preserved; only the declared expected failures may fail within that set."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5547,6 +5853,7 @@ new = "/* NON-VACUITY BREAK */        if false {\n            return Err(volume_
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 4.
 [[control]]
 id = "volume-head-semantic-04-constant-accept-verdict"
+scope = { after = "fn bootstrap_volume_head_vector_verdict(", before = "\n}" }
 guards = "constant accept verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5565,6 +5872,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (selected, hello_coverage);\n    Boots
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 5.
 [[control]]
 id = "volume-head-semantic-05-constant-reject-verdict"
+scope = { after = "fn bootstrap_volume_head_vector_verdict(", before = "\n}" }
 guards = "constant reject verdict. The original probe's run set is preserved; no sole-failure claim is made."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5583,6 +5891,7 @@ new = "/* NON-VACUITY BREAK */    let _ = (selected, hello_coverage);\n    Boots
 # Originally replayed by scripts/probes/verify-volume-head-semantic-mutations.ts; operation 6.
 [[control]]
 id = "volume-head-semantic-06-unclassified-semantic-vector-family"
+scope = { after = "\nenum BootstrapEpochSemanticVectorFamily {", before = "\n}" }
 guards = "Every declared semantic vector family is classified. The original probe executes only the partition audit and makes no sibling-isolation claim."
 test_file = "native/chaos-wire/src/aimock_v3_authority.rs"
 runner = "cargo"
@@ -5595,5 +5904,5 @@ build_timeout_s = 1800
 timeout_s = 600
 select = "expected"
 file = "native/chaos-wire/src/aimock_v3_authority.rs"
-old = "enum BootstrapEpochSemanticVectorFamily {\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n}"
-new = "/* NON-VACUITY BREAK */enum BootstrapEpochSemanticVectorFamily {\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n    UnclassifiedProbe,\n}"
+old = "\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,"
+new = "/* NON-VACUITY BREAK */\n    Roster,\n    Status,\n    Ead,\n    VolumeHead,\n    RuntimeObservation,\n    UnclassifiedProbe,"

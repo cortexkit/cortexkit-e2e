@@ -16,7 +16,7 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: never
-  CK_MUTATE_REV: 03f310ecc5ebe95592dd7a8d41a1cefc92b11d74
+  CK_MUTATE_REV: be120e9254c4972191b39b2e6814987918206afc
 
 jobs:
   check:
