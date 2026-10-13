@@ -2,6 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import "./support/checkout-origin-alias.test.js";
 
 const roots: string[] = [];
 afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
@@ -12,6 +13,37 @@ afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: 
 // (src/ambient-git-config.ts).
 const spawn = (cmd: string[]) => Bun.spawnSync(cmd, { env: process.env });
 const git = (root: string, ...args: string[]) => spawn(["git", "-C", root, ...args]);
+
+function aliasCheckout(): { root: string; head: string; output: string } {
+  const root = mkdtempSync(join(tmpdir(), "checkout-alias-")); roots.push(root);
+  expect(spawn(["git", "init", "--quiet", root]).exitCode).toBe(0);
+  for (const args of [["config", "user.name", "Fixture"], ["config", "user.email", "fixture@example.invalid"], ["remote", "add", "origin", "https://github.com/cortexkit/broca-private"]]) expect(git(root, ...args).exitCode).toBe(0);
+  writeFileSync(join(root, "source"), "source\n"); expect(git(root, "add", "source").exitCode).toBe(0); expect(git(root, "commit", "--quiet", "-m", "fixture").exitCode).toBe(0);
+  const head = git(root, "rev-parse", "HEAD").stdout.toString().trim();
+  expect(git(root, "checkout", "--quiet", "--detach", head).exitCode).toBe(0);
+  return { root, head, output: join(root, "record.json") };
+}
+
+test("recorder preserves the pinned repository and records the exact alias fetch location", () => {
+  const { root, head, output } = aliasCheckout();
+  const result = spawn(["bun", "scripts/record-checkout-provenance.ts", output, `https://github.com/cortexkit/broca,${head},${root}`]);
+  expect(result.exitCode).toBe(0);
+  const record = JSON.parse(readFileSync(output, "utf8"));
+  expect(record.checkouts[0]).toMatchObject({ sourceRepository: "https://github.com/cortexkit/broca", originUrl: "https://github.com/cortexkit/broca-private", expectedGitSha: head, observedGitSha: head });
+});
+
+test("recorder refuses an unlisted origin", () => {
+  const { root, head, output } = aliasCheckout();
+  expect(git(root, "remote", "set-url", "origin", "https://github.com/cortexkit/unlisted").exitCode).toBe(0);
+  const result = spawn(["bun", "scripts/record-checkout-provenance.ts", output, `https://github.com/cortexkit/broca,${head},${root}`]);
+  expect(result.exitCode).not.toBe(0); expect(result.stderr.toString()).toContain("checkout origin mismatch for https://github.com/cortexkit/broca");
+});
+
+test("recorder refuses the alias at a different SHA", () => {
+  const { root, output } = aliasCheckout();
+  const result = spawn(["bun", "scripts/record-checkout-provenance.ts", output, `https://github.com/cortexkit/broca,${"f".repeat(40)},${root}`]);
+  expect(result.exitCode).not.toBe(0); expect(result.stderr.toString()).toContain("checkout SHA mismatch for https://github.com/cortexkit/broca");
+});
 
 test("records exact origin, detached HEAD, tree, and clean checkout", () => {
   const root = mkdtempSync(join(tmpdir(), "checkout-record-")); roots.push(root); const repository = "https://github.com/cortexkit/fixture";

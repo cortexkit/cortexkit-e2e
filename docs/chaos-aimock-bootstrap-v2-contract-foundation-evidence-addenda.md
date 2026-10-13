@@ -33,3 +33,30 @@ No schema, registration, cap, or validation identifier moved.
 **Why the seal was not touched** Editing the evidence would convert a true past-tense record
 into a false one: the eleven scripts never ran against the amended appendix, and saying they did
 would be the only falsehood available here. The seal exists to make that impossible.
+
+---
+
+## 2026-10-14 — Broca reviewed sources relocated
+
+The original `cortexkit/broca` repository was renamed to `cortexkit/broca-private`,
+preserving its history, the reviewed commit
+`5595cb4916838f60d6d5aabf1320f71097c0e801`, and the `v0.3.0` tag. The newly
+created public `cortexkit/broca` repository starts from a snapshot and does not
+contain that reviewed commit. Substituting the snapshot would change the reviewed
+source identity, not merely its fetch location.
+
+`chaos/source-fetch-aliases.json` therefore maps the exact pinned repository URL
+`https://github.com/cortexkit/broca` to the exact fetch URL
+`https://github.com/cortexkit/broca-private`. The pins, schemas, generated registries,
+and hashed normative inputs remain unchanged. The alias table is outside that
+hashed set; the normative index and schema generators do not list this addenda
+document as an input either.
+
+The existing checkout record still stores the pinned identity in `sourceRepository`
+and the observed fetch location in `originUrl`; no field is added to the frozen v1
+binding. TypeScript and Rust accept only the pin's URL or its own exact listed
+alias (each optionally suffixed with `.git`), at the exact reviewed HEAD SHA.
+The privileged foundation checkout uses the App token to fetch the reviewed SHA
+from `broca-private`. If that fetch fails, the Broca checkout fails the job; there
+is no fallback to the public snapshot. The separate E2E checkout still follows
+public Broca's default branch and no longer uses the private App token.

@@ -1,0 +1,18 @@
+{
+  "repository": "https://github.com/cortexkit/broca",
+  "headSha": "5595cb4916838f60d6d5aabf1320f71097c0e801",
+  "cases": [
+    { "name": "accepts pinned origin", "originUrl": "https://github.com/cortexkit/broca", "accepted": true },
+    { "name": "accepts pinned origin with .git", "originUrl": "https://github.com/cortexkit/broca.git", "accepted": true },
+    { "name": "accepts exact alias origin", "originUrl": "https://github.com/cortexkit/broca-private", "accepted": true },
+    { "name": "accepts exact alias origin with .git", "originUrl": "https://github.com/cortexkit/broca-private.git", "accepted": true },
+    { "name": "refuses origin not in the alias table", "originUrl": "https://github.com/cortexkit/unlisted", "accepted": false },
+    { "name": "refuses alias origin at a different SHA", "originUrl": "https://github.com/cortexkit/broca-private", "observedGitSha": "ffffffffffffffffffffffffffffffffffffffff", "accepted": false },
+    { "name": "ignores alias entry keyed by a different repository than the pin", "originUrl": "https://github.com/cortexkit/broca-private", "aliases": { "https://github.com/cortexkit/synapse": "https://github.com/cortexkit/broca-private" }, "accepted": false },
+    { "name": "refuses alias origin with a different sourceRepository", "originUrl": "https://github.com/cortexkit/broca-private", "sourceRepository": "https://github.com/cortexkit/synapse", "accepted": false },
+    { "name": "refuses alias origin prefixes", "originUrl": "https://github.com/cortexkit/broca-private/other", "accepted": false },
+    { "name": "refuses alias origin case folding", "originUrl": "https://github.com/cortexkit/Broca-private", "accepted": false },
+    { "name": "refuses repeated .git suffix", "originUrl": "https://github.com/cortexkit/broca-private.git.git", "accepted": false },
+    { "name": "ignores wildcard alias keys", "originUrl": "https://github.com/cortexkit/broca-private", "aliases": { "https://github.com/cortexkit/*": "https://github.com/cortexkit/broca-private" }, "accepted": false }
+  ]
+}

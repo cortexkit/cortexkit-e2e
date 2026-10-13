@@ -183,7 +183,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: broca,callosum
+          repositories: broca-private,callosum
 
       - name: Checkout subconscious at reviewed SHA
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -198,7 +198,7 @@ jobs:
       - name: Checkout broca at reviewed SHA
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
-          repository: cortexkit/broca
+          repository: cortexkit/broca-private
           ref: ${{ steps.reviewed-source-pins.outputs.broca_sha }}
           path: broca
           fetch-depth: 0

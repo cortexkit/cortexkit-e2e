@@ -168,8 +168,8 @@ async function retrieve(item: Fixture, retained = item.evidence, options: { redi
 }
 
 interface Fixture { policy: RuntimeImagePolicy; policyBytes: Buffer; checkoutBytes: Buffer; sourceLockBytes: Buffer; artifactBytes: Buffer; manifestBytes: Buffer; archive: Buffer; evidence: GitHubReleaseEvidence }
-function fixture(memberOverrides: Record<string, Uint8Array> = {}): Fixture {
-  const policy = runtimePolicy(); const policyBytes = jsonBytes(policy); const checkoutBytes = jsonBytes({ schemaVersion: "chaos.checkout-record/v1", checkouts: policy.sourceRepositories.map((source, index) => ({ sourceRepository: source.repository, expectedGitSha: source.kind === "harness-self" ? HEAD : source.headSha, observedGitSha: source.kind === "harness-self" ? HEAD : source.headSha, originUrl: source.repository, headTreeSha: source.kind === "harness-self" ? "c".repeat(40) : "d".repeat(40), detachedHead: true, cleanTrackedAndUntracked: true, recursiveSubmodulesClean: true, checkoutPath: `/tmp/source-${index}`, ...(source.kind === "dependency" && source.tag !== undefined ? { declaredTag: source.tag, observedTagCommitSha: source.headSha } : {}) })) }); const sourceLockBytes = jsonBytes(sourceLock(policyBytes, policy, checkoutBytes)); const artifactBytes = jsonBytes(artifactManifest(policyBytes, policy, sourceLockBytes));
+function fixture(memberOverrides: Record<string, Uint8Array> = {}, mutateCheckout?: (rows: Array<Record<string, unknown>>) => void): Fixture {
+  const policy = runtimePolicy(); const policyBytes = jsonBytes(policy); const checkoutRecord = { schemaVersion: "chaos.checkout-record/v1", checkouts: policy.sourceRepositories.map((source, index) => ({ sourceRepository: source.repository, expectedGitSha: source.kind === "harness-self" ? HEAD : source.headSha, observedGitSha: source.kind === "harness-self" ? HEAD : source.headSha, originUrl: source.repository, headTreeSha: source.kind === "harness-self" ? "c".repeat(40) : "d".repeat(40), detachedHead: true, cleanTrackedAndUntracked: true, recursiveSubmodulesClean: true, checkoutPath: `/tmp/source-${index}`, ...(source.kind === "dependency" && source.tag !== undefined ? { declaredTag: source.tag, observedTagCommitSha: source.headSha } : {}) })) }; mutateCheckout?.(checkoutRecord.checkouts); const checkoutBytes = jsonBytes(checkoutRecord); const sourceLockBytes = jsonBytes(sourceLock(policyBytes, policy, checkoutBytes)); const artifactBytes = jsonBytes(artifactManifest(policyBytes, policy, sourceLockBytes));
   const manifest = { schemaVersion: "chaos.release-manifest/v1", runtimeImagePolicySha256: sha256(policyBytes), runtimeImage: { repository: "ghcr.io/cortexkit/runtime", platform: "linux/amd64", manifestDigest: `sha256:${"9".repeat(64)}`, configDigest: `sha256:${"a".repeat(64)}`, layerDigests: [`sha256:${"b".repeat(64)}`] }, pauseImage: { repository: "registry.k8s.io/pause", platform: "linux/amd64", manifestDigest: `sha256:${"c".repeat(64)}`, configDigest: `sha256:${"d".repeat(64)}`, layerDigests: [`sha256:${"e".repeat(64)}`] }, sourceLockSha256: sha256(sourceLockBytes), checkoutRecordSha256: sha256(checkoutBytes), brocaProvenanceSha256: sha256(BROCA_BYTES), artifactsSha256: sha256(artifactBytes), chartSha256: policy.contentDigests.chartSha256, valuesVariants: policy.contentDigests.valuesVariants, valuesDescriptors: policy.contentDigests.valuesDescriptors, capabilitySha256: policy.contentDigests.capabilitySha256, scenarioSha256: policy.contentDigests.scenarioSha256, workloadSha256: policy.contentDigests.workloadSha256, hostWitnessBundleSha256: policy.contentDigests.hostWitnessBundleSha256, producer: { repository: policy.release.repository, workflowPath: policy.release.workflowPath, workflowBlobSha256: policy.release.workflowBlobSha256, headSha: HEAD, headRef: policy.release.allowedHeadRefs[0], runId: 42, runAttempt: 1 } };
   const manifestBytes = jsonBytes(manifest); const members: Record<string, Uint8Array> = { [policy.archiveMembers.runtimePolicy]: policyBytes, [policy.archiveMembers.releaseManifest]: manifestBytes, [policy.archiveMembers.sourceLock]: sourceLockBytes, [policy.archiveMembers.checkoutProvenance]: checkoutBytes, [policy.archiveMembers.brocaProvenance]: BROCA_BYTES, [policy.archiveMembers.artifacts]: artifactBytes, [policy.archiveMembers.chart]: CONTENT.chart, [policy.archiveMembers.valuesVariants.deterministic!]: CONTENT.values, [policy.archiveMembers.valuesDescriptors.deterministic!]: CONTENT.valuesDescriptor, [policy.archiveMembers.capability]: CONTENT.capability, [policy.archiveMembers.scenario]: CONTENT.scenario, ...Object.fromEntries(Object.entries(policy.archiveMembers.scenarioTemplates).map(([id, path]) => [path, CONTENT.scenarioTemplates[id]!])), [policy.archiveMembers.workload]: CONTENT.workload, [policy.archiveMembers.workloadCommands["fixture-workload"]!]: CONTENT.workloadCommand, [policy.archiveMembers.hostWitnessBundle]: CONTENT.hostWitness, ...memberOverrides };
   const archive = storedZip(Object.entries(members).map(([name, bytes]) => ({ name, bytes }))); return { policy, policyBytes, checkoutBytes, sourceLockBytes, artifactBytes, manifestBytes, archive, evidence: evidence(archive, policy) };
@@ -230,6 +230,30 @@ function minimalNetworkBytes(): { input: Buffer; allowlist: Buffer; forbidden: B
 afterEach(() => { for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true }); });
 
 describe("acyclic release authority", () => {
+  test("consumer accepts the exact Broca alias at the reviewed SHA", async () => {
+    const item = fixture({}, (rows) => {
+      rows.find((row) => row.sourceRepository === "https://github.com/cortexkit/broca")!.originUrl = "https://github.com/cortexkit/broca-private";
+    });
+    const verified = await retrieve(item);
+    expect(() => verifyReleaseManifest(verified, item.policy)).not.toThrow();
+  });
+
+  test("consumer refuses an alias origin whose sourceRepository is not the aliased pin", async () => {
+    const item = fixture({}, (rows) => {
+      rows.find((row) => row.sourceRepository === "https://github.com/cortexkit/synapse")!.originUrl = "https://github.com/cortexkit/broca-private";
+    });
+    const verified = await retrieve(item);
+    expect(() => verifyReleaseManifest(verified, item.policy)).toThrow("checkout https://github.com/cortexkit/synapse lacks exact clean detached origin authority");
+  });
+
+  test("consumer refuses an origin not in the alias table", async () => {
+    const item = fixture({}, (rows) => {
+      rows.find((row) => row.sourceRepository === "https://github.com/cortexkit/broca")!.originUrl = "https://github.com/cortexkit/unlisted";
+    });
+    const verified = await retrieve(item);
+    expect(() => verifyReleaseManifest(verified, item.policy)).toThrow("checkout https://github.com/cortexkit/broca lacks exact clean detached origin authority");
+  });
+
   test("joins retained API bytes, exact archive, every fixed member, and release manifest", async () => {
     const item = fixture(); const verifiedGitHub = await retrieve(item); const extracted = extractDeterministicReleaseBundle(item.archive, item.policy); const released = verifyReleaseManifest(verifiedGitHub, item.policy); const inspection = inspectVerifiedReleaseManifest(released);
     expect(inspection.memberSha256[item.policy.archiveMembers.hostWitnessBundle]).toBe(sha256(CONTENT.hostWitness));

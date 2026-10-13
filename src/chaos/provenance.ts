@@ -5,6 +5,7 @@ import { inflateRawSync } from "node:zlib";
 import { stringify as stringifyYaml } from "yaml";
 
 import { canonicalJson } from "./durable.js";
+import { checkoutOriginMatchesPin } from "./checkout-origin-alias.js";
 import { APPROVED_SCENARIO_IDS, parseVersionedText, validateCapabilityManifest, validateReviewedSourcePins, validateVersionedDocument, type ReviewedSourcePins } from "./schema.js";
 import { validateCompiledNetworkContract } from "./network-compiler.js";
 
@@ -819,7 +820,7 @@ export function verifyReleaseManifest(verifiedRelease: VerifiedGitHubRelease, po
   if (checkoutByRepository.size !== reviewedByRepository.size || [...reviewedByRepository.keys()].some((repository) => !checkoutByRepository.has(repository))) throw new Error("checkout provenance repository coverage does not exactly match reviewed policy");
   for (const [repository, reviewed] of reviewedByRepository) {
     const checkout = checkoutByRepository.get(repository)!;
-    if (checkout.originUrl !== repository || checkout.cleanTrackedAndUntracked !== true || checkout.recursiveSubmodulesClean !== true || checkout.detachedHead !== true) throw new Error(`checkout ${repository} lacks exact clean detached origin authority`);
+    if (!checkoutOriginMatchesPin(repository, reviewed.kind === "harness-self" ? authority.headSha : reviewed.headSha!, { sourceRepository: checkout.sourceRepository, originUrl: checkout.originUrl, observedGitSha: checkout.observedGitSha }) || checkout.cleanTrackedAndUntracked !== true || checkout.recursiveSubmodulesClean !== true || checkout.detachedHead !== true) throw new Error(`checkout ${repository} lacks exact clean detached origin authority`);
     if (reviewed.kind === "harness-self") { if (checkout.observedGitSha !== authority.headSha) throw new Error("harness checkout head does not match authenticated GitHub run head"); }
     else if (checkout.observedGitSha !== reviewed.headSha || (reviewed.treeSha !== undefined && checkout.headTreeSha !== reviewed.treeSha) || (reviewed.tag !== undefined && (checkout.declaredTag !== reviewed.tag || checkout.observedTagCommitSha !== reviewed.headSha))) throw new Error(`dependency checkout ${repository} diverges from reviewed head/tree/tag`);
   }

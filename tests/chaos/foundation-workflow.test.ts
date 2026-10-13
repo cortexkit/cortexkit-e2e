@@ -411,6 +411,13 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   expect(checkouts.get("Checkout cortexkit-e2e")?.ref).toBe("${{ github.sha }}");
   expect(checkouts.get("Checkout subconscious at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subconscious_sha }}");
   expect(checkouts.get("Checkout broca at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.broca_sha }}");
+  expect(checkouts.get("Checkout broca at reviewed SHA")?.repository).toBe("cortexkit/broca-private");
+  expect(checkouts.get("Checkout broca at reviewed SHA")?.token).toBe("${{ steps.app-token.outputs.token }}");
+  expect(record(steps.find((step) => step.id === "app-token")?.with, "private source token inputs").repositories).toBe("broca-private,callosum");
+  const brocaCheckout = steps.find((step) => step.name === "Checkout broca at reviewed SHA")!;
+  expect(brocaCheckout["continue-on-error"]).toBeUndefined();
+  expect(brocaCheckout.if).toBeUndefined();
+  expect([...checkouts.values()].filter((inputs) => inputs.path === "broca")).toHaveLength(1);
   expect(checkouts.get("Checkout synapse at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.synapse_sha }}");
   expect(checkouts.get("Checkout callosum at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.callosum_sha }}");
   expect(checkouts.get("Checkout commons at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.commons_sha }}");
@@ -480,7 +487,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // token can only reach repositories named in this list. A checkout added without its
   // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "broca,callosum,engram,prefrontal,thalamus,astrocyte",
+    "callosum,engram,prefrontal,thalamus,astrocyte",
   );
   // The scope must equal exactly the checkouts that pass the token, derived rather than
   // transcribed: a tokened checkout missing from the scope fails as "repository not
@@ -491,13 +498,12 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     .map((inputs) => String(inputs.repository).replace(/^cortexkit\//, ""))
     .sort();
   expect(tokenedRepos).toEqual(String(record(appToken?.with, "app-token inputs").repositories).split(",").sort());
-  // These repositories are public (an unauthenticated GET /repos/cortexkit/<name> returns
-  // 200, checked 2026-09-28 against a nonexistent-repo control returning 404), so their
-  // checkouts must NOT carry the token: a token they do not need would keep the App
-  // installation's access to them load-bearing, and that access is being narrowed.
+  // Public checkouts must not carry the App token: an unnecessary token makes them
+  // depend on the App's repository permissions even though GitHub allows public reads.
   for (const publicRepo of [
     "cortexkit/subconscious",
     "cortexkit/commons",
+    "cortexkit/broca",
     "cortexkit/synapse",
     "cortexkit/insula",
     "cortexkit/claustrum",

@@ -83,8 +83,8 @@ jobs:
             e2e-sibling-commit-ledger-${{ github.ref_name }}-
 
       # The harness builds binaries from sibling checkouts and acquires the reviewed AFT release.
-      # subconscious, Broca, Synapse and callosum are private, so the default GITHUB_TOKEN
-      # cannot read them. Mint a short-lived token from the org-installed cortexkit-ci GitHub App
+      # Private siblings cannot be read with the default GITHUB_TOKEN.
+      # Mint a short-lived token from the org-installed cortexkit-ci GitHub App
       # (Contents: read). Public siblings and the AFT release stay outside this installation scope.
       # The list below is the token's whole scope: a repository missing from it fails the checkout
       # with "repository not found", which is indistinguishable from the repository not existing.
@@ -97,7 +97,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: broca,callosum,engram,prefrontal,thalamus,astrocyte
+          repositories: callosum,engram,prefrontal,thalamus,astrocyte
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -134,7 +134,6 @@ jobs:
         with:
           repository: cortexkit/broca
           path: broca
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Checkout Magic Context

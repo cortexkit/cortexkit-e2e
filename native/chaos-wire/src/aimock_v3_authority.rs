@@ -12029,6 +12029,27 @@ fn assert_manifest_member_schema(
     }
 }
 
+fn checkout_origin_matches_pin(pin: &Value, row: &Value, aliases: &Value) -> bool {
+    let Some(repository) = pin.get("repository").and_then(Value::as_str) else {
+        return false;
+    };
+    if row.get("sourceRepository") != pin.get("repository")
+        || row.get("observedGitSha") != pin.get("headSha")
+    {
+        return false;
+    }
+    let Some(origin) = row.get("originUrl").and_then(Value::as_str) else {
+        return false;
+    };
+    // Only the origin may use an alias; the source repository and HEAD must still match the pin.
+    origin == repository
+        || origin == format!("{repository}.git")
+        || aliases
+            .get(repository)
+            .and_then(Value::as_str)
+            .is_some_and(|alias| origin == alias || origin == format!("{alias}.git"))
+}
+
 fn assert_checkout_record_reviewed_vector(value: &Value) -> Result<(), ManifestMemberRejection> {
     const REVIEWED_SOURCE_PINS: &str = include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
@@ -12039,6 +12060,17 @@ fn assert_checkout_record_reviewed_vector(value: &Value) -> Result<(), ManifestM
             ManifestMemberRejectionCode::SemanticValidationFailure,
             Some(ManifestMemberKind::CheckoutRecordSet),
             format!("reviewed source pins cannot be parsed: {error}"),
+        )
+    })?;
+    let aliases: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../chaos/source-fetch-aliases.json"
+    )))
+    .map_err(|error| {
+        manifest_member_rejection(
+            ManifestMemberRejectionCode::SemanticValidationFailure,
+            Some(ManifestMemberKind::CheckoutRecordSet),
+            format!("source fetch aliases cannot be parsed: {error}"),
         )
     })?;
     let rows = value
@@ -12057,11 +12089,9 @@ fn assert_checkout_record_reviewed_vector(value: &Value) -> Result<(), ManifestM
         })?;
     let matches = rows.len() == pins.len()
         && rows.iter().zip(pins).all(|(row, pin)| {
-            let repository = pin.get("repository");
             let head = pin.get("headSha");
             let tag = pin.get("tag");
-            row.get("sourceRepository") == repository
-                && row.get("originUrl") == repository
+            checkout_origin_matches_pin(pin, row, &aliases)
                 && row.get("expectedGitSha") == head
                 && row.get("observedGitSha") == head
                 && match tag {
@@ -41990,6 +42020,81 @@ fn forge(raw: Unverified) -> Epoch { project(raw) }
             "schemaVersion": "chaos.checkout-record/v1",
             "checkouts": checkouts,
         })
+    }
+
+    #[test]
+    fn checkout_origin_alias_typescript_parity() {
+        let vectors: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../tests/chaos/support/checkout-origin-alias-cases.json"
+        )))
+        .expect("shared checkout-origin vectors");
+        let aliases: Value = serde_json::from_str(include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../chaos/source-fetch-aliases.json"
+        )))
+        .expect("tracked fetch alias table");
+        let pin = json!({ "repository": vectors["repository"], "headSha": vectors["headSha"] });
+        for case in vectors["cases"].as_array().expect("shared cases") {
+            let row = json!({
+                "sourceRepository": case.get("sourceRepository").unwrap_or(&vectors["repository"]),
+                "originUrl": case["originUrl"],
+                "observedGitSha": case.get("observedGitSha").unwrap_or(&vectors["headSha"]),
+            });
+            assert_eq!(
+                checkout_origin_matches_pin(&pin, &row, case.get("aliases").unwrap_or(&aliases)),
+                case["accepted"]
+                    .as_bool()
+                    .expect("explicit expected decision"),
+                "{}",
+                case["name"]
+            );
+        }
+    }
+
+    fn broca_checkout_row(value: &mut Value) -> &mut Value {
+        value["checkouts"]
+            .as_array_mut()
+            .unwrap()
+            .iter_mut()
+            .find(|row| row["sourceRepository"] == "https://github.com/cortexkit/broca")
+            .unwrap()
+    }
+
+    fn checkout_with_broca_alias() -> Value {
+        let mut value = manifest_member_test_checkout_value();
+        broca_checkout_row(&mut value)["originUrl"] =
+            json!("https://github.com/cortexkit/broca-private");
+        value
+    }
+
+    #[test]
+    fn checkout_origin_alias_consumer_accepts_reviewed_sha() {
+        assert_checkout_record_reviewed_vector(&checkout_with_broca_alias()).unwrap();
+    }
+
+    #[test]
+    fn checkout_origin_alias_consumer_refuses_unlisted_origin() {
+        let mut value = checkout_with_broca_alias();
+        broca_checkout_row(&mut value)["originUrl"] =
+            json!("https://github.com/cortexkit/unlisted");
+        assert!(assert_checkout_record_reviewed_vector(&value).is_err());
+    }
+
+    #[test]
+    fn checkout_origin_alias_consumer_refuses_different_sha() {
+        let mut value = checkout_with_broca_alias();
+        broca_checkout_row(&mut value)["observedGitSha"] =
+            json!("ffffffffffffffffffffffffffffffffffffffff");
+        assert!(assert_checkout_record_reviewed_vector(&value).is_err());
+    }
+
+    #[test]
+    fn checkout_origin_alias_consumer_refuses_different_source_repository() {
+        let mut value = checkout_with_broca_alias();
+        broca_checkout_row(&mut value)["sourceRepository"] =
+            json!("https://github.com/cortexkit/broca-private");
+        assert!(assert_checkout_record_reviewed_vector(&value).is_err());
     }
 
     fn manifest_member_test_frame(spec: ManifestMemberSpec) -> AccumulatedBootstrapFrame {

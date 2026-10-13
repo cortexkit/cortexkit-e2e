@@ -2,6 +2,7 @@
 import { spawnSync } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { checkoutOriginMatchesPin } from "../src/chaos/checkout-origin-alias.js";
 
 interface CheckoutRecord {
   sourceRepository: string;
@@ -46,7 +47,7 @@ for (const specification of specifications) {
   }
   const observe = (args: string[], label: string): string => { const observed = spawnSync("git", ["-C", checkoutPath, ...args], { encoding: "utf8" }); if (observed.error !== undefined || observed.status !== 0) throw new Error(`cannot observe checkout ${label} for ${sourceRepository}`); return observed.stdout.trim(); };
   const originUrl = observe(["remote", "get-url", "origin"], "origin");
-  if (originUrl !== sourceRepository && originUrl !== `${sourceRepository}.git`) throw new Error(`checkout origin mismatch for ${sourceRepository}`);
+  if (!checkoutOriginMatchesPin(sourceRepository, expectedGitSha, { sourceRepository, originUrl, observedGitSha })) throw new Error(`checkout origin mismatch for ${sourceRepository}`);
   const symbolic = spawnSync("git", ["-C", checkoutPath, "symbolic-ref", "-q", "HEAD"], { encoding: "utf8" });
   if (symbolic.status === 0) throw new Error(`checkout HEAD is not detached for ${sourceRepository}`);
   const headTreeSha = observe(["rev-parse", "HEAD^{tree}"], "HEAD tree");
