@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { aftBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin } from "../src/bin.js";
+import { aftBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -18,7 +18,7 @@ const overrides = [
   "CALLOSUM_BIN",
 ] as const;
 const originalEnvironment = new Map(overrides.map((name) => [name, process.env[name]]));
-const originalCacheHome = process.env.XDG_CACHE_HOME;
+const originalTmpDir = process.env.TMPDIR;
 
 afterEach(() => {
   for (const name of overrides) {
@@ -26,22 +26,46 @@ afterEach(() => {
     if (original === undefined) delete process.env[name];
     else process.env[name] = original;
   }
-  if (originalCacheHome === undefined) delete process.env.XDG_CACHE_HOME;
-  else process.env.XDG_CACHE_HOME = originalCacheHome;
+  if (originalTmpDir === undefined) delete process.env.TMPDIR;
+  else process.env.TMPDIR = originalTmpDir;
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
 /**
- * Point the pin cache at a scratch directory. Without this the tests would write
- * into the developer's real cache, and the entry-count assertions below would be
- * measured against whatever a previous suite run left there.
+ * Point the pin cache at a scratch directory outside macOS's /var/folders. Without
+ * this the tests would write into a shared cache, and entry-count assertions could
+ * include snapshots left by another suite run.
  */
 function isolatedCache(): string {
-  const root = mkdtempSync(join(tmpdir(), "cke2e-pin-cache-"));
+  const root = mkdtempSync(join("/tmp", "cke2e-pin-cache-"));
   roots.push(root);
-  process.env.XDG_CACHE_HOME = root;
+  process.env.TMPDIR = root;
   return root;
 }
+
+test("an absolute TMPDIR outside /var/folders roots the staged executable cache under TMPDIR", () => {
+  const tempDir = isolatedCache();
+  expect(pinCacheRoot()).toBe(join(tempDir, "cortexkit-e2e-exec"));
+});
+
+test("written and canonical /var/folders paths fall back to /tmp", () => {
+  expect(pinCacheRootFromPaths("/var/folders/worker/T", "/tmp/worker/T"))
+    .toBe("/tmp/cortexkit-e2e-exec");
+  expect(pinCacheRootFromPaths("/tmp/worker/T", "/private/var/folders/worker/T"))
+    .toBe("/tmp/cortexkit-e2e-exec");
+  expect(pinCacheRootFromPaths("/private/var/folders/worker/T", "/private/var/folders/worker/T"))
+    .toBe("/tmp/cortexkit-e2e-exec");
+});
+
+test("a relative TMPDIR falls back to /tmp", () => {
+  process.env.TMPDIR = "relative-temp-dir";
+  expect(pinCacheRoot()).toBe("/tmp/cortexkit-e2e-exec");
+});
+
+test("an unset TMPDIR falls back to /tmp", () => {
+  delete process.env.TMPDIR;
+  expect(pinCacheRoot()).toBe("/tmp/cortexkit-e2e-exec");
+});
 
 function executableAt(path: string, body: string): string {
   mkdirSync(dirname(path), { recursive: true });
@@ -101,6 +125,8 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
 
   for (const [snapshot, source, expectedName] of resolved) {
     expect(snapshot).not.toBe(source);
+    // The content-and-permission digest is the full directory name, not a truncated prefix.
+    expect(basename(dirname(snapshot))).toMatch(/^[a-f0-9]{64}$/);
     // Fleet naming rule: only placed production binaries run under a `ck-` name.
     expect(basename(snapshot)).not.toMatch(/^ck-/);
     expect(basename(snapshot)).toBe(expectedName);
@@ -136,7 +162,7 @@ test("identical bytes from different source paths resolve to one shared inode", 
   // The inode is the operative claim, not the path: macOS assesses per inode, so
   // two equal paths backed by different inodes would still pay the cost twice.
   expect(statSync(second).ino).toBe(statSync(first).ino);
-  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(1);
+  expect(readdirSync(join(cache, "cortexkit-e2e-exec"))).toHaveLength(1);
 });
 
 // Regression for a defect the rig-teardown suite caught: keying the cache on
@@ -162,7 +188,7 @@ test("identical bytes with different permissions never share a snapshot", () => 
   expect(pinnedInert).not.toBe(runnable);
   expect(statSync(runnable).mode & 0o777).toBe(0o755);
   expect(statSync(pinnedInert).mode & 0o777).toBe(0o644);
-  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(2);
+  expect(readdirSync(join(cache, "cortexkit-e2e-exec"))).toHaveLength(2);
 });
 
 test("different bytes never share a snapshot", () => {
@@ -178,7 +204,7 @@ test("different bytes never share a snapshot", () => {
   expect(after).not.toBe(before);
   expect(readFileSync(after, "utf8")).toContain("new");
   expect(readFileSync(before, "utf8")).toContain("old");
-  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(2);
+  expect(readdirSync(join(cache, "cortexkit-e2e-exec"))).toHaveLength(2);
 });
 
 // The sweep is the half of the cache that stops it becoming the leak it replaced:
@@ -186,7 +212,7 @@ test("different bytes never share a snapshot", () => {
 // directions matter, and the second is the one a naive sweep gets wrong.
 test("the sweep removes stale entries and keeps recent ones", () => {
   const cache = isolatedCache();
-  const pinRoot = join(cache, "cortexkit", "cke2e-pinned");
+  const pinRoot = join(cache, "cortexkit-e2e-exec");
   const stale = join(pinRoot, "0000000000000000");
   const fresh = join(pinRoot, "1111111111111111");
   executableAt(join(stale, "ck-subc"), "#!/bin/sh\nexit 0\n");
@@ -202,7 +228,7 @@ test("the sweep removes stale entries and keeps recent ones", () => {
 
 test("the sweep leaves a just-created empty entry alone", () => {
   const cache = isolatedCache();
-  const pinRoot = join(cache, "cortexkit", "cke2e-pinned");
+  const pinRoot = join(cache, "cortexkit-e2e-exec");
   // Exactly the state another process is in between mkdir and the copy landing.
   // Sweeping on emptiness alone would delete a live pin out from under it, turning
   // routine tidy-up into a test failure -- so the sweep falls back to directory age.
@@ -229,7 +255,7 @@ test("pinning leaves no staging files behind", () => {
   expect(entries.filter((entry) => entry.startsWith(".staging-"))).toHaveLength(0);
   expect(entries).toEqual(["ckdev-subc"]);
   expect(lstatSync(pinnedPath).nlink).toBe(1);
-  expect(readdirSync(join(cache, "cortexkit", "cke2e-pinned"))).toHaveLength(1);
+  expect(readdirSync(join(cache, "cortexkit-e2e-exec"))).toHaveLength(1);
 });
 
 // Locally the suite prefers binaries the fleet has already placed, because each freshly

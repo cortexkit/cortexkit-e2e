@@ -9,17 +9,11 @@
 // still test the current build — just never a half-written one. Environment
 // overrides let CI pin every binary explicitly.
 //
-// The snapshot is CONTENT-ADDRESSED and lives in the user cache rather than a
-// per-process temp dir, for two measured reasons:
-//
-//  1. macOS assesses a binary on the FIRST exec of each new inode. Measured on
-//     the 57MB callosum module: first exec of a fresh copy 1179ms, second exec of
-//     the same inode 11ms, another fresh copy 1031ms. The old per-process temp dir
-//     minted a new inode in every test process, so the suite paid that penalty
-//     dozens of times per run and it was the direct cause of intermittent timeouts
-//     (a rig start execs several binaries against a 5s hook budget).
-//  2. The old temp dirs were never removed. 146 of them, 434 binaries and 18.3 GB
-//     had accumulated over two days on a volume at 99% capacity.
+// The snapshot is CONTENT-ADDRESSED and lives under the task's TMPDIR (or /tmp
+// when TMPDIR is unsafe), so separate test processes in one task reuse the same
+// inode. Worker shells cannot write to the user's cache, and macOS's /var/folders
+// temp area can stall code signing and fresh executable launches, so it is never
+// used for staged test binaries.
 //
 // Hashing is NOT free — sha256 of that binary is ~120ms against ~15ms to copy it,
 // so this is 8x more expensive per call in isolation. It wins only because a cache
@@ -34,6 +28,7 @@ import {
   linkSync,
   mkdirSync,
   readdirSync,
+  realpathSync,
   readFileSync,
   rmSync,
   statSync,
@@ -41,7 +36,7 @@ import {
   utimesSync,
 } from "node:fs";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { isAbsolute, join, relative, resolve, sep } from "node:path";
 
 const DEFAULT_AFT = join(homedir(), "Work/Projects/CortexKit/aft/target/debug/aft");
 const SUBCONSCIOUS_TARGET = join(homedir(), "Work/Projects/CortexKit/subconscious/target/debug");
@@ -131,18 +126,45 @@ function siblingDefault(sourcePath: string, publishedName: string): string {
 }
 
 /**
- * Root of the shared snapshot cache. Under XDG_CACHE_HOME so a test that wants an
- * isolated cache can redirect it, and so it survives across processes -- which is
- * the entire point: a second test process must REUSE the first one's inode rather
- * than minting its own.
- *
- * Note this reads process.env at call time. Rig sets XDG_CACHE_HOME on the env
- * object it passes to spawned CHILDREN (src/rig.ts), never on its own process, so
- * the root does not move under a running suite.
+ * Root for staged test executables. Use an absolute, canonicalizable TMPDIR unless
+ * either its written or real path is under macOS's /var/folders temp tree. That
+ * system temp area can stall code signing and fresh executable launches; workers
+ * also cannot write to the user's cache, so unsafe or missing TMPDIRs use /tmp.
  */
+const PIN_CACHE_ROOT_NAME = "cortexkit-e2e-exec";
+const UNSAFE_TEMP_ROOTS = ["/var/folders", "/private/var/folders"];
+
+function isWithinPath(candidate: string, root: string): boolean {
+  const fromRoot = relative(root, candidate);
+  return fromRoot === "" || (fromRoot !== ".." && !fromRoot.startsWith(`..${sep}`) && !isAbsolute(fromRoot));
+}
+
+function isUnsafeMacTempPath(candidate: string): boolean {
+  return UNSAFE_TEMP_ROOTS.some((root) => isWithinPath(candidate, root));
+}
+
+/**
+ * Resolve a staged-binary root from TMPDIR and its canonical path. Kept separate
+ * so the path-selection rule can be tested with both spellings of macOS temp paths.
+ */
+export function pinCacheRootFromPaths(tempDir: string | undefined, canonicalTempDir: string | undefined): string {
+  const fallback = join("/tmp", PIN_CACHE_ROOT_NAME);
+  if (tempDir === undefined || !isAbsolute(tempDir) || canonicalTempDir === undefined) return fallback;
+
+  const configured = resolve(tempDir);
+  const canonical = resolve(canonicalTempDir);
+  if (isUnsafeMacTempPath(configured) || isUnsafeMacTempPath(canonical)) return fallback;
+  return join(configured, PIN_CACHE_ROOT_NAME);
+}
+
 export function pinCacheRoot(): string {
-  const base = process.env.XDG_CACHE_HOME ?? join(homedir(), ".cache");
-  return join(base, "cortexkit", "cke2e-pinned");
+  const tempDir = process.env.TMPDIR;
+  if (tempDir === undefined || !isAbsolute(tempDir)) return join("/tmp", PIN_CACHE_ROOT_NAME);
+  try {
+    return pinCacheRootFromPaths(tempDir, realpathSync(tempDir));
+  } catch {
+    return join("/tmp", PIN_CACHE_ROOT_NAME);
+  }
 }
 
 /** Process-local memo, so repeated calls in one process skip even the hash. */
@@ -250,7 +272,7 @@ function pin(src: string, name: string): string {
   const digest = createHash("sha256").update(readFileSync(source)).update(`\0${permissions.toString(8)}`).digest("hex");
   const root = pinCacheRoot();
   sweepPinCacheOnce(root);
-  const destinationDir = join(root, digest.slice(0, 16));
+  const destinationDir = join(root, digest);
   const destination = join(destinationDir, devExecutableName(name));
 
   if (existsSync(destination)) {
