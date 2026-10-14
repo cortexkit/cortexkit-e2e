@@ -127,6 +127,38 @@ test("the foundation job checks authority reachability after the crate is built"
   expect(probeIndex).toBeGreaterThan(cargoTestIndex);
 });
 
+// .cortexkit/ is git-ignored, and `git add -f` can still put a file from it into the index. The
+// step that refuses that is the only check that sees it, so a deleted or emptied step would leave
+// every run green. This pins the step by name and runs its script against two fixture
+// repositories: one with nothing tracked under .cortexkit, which must pass, and one with a
+// force-added file, which must fail and name the file.
+test("the foundation job refuses tracked files under the ignored .cortexkit directory", () => {
+  const foundation = workflow(join(import.meta.dir, "../../.github/workflows/chaos-foundation.yml"));
+  const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
+  const steps = validation.steps as Array<Record<string, unknown>>;
+  const guard = steps.find((step) => step.name === "Refuse tracked files under .cortexkit");
+  expect(guard, "the .cortexkit tracking guard step must exist").toBeDefined();
+  expect(guard!.if, "the .cortexkit tracking guard must run unconditionally").toBeUndefined();
+  const script = String(guard!.run ?? "");
+  expect(script).toContain("git ls-files -ci --exclude-standard -- .cortexkit");
+
+  const root = mkdtempSync(join(tmpdir(), "cortexkit-tracking-guard-"));
+  roots.push(root);
+  expect(git(root, "init", "--quiet").exitCode).toBe(0);
+  writeFileSync(join(root, ".gitignore"), ".cortexkit/\n");
+  mkdirSync(join(root, ".cortexkit"));
+  writeFileSync(join(root, ".cortexkit", "notes.md"), "internal\n");
+  expect(git(root, "add", ".gitignore").exitCode).toBe(0);
+
+  const clean = Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env: process.env });
+  expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+
+  expect(git(root, "add", "-f", ".cortexkit/notes.md").exitCode).toBe(0);
+  const tracked = Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env: process.env });
+  expect(tracked.exitCode).not.toBe(0);
+  expect(tracked.stderr.toString()).toContain(".cortexkit/notes.md");
+});
+
 const ledgerShaA = "a".repeat(40);
 const ledgerShaB = "b".repeat(40);
 const ledgerCommitDate = "2026-08-01T00:00:00Z";
@@ -1207,7 +1239,7 @@ test("Synapse fixture caches include the pinned generation GGUF and two sidecars
 // dependency, including a crate taken by `path =` from another repository. When that repository
 // bumps the crate's version, the committed lock no longer matches the manifest it resolves, and
 // every `--locked` build fails with no change in this repository. The fleet hit this repeatedly;
-// docs/fleet-lock-wave-journal.md records the waves.
+// The waves are recorded outside git, in .cortexkit/internal-docs/ledgers/fleet-lock-wave-journal.md.
 // The fleet takes sibling crates from crates.io, or as a git dependency pinned to a full commit,
 // never by path. The Rust workspace here has never had a path dependency; these checks keep it
 // from drifting into one, `[patch]` tables included.

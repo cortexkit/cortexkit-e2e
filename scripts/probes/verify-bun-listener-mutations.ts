@@ -3,9 +3,10 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-// Guard-deletion matrix for the Bun listener campaign (docs/chaos-bun-listener-campaign-spec.md,
-// "Acceptance > Slice 3"). Each row breaks one guard, runs its named Rust test, and restores the
-// source byte-for-byte. Rows that mutate the TypeScript listener recompile
+// Guard-deletion matrix for the Bun listener campaign (the campaign spec, kept outside git at
+// .cortexkit/internal-docs/designs/chaos-bun-listener-campaign-spec.md, "Acceptance > Slice 3").
+// Each row breaks one guard, runs its named Rust test, and restores the source byte-for-byte.
+// Rows that mutate the TypeScript listener recompile
 // /usr/local/bin/chaos-aimock-listener before the named test and again after the restore, because
 // the harness runs the compiled binary. Run in a Linux container as root, from the repository
 // root: the harness rows spawn the listener as UID 65531 and bind ports 8080/7445.

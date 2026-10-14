@@ -1,0 +1,107 @@
+# Cross-module suite
+
+The cross-module suite proves that CortexKit's released components work together through the
+real production path:
+
+```
+consumer -> ck-subc daemon (loopback TCP, authenticated) -> supervised module -> LLM (aimock)
+```
+
+Each product repository's own integration tests stop at a stub module. This suite runs the real
+daemon, the real modules and a real consumer together, from built binaries.
+
+## 1. Topology
+
+The suite orchestrates built binaries, never source path dependencies. A product repository can
+therefore test itself without building any other product, and the cost of building them together
+lives here.
+
+- `src/rig.ts` boots one `ck-subc` daemon per rig in an isolated XDG home. The daemon spawns and
+  supervises each configured module from `subc.jsonc`, appends `--subc <connection-file>` and
+  injects `SUBC_MODULE_ID`, exactly as production does. Tests start a rig with `Rig.start`.
+- AFT runs as a supervised module (`tests/aft-contract.test.ts`).
+- The consumer in the agentic-loop test is Broca's `broca-run` binary, pointed at the daemon with
+  `--subc` (`tests/m2-agentic-loop.test.ts`). The ship gate runs Broca as a supervised module
+  (`ck-broca`) driven by two or more session clients over the wire
+  (`tests/module-ship-gate.test.ts`). In both, the model's tool calls reach real AFT through the
+  daemon.
+- Every other sibling module has a contract test named `tests/<module>-contract.test.ts` covering
+  what the module owes the daemon: spawn, registration identity and its management surface.
+
+## 2. LLM driver
+
+The LLM is not under test; it exists to drive tool calls deterministically. `src/aimock-server.ts`
+and `src/aimock-module.ts` run `@copilotkit/aimock` (a pinned dev dependency) as a local server
+speaking the OpenAI Chat Completions shape, and the consumer's provider `base_url` points at it.
+
+Replies are scripted, not recorded. aimock matches each request on its own, so the scripts key on
+request content: whether the request already carries a tool result (`hasToolResult`), and, for the
+multi-turn script, a marker in the user message. Match order matters; the first matching rule wins.
+
+## 3. Rules every test keeps
+
+1. **A timeout is never a completion.** A test asserts on turns that were actually served, never
+   on a session exiting or a timeout. `tests/m2-agentic-loop.test.ts` checks the consumer's `step_finished`
+   events against aimock's journal of served requests (`servedChatTurns()`), so a hung loop that
+   times out cannot read as finished.
+2. **A missing binary fails in CI.** `requiredBinsAvailable` in `tests/helpers/required-bins.ts`
+   skips a suite with a warning when its binaries are absent, and throws when
+   `CKE2E_REQUIRE_BINS` is set. CI sets it, so a build regression that removes a binary turns the
+   run red instead of shrinking it.
+3. **No supervised identity leaks into a spawned process.** The harness may itself run under a
+   supervised module. `tests/setup.ts`, preloaded by `bunfig.toml`, removes `SUBC_MODULE_ID`,
+   `SUBC_LAUNCH_NONCE` and `SUBC_LAUNCH_NONCE_FD` from `process.env` with
+   `stripSupervisedIdentity` (`src/supervised-identity.ts`) before any test runs. `tests/supervised-identity.test.ts` ("no source file strips a
+   SUBC_ identity variable by hand") fails on any hand-written copy of that list.
+4. **Ambient git configuration does not reach fixtures.** `tests/setup.ts` applies
+   `stripAmbientGitConfig` (`src/ambient-git-config.ts`) to `process.env`. `Bun.spawn` and
+   `Bun.spawnSync` without an `env` option pass the environment the process started with, so a
+   test that runs git through them passes `env: process.env`.
+5. **Retryable route refusals come from the client library.** `src/route.ts` retries the
+   `route.open` refusals that `isRetryableRouteOpenCode` from `@cortexkit/subc-client` names,
+   rather than keeping its own list.
+
+## 4. Where binaries come from
+
+`src/bin.ts` resolves each binary in this order:
+
+1. An explicit `*_BIN` variable (`SUBC_CORE_BIN`, `AFT_BIN`, `BROCA_RUN_BIN` and the others listed
+   in the "Cross-module E2E suite" step of `.github/workflows/e2e.yml`). CI sets every one.
+2. Otherwise `CKE2E_BIN_SOURCE` chooses:
+   - unset: the placed binary in `~/.local/share/cortexkit/bin` if it exists, else the sibling
+     build;
+   - `published`: the placed binary only;
+   - `source`: the sibling build under `~/Work/Projects/CortexKit/<repo>/target/debug` (Synapse
+     uses `target/release`);
+   - any other value throws.
+
+The suite copies each resolved binary to a content-addressed snapshot once per build and spawns
+the copy, so a sibling rebuilding mid-run cannot hand the suite a half-written file
+(`tests/bin-pinning.test.ts`).
+
+Snapshots live under `$TMPDIR/cortexkit-e2e-exec/<sha256>/` when `TMPDIR` is absolute and its
+canonical path is outside `/private/var/folders`, and under `/tmp/cortexkit-e2e-exec/<sha256>/`
+otherwise. Both the written and the canonical path are checked, because `/var` aliases
+`/private/var`. A worker's shell may write its task temp directory but not the user's cache, and
+macOS can stall code signing or delay a first execution under `/var/folders`. Separate test
+processes in one task reuse the same snapshot, so macOS assesses each binary once.
+
+## 5. Running it
+
+The suite needs the sibling binaries built or placed, and Docker for the image-build tests.
+
+```sh
+bun install --frozen-lockfile
+CKE2E_REQUIRE_BINS=1 bun run test
+```
+
+Add `CKE2E_BIN_SOURCE=source` to test unreleased sibling builds, or set individual `*_BIN`
+variables to point at specific files. `bun run test` runs `scripts/run-cross-module-bun-tests.ts`,
+which discovers every `*.test.ts` under `tests/` and runs each file in its own Bun process. A file
+under `tests/` that declares tests without the `.test.ts` suffix fails the run.
+
+In CI, the "Cross-module E2E" job in `.github/workflows/e2e.yml` checks every sibling out at its
+default branch, builds it with `--locked`, acquires the reviewed AFT release with
+`bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin`, and runs
+`bun run test` with `CKE2E_REQUIRE_BINS=1` and `CKE2E_REQUIRE_DOCKER=1`. Private siblings are
+checked out with a short-lived, read-only GitHub App token minted in the same job.

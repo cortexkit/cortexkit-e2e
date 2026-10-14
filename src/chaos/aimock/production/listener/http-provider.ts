@@ -10,8 +10,9 @@
 // Request/Headers/Response types normalize, merge and add headers, and the
 // listener must control every byte it accepts and emits.
 //
-// The full rejection table, with the status each rule answers, is in
-// docs/chaos-bun-listener-campaign-spec.md, section C-HTTP.
+// The full rejection table, with the status each rule answers, is in the
+// campaign spec, section C-HTTP. That spec is kept outside git, at
+// .cortexkit/internal-docs/designs/chaos-bun-listener-campaign-spec.md.
 
 import { createHash } from "node:crypto";
 
