@@ -1239,7 +1239,7 @@ test("Synapse fixture caches include the pinned generation GGUF and two sidecars
 // dependency, including a crate taken by `path =` from another repository. When that repository
 // bumps the crate's version, the committed lock no longer matches the manifest it resolves, and
 // every `--locked` build fails with no change in this repository. The fleet hit this repeatedly;
-// The waves are recorded outside git, in .cortexkit/internal-docs/ledgers/fleet-lock-wave-journal.md.
+// the waves are recorded outside git, in .cortexkit/internal-docs/ledgers/fleet-lock-wave-journal.md.
 // The fleet takes sibling crates from crates.io, or as a git dependency pinned to a full commit,
 // never by path. The Rust workspace here has never had a path dependency; these checks keep it
 // from drifting into one, `[patch]` tables included.

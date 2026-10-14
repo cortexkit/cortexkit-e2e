@@ -66,7 +66,8 @@ weakening a pinned step fails a named test there.
 ### 2.1 The bootstrap-v2 normative set is hashed
 
 `docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json` pins these files by SHA-256,
-and the verifier and generator carry the same digests as constants:
+and `scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts` and
+`scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts` carry the same digests as constants:
 
 - every file in `docs/chaos-aimock-bootstrap-v2-normative/`;
 - the normative sources in `docs/`: `chaos-aimock-bootstrap-v2-regate.md` and the action-kind,
@@ -74,13 +75,15 @@ and the verifier and generator carry the same digests as constants:
 - `Cargo.lock` and `bun.lock`.
 
 `docs/chaos-aimock-bootstrap-v2-implementation-authorization.md` and `package.json` are required
-static inputs of the generator, and the contract-foundation manifest records their hashes.
+static inputs of the generator, and `fixtures/chaos-wire/bootstrap-v2-contract-foundation-manifest.json`
+records their hashes.
 
-Editing, moving or reformatting any of these is a normative amendment, not a docs change, and
-needs its own authorization. A lockfile change counts: it moves `cargoLockSha256` or
+Editing, moving or reformatting any of these is a normative amendment, not a docs change. It needs
+an explicit ruling from the owner of the normative set, identified by its decision ID (the `pm_...`
+IDs the normative README cites). A lockfile change counts: it moves `cargoLockSha256` or
 `bunLockSha256`.
 
-An authorized repin goes in one commit:
+A repin that has such a ruling goes in one commit:
 
 1. Make the authorized change to the pinned file.
 2. Update its digest in the normative index and the matching constant in
@@ -92,8 +95,8 @@ An authorized repin goes in one commit:
 5. Run the verifier and the generator with `--check`. Before staging, run
    `bun scripts/probes/repin-diff-audit.ts`: it reads the unstaged diff, derives each old and new
    digest itself, and reports any changed line that is not a moved digest.
-6. In the commit message, name the authorization, the file delta, and every pin that moved, old to
-   new.
+6. In the commit message, name the ruling's decision ID, the file delta, and every pin that moved,
+   old to new.
 
 Generated files are never edited by hand. `--check` fails on any byte that differs from what the
 generator would write.
@@ -104,7 +107,8 @@ generator would write.
 at one candidate commit. It stays byte-identical, tracked and at its path, and so do the files it
 names by path. When an artifact it measured changes later, add a dated entry to
 `docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence-addenda.md`: the artifact, the commit,
-the hash the evidence records, what changed, and why the evidence still holds for its commit.
+the hash the evidence records, what changed, and why the evidence's claim, which is about the
+candidate commit only, is still true.
 
 ### 2.3 Some docs are read by code
 

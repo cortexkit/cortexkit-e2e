@@ -37,7 +37,7 @@ then `cargo metadata --locked`, `cargo fmt --check`, `cargo clippy` with `-D war
 `cargo test --locked --workspace` and the v3 corpus test. Some foundation tests run only on
 Linux.
 
-The cross-module suite needs the sibling binaries, either placed in
+The cross-module suite needs the sibling binaries, either released and installed in
 `~/.local/share/cortexkit/bin` or built in sibling checkouts under `~/Work/Projects/CortexKit/`:
 
 ```sh
@@ -46,8 +46,8 @@ CKE2E_BIN_SOURCE=source CKE2E_REQUIRE_BINS=1 bun run test
 ```
 
 `CKE2E_BIN_SOURCE` chooses where a binary comes from when its `*_BIN` variable is unset:
-`published` uses the placed binary, `source` uses the sibling build, and unset prefers the placed
-binary when one exists. `CKE2E_REQUIRE_BINS=1` turns a missing binary into a failure instead of a
+`published` uses the installed released binary, `source` uses the sibling build, and unset prefers
+the released binary when one is installed. `CKE2E_REQUIRE_BINS=1` turns a missing binary into a failure instead of a
 skip.
 
 Mutations need the pinned `ckdev-mutate` (install command in
@@ -68,7 +68,9 @@ ckdev-mutate run --diff origin/master --report mutation-reports/diff.json
   implements and cites by line.
 - [docs/mutation-catalogue.md](docs/mutation-catalogue.md): operating the mutation catalogue.
 - [docs/chaos-aimock-bootstrap-v2-normative/](docs/chaos-aimock-bootstrap-v2-normative/README.md):
-  the hashed bootstrap-v2 normative inputs, with the regate design and its amendments in `docs/`.
+  the hashed bootstrap-v2 normative inputs. The bootstrap-v2 design they derive from is
+  `docs/chaos-aimock-bootstrap-v2-regate.md`, amended by the
+  `chaos-aimock-bootstrap-v2-*` documents beside it.
 - [docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence.md](docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence.md)
   and its [addenda](docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence-addenda.md): the
   sealed contract-foundation evidence.

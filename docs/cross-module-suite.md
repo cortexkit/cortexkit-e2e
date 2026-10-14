@@ -19,7 +19,8 @@ lives here.
 - `src/rig.ts` boots one `ck-subc` daemon per rig in an isolated XDG home. The daemon spawns and
   supervises each configured module from `subc.jsonc`, appends `--subc <connection-file>` and
   injects `SUBC_MODULE_ID`, exactly as production does. Tests start a rig with `Rig.start`.
-- AFT runs as a supervised module (`tests/aft-contract.test.ts`).
+- AFT, the agents' file and shell tool provider, runs as a supervised module
+  (`tests/aft-contract.test.ts`).
 - The consumer in the agentic-loop test is Broca's `broca-run` binary, pointed at the daemon with
   `--subc` (`tests/m2-agentic-loop.test.ts`). The ship gate runs Broca as a supervised module
   (`ck-broca`) driven by two or more session clients over the wire
@@ -32,11 +33,11 @@ lives here.
 
 The LLM is not under test; it exists to drive tool calls deterministically. `src/aimock-server.ts`
 and `src/aimock-module.ts` run `@copilotkit/aimock` (a pinned dev dependency) as a local server
-speaking the OpenAI Chat Completions shape, and the consumer's provider `base_url` points at it.
+speaking the OpenAI Chat Completions shape, and Broca's provider `base_url` points at it.
 
 Replies are scripted, not recorded. aimock matches each request on its own, so the scripts key on
 request content: whether the request already carries a tool result (`hasToolResult`), and, for the
-multi-turn script, a marker in the user message. Match order matters; the first matching rule wins.
+multi-turn script, a distinct marker in each episode's user prompt. Match order matters; the first matching rule wins.
 
 ## 3. Rules every test keeps
 
@@ -63,14 +64,14 @@ multi-turn script, a marker in the user message. Match order matters; the first 
 
 ## 4. Where binaries come from
 
-`src/bin.ts` resolves each binary in this order:
+`src/bin.ts` resolves each binary the suite spawns in this order:
 
 1. An explicit `*_BIN` variable (`SUBC_CORE_BIN`, `AFT_BIN`, `BROCA_RUN_BIN` and the others listed
    in the "Cross-module E2E suite" step of `.github/workflows/e2e.yml`). CI sets every one.
 2. Otherwise `CKE2E_BIN_SOURCE` chooses:
-   - unset: the placed binary in `~/.local/share/cortexkit/bin` if it exists, else the sibling
-     build;
-   - `published`: the placed binary only;
+   - unset: the released binary the fleet installs in `~/.local/share/cortexkit/bin` if it
+     exists, else the sibling build;
+   - `published`: the installed released binary only;
    - `source`: the sibling build under `~/Work/Projects/CortexKit/<repo>/target/debug` (Synapse
      uses `target/release`);
    - any other value throws.
@@ -88,7 +89,8 @@ processes in one task reuse the same snapshot, so macOS assesses each binary onc
 
 ## 5. Running it
 
-The suite needs the sibling binaries built or placed, and Docker for the image-build tests.
+The suite needs the sibling binaries, built or released and installed, and Docker for the
+image-build tests.
 
 ```sh
 bun install --frozen-lockfile
@@ -101,7 +103,7 @@ which discovers every `*.test.ts` under `tests/` and runs each file in its own B
 under `tests/` that declares tests without the `.test.ts` suffix fails the run.
 
 In CI, the "Cross-module E2E" job in `.github/workflows/e2e.yml` checks every sibling out at its
-default branch, builds it with `--locked`, acquires the reviewed AFT release with
+default branch, builds it with `--locked`, acquires the AFT release pinned in `chaos/aft-release-pin.json` with
 `bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin`, and runs
 `bun run test` with `CKE2E_REQUIRE_BINS=1` and `CKE2E_REQUIRE_DOCKER=1`. Private siblings are
 checked out with a short-lived, read-only GitHub App token minted in the same job.
