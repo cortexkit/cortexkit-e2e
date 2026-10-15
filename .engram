@@ -1,0 +1,15 @@
+# Files git doesn't hold that engram backs up nightly (one repo-relative path per line).
+# Internal documents: history, ledgers, audits and designs moved out of docs/.
+.cortexkit/internal-docs/
+# Head working records: worker briefs, spec drafts, rulings, reviews and reports.
+.cortexkit/alfonso/prompts/
+.cortexkit/alfonso/drafts/
+.cortexkit/alfonso/specs/
+.cortexkit/alfonso/rulings/
+.cortexkit/alfonso/review/
+.cortexkit/alfonso/reports/
+# Preserved patches of unfinished or salvaged work.
+.cortexkit/alfonso/salvage-post-readiness-loop.patch
+.cortexkit/alfonso/salvage-probe-contract.patch
+.cortexkit/alfonso/salvage-r1-replacement.patch
+.cortexkit/alfonso/f2b-wip-parser-and-amendment.patch
