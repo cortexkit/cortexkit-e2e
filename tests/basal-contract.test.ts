@@ -59,6 +59,11 @@ describe.if(available)("Basal module contract", () => {
     hostBefore = storeSnapshot(hostStore);
     rig = await Rig.start({
       tag: "basal-contract",
+      // reserved: true matches production, but this suite doesn't prove it. The reservation
+      // only sets the principal on basal's outbound routes, and every outbound route needs
+      // core (an install goes through core, and live runs need the reserved operator caller),
+      // so no basal op answers differently without it. basal's own rig suite (crates/basal-rig,
+      // on the full stack with real core and Broca) asserts the reserved:basal sender.
       modules: [{ moduleId: "basal", program: BASAL_BIN, args: [], reserved: true }],
       beforeStart(paths) {
         dataHome = paths.dataHome;
