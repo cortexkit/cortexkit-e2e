@@ -57,6 +57,7 @@ const CALLOSUM_TARGET = join(homedir(), "Work/Projects/CortexKit/callosum/target
 const ENGRAM_TARGET = join(homedir(), "Work/Projects/CortexKit/engram/target/debug");
 const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/debug");
 const ASTROCYTE_TARGET = join(homedir(), "Work/Projects/CortexKit/astrocyte/target/debug");
+const BASAL_TARGET = join(homedir(), "Work/Projects/CortexKit/basal/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
@@ -67,6 +68,8 @@ const DEFAULT_CALLOSUM = join(CALLOSUM_TARGET, "ck-callosum");
 const DEFAULT_ENGRAM = join(ENGRAM_TARGET, "ck-engram");
 const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
 const DEFAULT_ASTROCYTE = join(ASTROCYTE_TARGET, "ck-astrocyte");
+const DEFAULT_BASAL = join(BASAL_TARGET, "ck-basal");
+const DEFAULT_BASAL_WORKER = join(BASAL_TARGET, "ck-basal-worker");
 const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
 const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
@@ -169,6 +172,7 @@ export function pinCacheRoot(): string {
 
 /** Process-local memo, so repeated calls in one process skip even the hash. */
 const pinned = new Map<string, string>();
+const pinnedPairs = new Map<string, readonly [string, string]>();
 
 /**
  * How long an unused cache entry survives. A cached inode is only valuable while
@@ -275,6 +279,12 @@ function pin(src: string, name: string): string {
   const destinationDir = join(root, digest);
   const destination = join(destinationDir, devExecutableName(name));
 
+  publishSnapshot(source, destination);
+  pinned.set(key, destination);
+  return destination;
+}
+
+function publishSnapshot(source: string, destination: string): void {
   if (existsSync(destination)) {
     // Cache hit: this inode has been executed before, so it is already assessed.
     // Touch it so the sweep below can distinguish live entries from abandoned ones.
@@ -285,10 +295,10 @@ function pin(src: string, name: string): string {
       // A read-only or full cache must not fail a test run; a stale mtime only
       // risks the entry being swept early, which costs one re-copy.
     }
-    pinned.set(key, destination);
-    return destination;
+    return;
   }
 
+  const destinationDir = resolve(destination, "..");
   mkdirSync(destinationDir, { recursive: true });
   const staging = join(destinationDir, `.staging-${process.pid}-${createHash("sha256").update(`${process.pid}${Date.now()}${Math.random()}`).digest("hex").slice(0, 16)}`);
   try {
@@ -314,9 +324,51 @@ function pin(src: string, name: string): string {
       // sees the `.staging-` prefix, and treats the entry as unpublished meanwhile.
     }
   }
+}
 
-  pinned.set(key, destination);
-  return destination;
+/** Keep executable-relative companions together without mixing builds in the cache. */
+function pinWithCompanion(src: string, companion: string, name: string): readonly [string, string] {
+  if (!existsSync(src) || !existsSync(companion)) return [src, companion];
+  const sources = [resolve(src), resolve(companion)] as const;
+  const names = [devExecutableName(name), devExecutableName(`${name}-worker`)] as const;
+  const key = JSON.stringify([name, ...sources]);
+  const memo = pinnedPairs.get(key);
+  if (memo !== undefined && memo.every((path) => existsSync(path))) return memo;
+
+  // Length-framed metadata separates the files even if their contents contain NULs.
+  const hash = createHash("sha256").update("companion-pair\0");
+  for (let index = 0; index < sources.length; index++) {
+    const bytes = readFileSync(sources[index]!);
+    const permissions = statSync(sources[index]!).mode & 0o777;
+    hash.update(JSON.stringify([names[index], permissions, bytes.length])).update("\0").update(bytes);
+  }
+  const root = pinCacheRoot();
+  sweepPinCacheOnce(root);
+  const directory = join(root, hash.digest("hex"));
+  const destinations = [join(directory, names[0]), join(directory, names[1])] as const;
+  for (let index = 0; index < sources.length; index++) {
+    publishSnapshot(sources[index]!, destinations[index]!);
+  }
+  pinnedPairs.set(key, destinations);
+  return destinations;
+}
+
+function basalBins(): readonly [string, string] {
+  return pinWithCompanion(
+    process.env.BASAL_BIN ?? siblingDefault(DEFAULT_BASAL, "ck-basal"),
+    process.env.BASAL_WORKER_BIN ?? siblingDefault(DEFAULT_BASAL_WORKER, "ck-basal-worker"),
+    "ck-basal",
+  );
+}
+
+/** Basal locates its worker beside its own executable, including the ckdev- name. */
+export function basalBin(): string {
+  return basalBins()[0];
+}
+
+/** The companion in the same snapshot as basalBin(), not an independently pinned worker. */
+export function basalWorkerBin(): string {
+  return basalBins()[1];
 }
 
 /** The ck-subc daemon path, selected by SUBC_CORE_BIN when set and then pinned. */

@@ -179,6 +179,13 @@ jobs:
           path: insula
           persist-credentials: false
 
+      - name: Checkout basal
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/basal
+          path: basal
+          persist-credentials: false
+
       # astrocyte had no leg here until 2026-08-15, and its absence was not neutral: when a
       # subc-* version bump invalidated every path-dependent sibling's lockfile, CI named the
       # others one at a time and could never name this one. A module with no leg is
@@ -329,6 +336,12 @@ jobs:
         working-directory: insula
         run: cargo build --locked -p quota-module --bins
 
+      - name: Build basal module and worker
+        id: build-basal
+        continue-on-error: true
+        working-directory: basal
+        run: cargo build --locked --release -p basal-module -p basal-worker --bin ck-basal --bin ck-basal-worker
+
       # astrocyte's v2 pulls fusiform-protocol as a git+rev dependency, NOT a path dependency, so
       # the sibling checkout at ../fusiform does not satisfy it -- cargo fetches it from GitHub.
       # The lock records an ssh source id and is left untouched; the runner has no SSH key, so the
@@ -459,6 +472,7 @@ jobs:
             engram=${{ steps.build-engram.outcome }}
             insula=${{ steps.build-insula.outcome }}
             astrocyte=${{ steps.build-astrocyte.outcome }}
+            basal=${{ steps.build-basal.outcome }}
             prefrontal=${{ steps.build-prefrontal.outcome }}
             thalamus=${{ steps.build-thalamus.outcome }}
             synapse=${{ steps.build-synapse.outcome }}
@@ -474,7 +488,7 @@ jobs:
           # zero times, leave `failed` empty, print that every build succeeded and exit 0.
           # A digest check that examined nothing reads exactly like one that passed, so the
           # count is asserted before any verdict is derived from it.
-          expected=12
+          expected=13
           seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
           if [ "$seen" -ne "$expected" ]; then
             echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."
@@ -496,7 +510,7 @@ jobs:
             echo "\`$failed\`" >> "$GITHUB_STEP_SUMMARY"
             exit 1
           fi
-          echo "All eleven sibling builds succeeded."
+          echo "All $seen sibling builds succeeded."
 
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
@@ -553,6 +567,9 @@ jobs:
           ENGRAM_BIN: ${{ github.workspace }}/engram/target/debug/ck-engram
           INSULA_BIN: ${{ github.workspace }}/insula/target/debug/ck-insula
           ASTROCYTE_BIN: ${{ github.workspace }}/astrocyte/target/debug/ck-astrocyte
+          BASAL_BIN: ${{ github.workspace }}/basal/target/release/ck-basal
+          BASAL_WORKER_BIN: ${{ github.workspace }}/basal/target/release/ck-basal-worker
+          BASAL_REQUIRE_VISIBLE_PROC: "1"
           PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
           PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus

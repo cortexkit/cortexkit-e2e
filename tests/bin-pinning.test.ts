@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { aftBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
+import { aftBin, basalBin, basalWorkerBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -16,6 +16,8 @@ const overrides = [
   "SYNAPSE_BIN",
   "SYNAPSE_LLAMA_WORKER_BIN",
   "CALLOSUM_BIN",
+  "BASAL_BIN",
+  "BASAL_WORKER_BIN",
 ] as const;
 const originalEnvironment = new Map(overrides.map((name) => [name, process.env[name]]));
 const originalTmpDir = process.env.TMPDIR;
@@ -205,6 +207,88 @@ test("different bytes never share a snapshot", () => {
   expect(readFileSync(after, "utf8")).toContain("new");
   expect(readFileSync(before, "utf8")).toContain("old");
   expect(readdirSync(join(cache, "cortexkit-e2e-exec"))).toHaveLength(2);
+});
+
+function basalPair(root: string, moduleBody = "#!/bin/sh\nexit 0\n", workerBody = "#!/bin/sh\nexit 1\n"): readonly [string, string] {
+  process.env.BASAL_BIN = executableAt(join(root, "module", "ck-basal"), moduleBody);
+  process.env.BASAL_WORKER_BIN = executableAt(join(root, "worker", "ck-basal-worker"), workerBody);
+  return [basalBin(), basalWorkerBin()];
+}
+
+test("basal and its worker share one content-addressed single-link snapshot", () => {
+  const cache = isolatedCache();
+  const [module, worker] = basalPair(join(cache, "sources"));
+  expect(dirname(module)).toBe(dirname(worker));
+  expect(dirname(dirname(module))).toBe(pinCacheRoot());
+  expect(basename(dirname(module))).toMatch(/^[a-f0-9]{64}$/);
+  expect(basename(module)).toBe("ckdev-basal");
+  expect(basename(worker)).toBe(`${basename(module)}-worker`);
+  for (const [snapshot, source] of [[module, process.env.BASAL_BIN!], [worker, process.env.BASAL_WORKER_BIN!]] as const) {
+    expect(snapshot).not.toBe(source);
+    expect(lstatSync(snapshot).nlink).toBe(1);
+    expect(statSync(snapshot).mode & 0o777).toBe(statSync(source).mode & 0o777);
+    expect(readFileSync(snapshot)).toEqual(readFileSync(source));
+  }
+  expect(readdirSync(dirname(module)).sort()).toEqual(["ckdev-basal", "ckdev-basal-worker"]);
+});
+
+test("identical basal pairs from different source paths reuse both inodes", () => {
+  const cache = isolatedCache();
+  const first = basalPair(join(cache, "first"));
+  const second = basalPair(join(cache, "second"));
+  expect(second).toEqual(first);
+  for (let index = 0; index < first.length; index++) {
+    expect(statSync(second[index]!).ino).toBe(statSync(first[index]!).ino);
+  }
+  expect(readdirSync(pinCacheRoot())).toHaveLength(1);
+});
+
+test("changing either basal binary gives the pair a new directory", () => {
+  const cache = isolatedCache();
+  const first = basalPair(join(cache, "first"));
+  // New source paths model the next process; a live process intentionally freezes its first pin.
+  const moduleChanged = basalPair(join(cache, "module-changed"), "#!/bin/sh\nexit 2\n");
+  const workerChanged = basalPair(join(cache, "worker-changed"), undefined, "#!/bin/sh\nexit 3\n");
+  expect(new Set([first, moduleChanged, workerChanged].map(([module]) => dirname(module))).size).toBe(3);
+  expect(readFileSync(first[0])).toEqual(readFileSync(workerChanged[0]));
+  expect(readFileSync(first[1])).toEqual(readFileSync(moduleChanged[1]));
+  expect(readdirSync(pinCacheRoot())).toHaveLength(3);
+});
+
+test("each basal binary's permission bits participate in the pair digest", () => {
+  const cache = isolatedCache();
+  const first = basalPair(join(cache, "first"));
+  for (const name of ["BASAL_BIN", "BASAL_WORKER_BIN"] as const) {
+    const sourceRoot = join(cache, name);
+    executableAt(join(sourceRoot, "module", "ck-basal"), readFileSync(first[0], "utf8"));
+    executableAt(join(sourceRoot, "worker", "ck-basal-worker"), readFileSync(first[1], "utf8"));
+    process.env.BASAL_BIN = join(sourceRoot, "module", "ck-basal");
+    process.env.BASAL_WORKER_BIN = join(sourceRoot, "worker", "ck-basal-worker");
+    chmodSync(process.env[name]!, 0o644);
+    const pair = [basalBin(), basalWorkerBin()];
+    expect(dirname(pair[0]!)).not.toBe(dirname(first[0]));
+    expect(statSync(pair[name === "BASAL_BIN" ? 0 : 1]!).mode & 0o777).toBe(0o644);
+  }
+  expect(readdirSync(pinCacheRoot())).toHaveLength(3);
+});
+
+test("the process memo freezes both basal binaries after pinning", () => {
+  const cache = isolatedCache();
+  const first = basalPair(join(cache, "sources"));
+  const bytes = first.map((path) => readFileSync(path));
+  writeFileSync(process.env.BASAL_BIN!, "module rebuilt");
+  writeFileSync(process.env.BASAL_WORKER_BIN!, "worker rebuilt");
+  expect([basalBin(), basalWorkerBin()] as const).toEqual(first);
+  expect(first.map((path) => readFileSync(path))).toEqual(bytes);
+});
+
+test("a missing basal companion remains missing for the required-binary gate", () => {
+  const cache = isolatedCache();
+  process.env.BASAL_BIN = executableAt(join(cache, "ck-basal"), "#!/bin/sh\nexit 0\n");
+  process.env.BASAL_WORKER_BIN = join(cache, "absent-worker");
+  expect(basalBin()).toBe(process.env.BASAL_BIN);
+  expect(basalWorkerBin()).toBe(process.env.BASAL_WORKER_BIN);
+  expect(existsSync(basalWorkerBin())).toBe(false);
 });
 
 // The sweep is the half of the cache that stops it becoming the leak it replaced:

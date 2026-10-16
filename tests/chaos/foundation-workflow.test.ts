@@ -538,6 +538,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     "cortexkit/broca",
     "cortexkit/synapse",
     "cortexkit/insula",
+    "cortexkit/basal",
     "cortexkit/claustrum",
     "cortexkit/magic-context",
     "cortexkit/fusiform",
@@ -550,17 +551,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
-  // added, because such a step simply is not in the list it iterates.
-  // The thirteen sibling repositories expected to have checkout steps: subconscious, broca,
+  // removed, because such a step simply is not in the list it iterates.
+  // The fourteen sibling repositories expected to have checkout steps: subconscious, broca,
   // magic-context, synapse, commons, callosum, engram, insula, prefrontal, thalamus,
-  // claustrum, astrocyte, and fusiform.
+  // claustrum, astrocyte, basal, and fusiform.
   //
-  // fusiform is the first entry here that is NOT a leg of its own: broca resolves its model
-  // catalog through it and exits 1 when the daemon answers unknown_module, so m2 needs it
-  // supervised. It was also one of the six modules the fleet manifest showed this gate never
-  // building at all, and it broke a suite the moment the sibling lock wave stopped masking
-  // the failure -- a module with no consumer is unfalsified rather than verified.
-  expect(siblingCheckouts).toHaveLength(13);
+  // Fusiform has no separate contract suite: Broca needs its model catalog during
+  // tests/m2-agentic-loop.test.ts and exits when the daemon cannot find the module.
+  // Its checkout is therefore required even though that test is named for Broca.
+  expect(siblingCheckouts).toHaveLength(14);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -650,6 +649,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   );
   expect(String(suiteEnv.CLAUSTRUM_BIN)).toContain("ck-claustrum");
 
+  const basalBuild = record(steps.find((step) => step.name === "Build basal module and worker"), "basal build step");
+  expect(basalBuild.run).toBe(
+    "cargo build --locked --release -p basal-module -p basal-worker --bin ck-basal --bin ck-basal-worker",
+  );
+  expect(basalBuild.env).toBeUndefined();
+  expect(suiteEnv.BASAL_BIN).toBe("${{ github.workspace }}/basal/target/release/ck-basal");
+  expect(suiteEnv.BASAL_WORKER_BIN).toBe("${{ github.workspace }}/basal/target/release/ck-basal-worker");
+  expect(suiteEnv.BASAL_REQUIRE_VISIBLE_PROC).toBe("1");
+
   const recordStep = steps.find((step) => step.name === "Record resolved sibling commits");
   const recordRun = String(record(recordStep, "resolved sibling commit recorder").run);
   const ledgerScript = readFileSync("scripts/sibling-commit-ledger.ts", "utf8");
@@ -715,7 +723,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const siblingBuilds = steps.filter(
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
-  expect(siblingBuilds.length).toBe(12);
+  expect(siblingBuilds.length).toBe(13);
 
   // THE FOUR-WAY REQUIREMENT, DERIVED RATHER THAN TRANSCRIBED. The per-module assertions
   // below name specific modules, which means they prove nothing about a module ADDED later:

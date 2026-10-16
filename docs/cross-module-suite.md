@@ -28,6 +28,11 @@ lives here.
   daemon.
 - Every other sibling module has a contract test named `tests/<module>-contract.test.ts` covering
   what the module owes the daemon: spawn, registration identity and its management surface.
+- Basal runs as the reserved `basal` module (`tests/basal-contract.test.ts`), proving registration,
+  an empty `flow.list` answer and store placement inside the rig's isolated data home. Its module
+  and worker are snapshotted together as `ckdev-basal` and `ckdev-basal-worker`: basal locates the
+  worker beside its own executable. CI builds both release binaries without an App token and
+  requires visible `/proc` for Linux worker confinement (`BASAL_REQUIRE_VISIBLE_PROC=1`).
 
 ## 2. LLM driver
 
@@ -79,6 +84,7 @@ multi-turn script, a distinct marker in each episode's user prompt. Match order 
 The suite copies each resolved binary to a content-addressed snapshot once per build and spawns
 the copy, so a sibling rebuilding mid-run cannot hand the suite a half-written file
 (`tests/bin-pinning.test.ts`).
+Basal's pair digest covers both files' bytes and permissions, keeping companion versions together.
 
 Snapshots live under `$TMPDIR/cortexkit-e2e-exec/<sha256>/` when `TMPDIR` is absolute and its
 canonical path is outside `/private/var/folders`, and under `/tmp/cortexkit-e2e-exec/<sha256>/`
