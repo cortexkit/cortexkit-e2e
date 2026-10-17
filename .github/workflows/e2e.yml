@@ -94,7 +94,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: callosum,engram,prefrontal,thalamus,astrocyte
+          repositories: callosum,engram,prefrontal,thalamus
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -192,7 +192,6 @@ jobs:
         with:
           repository: cortexkit/astrocyte
           path: astrocyte
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # One checkout, two supervised modules: prefrontal ships ck-prefrontal-core and
