@@ -20,6 +20,9 @@ COPY node_modules/yaml ./node_modules/yaml
 COPY src/chaos ./src/chaos
 COPY scripts/compile-chaos-manifest.ts scripts/mint-chaos-sandbox-probes.ts scripts/assemble-chaos-runtime-root.ts ./scripts/
 COPY chaos/broca-provenance.yaml ./chaos/broca-provenance.yaml
+# src/chaos/checkout-origin-alias.ts imports this table, and provenance.ts imports that
+# module, so every script above needs the file to load.
+COPY chaos/source-fetch-aliases.json ./chaos/source-fetch-aliases.json
 
 FROM --platform=linux/amd64 ${BASE_IMAGE} AS staged-artifacts
 ARG TARGETPLATFORM

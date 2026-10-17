@@ -1,7 +1,7 @@
 {
   "schemaVersion": "chaos.artifact-measurements/v1",
-  "runtimeImagePolicySha256": "ef96afc5e01a168eef147e8ae3ca252cfcbaee6e646d0ea83d8166a0b8921f7d",
-  "recipeSha256": "8dd95813de6f084bfec8788ff13efc5147c662e7142aca11f52c95ea0d7e4f77",
+  "runtimeImagePolicySha256": "a9af89f7f4b8404b7633bab5e296cb9f4c0fc97b6317b14c760bde6b8691dad5",
+  "recipeSha256": "45888d0fdf83d9eb945debbe31aca407f0b81ceaa2029dd264a669eb97cc51bf",
   "platform": "linux/amd64",
   "artifacts": [
     {
