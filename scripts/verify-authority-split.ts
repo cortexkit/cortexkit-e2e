@@ -4,9 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
 
-// The normative verifier in verify-chaos-aimock-bootstrap-v2-contract-foundation.ts
-// also builds an offline syn visitor. This inventory uses its pinned parser and
-// extends that visitor to retain field visibility and physical source ranges.
+// Use the same pinned Rust parser as the bootstrap contract verifier's offline
+// syn visitor, adding field visibility and physical source ranges to its inventory.
 const manifest = `[package]\nname = "authority-split-syn"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[dependencies]\nsyn = { version = "=2.0.118", features = ["full", "visit"] }\nquote = "1"\nproc-macro2 = { version = "1", features = ["span-locations"] }\n`;
 const root = resolve(import.meta.dir, "..");
 const authority = "native/chaos-wire/src/aimock_v3_authority.rs";
@@ -21,8 +20,8 @@ const seals: Readonly<Record<string, string>> = {
   projected_authority_anchors: "VerifiedAuthorityAnchors",
 };
 
-// Entries identify individual items callable by other descendants of the private
-// authority module. A name may be imported without exposing a token's fields.
+// Each entry names an item that other nested authority modules need to call.
+// Exposing an item's name never authorizes exposing its token's private fields.
 export const visibilityAllowlist: Readonly<Record<string, { from: string; to: string; reason: string }>> = {
   "method:ProvisioningAnchorRejection::new": {
     "from": "private",
@@ -3598,8 +3597,8 @@ function filesUnder(path: string): string[] {
   return readdirSync(path, { withFileTypes: true }).flatMap((entry) => entry.isDirectory() ? filesUnder(join(path, entry.name)) : entry.name.endsWith(".rs") ? [join(path, entry.name)] : []);
 }
 function logicalKey(key: string): string {
-  // These files contain implementations for data still owned by the authority
-  // root. Omit only their routing namespaces when matching relocated items.
+  // The split introduces private module prefixes absent from the monolithic file.
+  // Remove those prefixes so the visibility comparison matches the same items.
   const parts = key.split("::");
   return parts.filter((part) => !implementationModules.has(part)).join("::");
 }
@@ -3768,7 +3767,7 @@ export function main(): void {
         if (!red.some((line) => line.includes("field:verified_bounded_vectors::VerifiedBoundedVector::values"))) throw new Error("visibility control did not redden");
         writeFileSync(sealedPath, sealedOriginal);
         stat(sealedPath, false);
-        console.log(`CONTROL visibility rejects ${visibility} sealed field: red; moved-lines unchanged`);
+        console.log(`NON-VACUITY BREAK CONTROL visibility rejects ${visibility} sealed field: red; moved-lines unchanged`);
       }
       if (differences(normalized(clean.source), normalized(inventories(controlPaths, controlRoot).source)).length) throw new Error("control restore differs");
       console.log("CONTROL all scratch mutations restored byte-identically");
@@ -3783,16 +3782,25 @@ export function main(): void {
       failures.push(...e0451(current, paths.map((path) => join(current, relative(root, path)))));
       if (process.argv.includes("--self-test")) {
         const sealedPath = existsSync(join(current, directory, "verified_bounded_vectors.rs")) ? join(current, directory, "verified_bounded_vectors.rs") : join(current, authority);
-        // e0451 appends a test module to the scratch authority source. Start from
-        // the real source again so this run contains just one set of literals.
+        // The field-privacy check appends a test module to the scratch source.
+        // Restore the real source before rerunning it to avoid duplicate literals.
         const authorityPath = join(current, authority);
         writeFileSync(authorityPath, readFileSync(join(root, authority), "utf8"));
         const original = readFileSync(sealedPath, "utf8");
+        const saved = join(scratch, "e0451-original.rs");
+        writeFileSync(saved, original);
+        const diffStat = (expected: number): void => {
+          const diff = spawnSync("git", ["diff", "--no-index", "--stat", saved, sealedPath], { encoding: "utf8" });
+          if (diff.status !== expected || !!diff.stdout.trim() !== (expected === 1)) throw new Error("E0451 scratch diff does not match mutation state");
+          console.log(`CONTROL E0451 diff --stat ${relative(current, sealedPath)}: ${diff.stdout.trim() || "empty"}`);
+        };
         writeFileSync(sealedPath, original.replace("values: Vec<T>", "pub(super) values: Vec<T>"));
+        diffStat(1);
         const red = e0451(current, paths.map((path) => join(current, relative(root, path))));
         writeFileSync(sealedPath, original);
+        diffStat(0);
         if (red.length !== 1 || red[0] !== "E0451 missing for verified_bounded_vectors") throw new Error(`E0451 control failed: ${red.join(", ")}`);
-        console.log("CONTROL E0451 rejects unsealed bounded vector: red; other six seals remain defended; scratch restored");
+        console.log("NON-VACUITY BREAK CONTROL E0451 rejects unsealed bounded vector: red; other six seals remain defended; scratch restored");
       }
     }
     for (const finding of failures) console.error(finding);

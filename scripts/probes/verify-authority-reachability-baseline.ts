@@ -1,5 +1,5 @@
 import { analyze } from "../verify-authority-split.js";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -79,7 +79,18 @@ if (
 // types already owned by aimock_v3.rs before this extraction.
 const retiredNames = baselineLines.filter((line) => line.startsWith("# retired ")).map((line) => line.slice(10).split(" — ")[0]);
 if (retiredNames.length !== 4 || !["VerifiedHostBootstrapRootValues", "VerifiedHostBootstrapRoots", "path", "supplied_keys"].every((name) => retiredNames.includes(name))) throw new Error("historical retirement inventory drifted");
-const trackedOwners = new Set([...trackedAuthorityUniverse].map((entry) => entry.slice(0, entry.lastIndexOf("::"))));
+function productionOwners(directory: string): string[] {
+  return readdirSync(join(repositoryRoot, sourcePrefix, directory), { withFileTypes: true }).flatMap((entry) => {
+    if (entry.isDirectory()) return entry.name === "tests" ? [] : productionOwners(`${directory}/${entry.name}`);
+    return entry.name.endsWith(".rs") && entry.name !== "receiver_fdinfo_tests.rs" ? [`${directory}/${entry.name}`] : [];
+  });
+}
+// Instrument every compiled authority source, not only files with tracked names.
+// Otherwise a newly moved owner's diagnostics could disappear from the probe.
+const trackedOwners = new Set([
+  ...[...trackedAuthorityUniverse].map((entry) => entry.slice(0, entry.lastIndexOf("::"))),
+  ...productionOwners("aimock_v3_authority"),
+]);
 const ownerOriginals = new Map([...trackedOwners].map((owner) => [join(repositoryRoot, sourcePrefix, owner), readFileSync(join(repositoryRoot, sourcePrefix, owner))]));
 const positiveControl = "authority_reachability_instrument_control";
 for (const entry of trackedAuthorityUniverse) {

@@ -24,8 +24,8 @@
 # reachable aimock_v3_authority.rs::SPKI_PREFIX
 # reachable aimock_v3_authority.rs::STORE_ROOT
 # reachable aimock_v3_authority.rs::TrustedBootstrapKey
-# retired VerifiedHostBootstrapRootValues — renamed to VerifiedAuthorityAnchors in August; retained only as history
-# retired VerifiedHostBootstrapRoots — renamed to VerifiedAuthorityAnchors in August; retained only as history
+# retired VerifiedHostBootstrapRootValues — renamed before f2fea4a (ed7d1bfe7f8b); retained only as history
+# retired VerifiedHostBootstrapRoots — renamed before f2fea4a (ed7d1bfe7f8b); retained only as history
 # reachable aimock_v3_authority.rs::canonical
 # reachable aimock_v3_authority.rs::canonical_bytes
 # reachable aimock_v3_authority.rs::canonical_decimal
@@ -36,8 +36,8 @@
 # reachable aimock_v3_authority.rs::field
 # reachable aimock_v3_authority.rs::is_lower_hex_64
 # reachable aimock_v3_authority.rs::object
-# retired path — parameter name captured by the historical parser, not a declaration
-# retired supplied_keys — parameter name captured by the historical parser, not a declaration
+# retired path — historical parameter entry, not an item declaration at f2fea4a
+# retired supplied_keys — historical parameter entry, not an item declaration at f2fea4a
 # reachable aimock_v3_authority.rs::text
 # reachable aimock_v3_authority.rs::AUTHORITY_RECORD_SCHEMA
 # reachable aimock_v3_authority.rs::SINGLE_SIGNER_SCHEMA
@@ -136,9 +136,9 @@
 
 # Recovery compiler dead-symbol baseline.
 #
-# The production genesis and replacement drivers reach the anchored compiler entry, leaving only
-# eleven metadata arms unused: the test-only unanchored blocker and fields whose blocked/classification
-# detail is not read by the production success-or-error projection. This exact set replaces clippy's presence-only
-# warning and still fails on drift in either direction.
+# aimock_v3_recovery_compiler.rs compiles recovery commands from verified inputs.
+# Its only dead symbol is UnanchoredTestOnly, constructed only by its test-only
+# unanchored entry point. The probe fails if that symbol becomes production-reachable
+# or if any additional dead symbol appears in this source file.
 #
 recovery_compiler::UnanchoredTestOnly

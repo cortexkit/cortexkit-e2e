@@ -3198,3 +3198,44 @@ This table continues section 21.4. Its rows were appended after section 22 was p
 | ID | Question | Owner | Why it is open | Blocks |
 | --- | --- | --- | --- | --- |
 | O28 | Ensure an accepted Arm bundle remains representable in a later signed Abort. Candidate fixes: (a) impose a ceiling on abortable Arm bundles at Arm acceptance; (b) reference the T0 publication by digest or receipt identity without `bundleBytes`. No recommendation is made. Also reconcile the matcher allowance: L803 says 1 MiB, while the encoded-field classification table allows 128 KiB. | **parent**, with command/catalog owner | `abortHandlerPlanIdentity.armT0PublicationReceipt.bundleBytes` embeds the whole earlier Arm bundle. Its base64 content consumes `4*ceil(bundleBytes/3)` action bytes before the remaining Abort fields; the signed-payload ceiling, not the standalone 10 MiB bundle cap, therefore limits abortability to roughly 87 KB at 131,072 bytes (sample-based overhead, not a universal exact bound). Every O23 option retains this nested-bundle constraint; the small parser sample in section 21.3 does not establish that every admissible Arm can be aborted. The independent review cited in O23 records both this issue and the matcher discrepancy. | Abort representability for otherwise admissible Arm bundles, and the separate matcher-cap discrepancy; no schema/runtime fix is adopted here. |
+
+## Authority implementation-location concordance (source-only split)
+
+Source citations to the monolithic `native/chaos-wire/src/aimock_v3_authority.rs`
+above describe the source revisions recorded by those audits. Commit `f2fea4a`
+is the baseline for the subsequent subject split, not a new audit of those old
+line numbers. The citations identify source locations as they existed in the
+audited revisions, not current physical locations. The wire, verification-order,
+recovery, and readiness contracts are
+unchanged by the move.
+Current implementations live under `native/chaos-wire/src/aimock_v3_authority/`:
+
+- Bootstrap verification: `provisioning.rs`, `enrollment.rs`,
+  `promotion_ledger.rs`, `host_promotion.rs`, `runner_ledger.rs`,
+  `admission_stream.rs`, `bootstrap_accumulator.rs`, `active_marker.rs`,
+  `manifest_members.rs`, `trust_roster.rs`, `status_carriers.rs`, `ead.rs`,
+  `session_hello.rs`, `volume_heads.rs`, `runtime_observations.rs`, and
+  `branch_witness.rs`.
+- Seven root-child modules keep token fields inaccessible to parents and siblings:
+  `verified_runner_carrier_ref`, `verified_admission_record_ref`,
+  `verified_pre_marker_authority`, `verified_bounded_vectors`,
+  `verified_bootstrap_epoch`, `verified_acceptance_artifacts`, and
+  `projected_authority_anchors`. They now use same-named files without changing
+  which verifier can construct each token.
+- Receiver/session storage and recovery: `session_anchor.rs`,
+  `receiver_store.rs`, `clock.rs`, `journals.rs`, `filesystem.rs`, `recovery.rs`,
+  `lifecycle_records.rs`, and `lifecycle_evidence.rs`. The separately declared
+  `aimock_v3_recovery_compiler.rs` is unchanged.
+- Execution implementations: `lifecycle/{receiver,runner_events,transitions,
+  current,bun_authority}.rs`. Shared private execution data remains at the
+  authority ancestor through the root's textual `model.rs` include. The existing
+  `freshness_lease.rs` retains its lease state and adapter implementation.
+- `sidecar_authority.rs` and `sidecar_bootstrap_exchange.rs` retain their entry
+  wiring and transport roles. Subject test sources in `tests/` are textually
+  included into the unchanged `aimock_v3_authority::tests` namespace.
+
+For example, the old `finish_readiness` citation now resolves to
+`lifecycle/transitions.rs`, append framing to the same implementation file, and
+`replay_authority_lifecycle` to `lifecycle_records.rs`. The root file continues to
+expose `SharedBunAuthority`, `BunAuthorityError`, and `BunSessionSnapshot` at their
+existing crate-only import paths without widening capability fields.

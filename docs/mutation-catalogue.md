@@ -164,11 +164,37 @@ transition") identify its two stale entry-point insertion controls.
 | **Total** | **374** | **5** | **309** | **3 / 0** | **70** | |
 
 All newly fully converted, fully replayed scripts were deleted except the three
-files embedded by `aimock_v3_authority.rs`: branch-witness, runtime-observation, and
-volume-head-semantic. Their `include_str!` references are at lines 57649, 56493,
-and 54938 respectively; deleting the files would require an out-of-scope Rust edit.
+files embedded by the authority's branch-witness, runtime-observation, and
+volume-head test shards under `native/chaos-wire/src/aimock_v3_authority/tests/`.
+Their `include_str!` references remain live source dependencies; deleting the
+scripts would require a corresponding Rust edit.
 The sidecar-signing-key script was already absent at base commit `197fb4b`; its
 five controls remain included in the catalogue and accounting.
+
+### Authority source ownership and diff selection
+
+The authority implementation is split into subject files under
+`native/chaos-wire/src/aimock_v3_authority/`. The root file remains the private
+facade and common data owner. Its `model.rs` is textually included so capability
+fields do not gain visibility merely to cross a file boundary. The seven sealed
+verification modules retain their original identities and private fields.
+
+Subject test shards are textually included into the existing
+`aimock_v3_authority::tests` module. Catalogue `file`, multi-edit paths, and scope
+anchors name the actual moved definition; `test_file` names the shard declaring
+the witness. Test namespaces and the named tests required to fail for each
+mutation (`expect_red`) remain unchanged.
+The pinned runner selects a row when either an edit path or `test_file` changes;
+scope delimiters constrain mutation application, not diff selection. Shared
+model/support changes can therefore still select several subjects deliberately.
+
+`bun scripts/verify-authority-split.ts --self-test` compares the split with
+`f2fea4a` by default, checks the named visibility budget, and compiles sibling
+literal probes against all seven real sealed definitions. In temporary source
+copies, it changes a lifecycle byte limit, widens a vector field, and removes that
+field's seal, requiring the corresponding checks to reject each change.
+The separately retained source-audit and reachability probes exercise moved
+declarations rather than treating the small facade as the entire implementation.
 
 The other remaining scripts contain the 70 retained operations:
 
