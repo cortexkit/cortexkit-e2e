@@ -11,6 +11,7 @@
     "scripts/aimock-v3-schema-transport.ts",
     "scripts/aimock-v3-schema-recovery.ts",
     "scripts/read-reviewed-source-pins.ts",
+    "scripts/verify-authority-split.ts",
     "scripts/probes/*.ts",
     "scripts/record-checkout-provenance.ts",
     "scripts/verify-chaos-manifest.ts",
