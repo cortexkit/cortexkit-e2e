@@ -1006,7 +1006,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
 
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
-  expect(validation["runs-on"]).toBe("sengi-standard-4-ubuntu-2404");
+  expect(validation["runs-on"]).toBe("ubuntu-24.04");
   // The runtime and authority image build tests are deliberately NOT gated here: this job
   // symlinks node_modules to .github/chaos-foundation/node_modules for dependency isolation,
   // and BuildKit cannot checksum a symlinked context directory, so every docker build in this
@@ -1042,7 +1042,7 @@ test("mutation workflow installs a pinned runner and checks every catalogue row"
   const jobs = record(mutations.jobs, "mutation jobs");
   for (const jobName of ["check", "replay"]) {
     const job = record(jobs[jobName], `${jobName} job`);
-    expect(job["runs-on"]).toBe("sengi-standard-4-ubuntu-2404");
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
     expect(job.if).toBeUndefined();
     const steps = job.steps as Array<Record<string, unknown>>;
     const install = steps.find((step) => step.name === "Install pinned mutation runner");
@@ -1165,9 +1165,9 @@ test("the privileged job compiles the reviewed pins rather than only hashing the
   expect(run).toContain("-ne 5");
 });
 
-// The foundation jobs build Rust and Docker images, which needs more disk than the 2 vCPU
-// Sengi runner has free (about 12 GB); see the runner comment in e2e.yml.
-test("every foundation job runs on sengi-standard-4-ubuntu-2404", () => {
+// Every job runs on the GitHub-hosted image the operator chose; see the runner comment
+// in e2e.yml. Pinning the label catches a job drifting back to a third-party runner.
+test("every foundation job runs on ubuntu-24.04", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const jobs = record(foundation.jobs, "foundation jobs");
   // A loop over an empty map agrees with every claim made about it, so "all jobs use the
@@ -1177,13 +1177,13 @@ test("every foundation job runs on sengi-standard-4-ubuntu-2404", () => {
   expect(Object.keys(jobs).length).toBeGreaterThan(0);
   for (const [jobId, jobVal] of Object.entries(jobs)) {
     const job = record(jobVal, `job ${jobId}`);
-    expect(job["runs-on"]).toBe("sengi-standard-4-ubuntu-2404");
+    expect(job["runs-on"]).toBe("ubuntu-24.04");
   }
 });
 
-test("the cross-module job runs on the 4 vCPU Sengi runner for its disk", () => {
+test("the cross-module job runs on ubuntu-24.04", () => {
   const jobs = record(workflow(".github/workflows/e2e.yml").jobs, "e2e jobs");
-  expect(record(jobs["ship-gate"], "ship-gate")["runs-on"]).toBe("sengi-standard-4-ubuntu-2404");
+  expect(record(jobs["ship-gate"], "ship-gate")["runs-on"]).toBe("ubuntu-24.04");
 });
 
 test("invokes the reviewed authenticated AFT acquisition outside the private App scope", () => {

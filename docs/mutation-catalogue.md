@@ -420,14 +420,14 @@ breadth audits. There were **no SURVIVED or WRONG_TEST findings** to disposition
 ### CI budget
 
 The workflow still checks every push and uses **26 independent
-sengi-standard-4-ubuntu-2404 checkouts**. PRs compare with their base SHA;
+ubuntu-24.04 checkouts**. PRs compare with their base SHA;
 non-master pushes use `github.event.before`; master and manual dispatch replay all
 rows. Missing/all-zero bases fall back to `--all`; nightly passes `--all --broad`.
 Reports are uploaded even after a failing replay, outside `target/`.
 
 The previous conservative **3.3 minutes per row on 2 vCPUs** budgets at most
 **12 rows per shard**, or **39.6 minutes**, before baseline, cold compilation and
-runner installation. This warm 8-vCPU sample is not a Sengi CI measurement and
+runner installation. This warm 8-vCPU sample is not a CI measurement and
 does not justify shrinking that budget. CI retains its 120-minute hard cap.
 
 ## Workflow and TypeScript verification

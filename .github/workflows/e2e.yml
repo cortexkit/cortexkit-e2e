@@ -33,17 +33,14 @@ jobs:
   # repos' CIs (subc-core and Broca's module/serve suites both run on Windows there).
   # A second Windows leg here would re-pay that cost for the harness, not the contract.
   #
-  # Runners are Sengi, chosen by the operator on 2026-10-07 when this repository left
-  # Blacksmith.
-  #
-  # Jobs that build Rust or Docker run on the 4 vCPU size for its disk, not its CPU: the
-  # 2 vCPU runner starts with about 12 GB free and the 4 vCPU one with about 85 GB
-  # (sengi.run/guide). Building the twelve siblings ran the 2 vCPU runner out of space
-  # ("No space left on device", run 37643028316). Jobs that only restore a cache or file
-  # an issue stay on 2 vCPU.
+  # Runners are GitHub-hosted (operator's choice, 2026-10-17; Sengi stopped starting jobs on
+  # 10-10). Disk is the known risk: building the twelve siblings needed more than the
+  # 12 GB a 2 vCPU third-party runner had free ("No space left on device", run 37643028316).
+  # No hosted job here has run yet to measure the free space, because the org's billing
+  # block refuses them, so the first run's disk use still has to be checked.
   ship-gate:
     name: Cross-module E2E (ubuntu)
-    runs-on: sengi-standard-4-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -635,7 +632,7 @@ jobs:
   synapse-fixture-cache-hit:
     name: Synapse fixture cache-hit conformance
     needs: ship-gate
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: ubuntu-24.04
     steps:
       - name: Checkout cortexkit-e2e
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
@@ -693,7 +690,7 @@ jobs:
     name: Report a failed nightly
     needs: [ship-gate, synapse-fixture-cache-hit]
     if: ${{ always() && github.event_name == 'schedule' && !success() }}
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       # contents: read is required, not defensive. An explicit permissions block sets every
       # unlisted scope to none, and `gh issue create` resolves the repository's default
@@ -753,7 +750,7 @@ jobs:
     name: Close a recovered nightly alarm
     needs: [ship-gate, synapse-fixture-cache-hit]
     if: ${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}
-    runs-on: sengi-standard-2-ubuntu-2404
+    runs-on: ubuntu-24.04
     permissions:
       # contents: read as on the alarm job: an explicit permissions block drops every scope it
       # doesn't list, and gh resolves repository metadata for some issue commands (issue create

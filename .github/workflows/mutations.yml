@@ -20,7 +20,7 @@ env:
 
 jobs:
   check:
-    runs-on: sengi-standard-4-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - &checkout
@@ -56,7 +56,7 @@ jobs:
 
   replay:
     needs: check
-    runs-on: sengi-standard-4-ubuntu-2404
+    runs-on: ubuntu-24.04
     timeout-minutes: 120
     strategy:
       fail-fast: false
