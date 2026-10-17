@@ -1,12 +1,10 @@
+import { authorityProbeSources } from "./authority-probe-sources.js";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
-const sourcePath = join(
-  repositoryRoot,
-  "native/chaos-wire/src/aimock_v3_authority.rs",
-);
-const originalBytes = await Bun.file(sourcePath).bytes();
+const sourceFiles = authorityProbeSources(repositoryRoot);
+const originalBytes = await sourceFiles.bytes();
 const originalText = new TextDecoder().decode(originalBytes);
 
 interface Mutation {
@@ -455,7 +453,7 @@ try {
     const mutatedBytes = new TextEncoder().encode(mutatedText);
     const delta = byteDelta(originalBytes, mutatedBytes);
     console.log(`${mutation.label}: byte delta -${delta.removed}/+${delta.added}`);
-    await Bun.write(sourcePath, mutatedBytes);
+    await sourceFiles.write(mutatedBytes);
 
     const result = runAnchorTests();
     if (result.success || result.failed.length === 0) {
@@ -490,11 +488,11 @@ try {
     const row = `| ${mutation.direction} | ${mutation.label} | ${result.failed.join(", ")} | ${survivors.join(", ")} |`;
     tableRows.push(row);
     console.log(row);
-    await Bun.write(sourcePath, originalBytes);
+    await sourceFiles.write(originalBytes);
   }
 } finally {
-  await Bun.write(sourcePath, originalBytes);
-  const restoredBytes = await Bun.file(sourcePath).bytes();
+  await sourceFiles.write(originalBytes);
+  const restoredBytes = await sourceFiles.bytes();
   restored =
     restoredBytes.length === originalBytes.length &&
     restoredBytes.every((byte, index) => byte === originalBytes[index]);

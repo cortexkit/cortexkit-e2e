@@ -1,4 +1,6 @@
-import { join } from "node:path";
+import { analyze } from "../verify-authority-split.js";
+import { readFileSync } from "node:fs";
+import { join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
@@ -7,6 +9,7 @@ const baselinePath = join(
   "native/chaos-wire/authority-reachability-baseline.txt",
 );
 const authoritySourceSuffix = "native/chaos-wire/src/aimock_v3_authority.rs";
+const sourcePrefix = "native/chaos-wire/src/";
 const recoveryCompilerSourceSuffix =
   "native/chaos-wire/src/aimock_v3_recovery_compiler.rs";
 const authorityPath = join(repositoryRoot, authoritySourceSuffix);
@@ -64,13 +67,28 @@ const trackedAuthorityUniverse = new Set([
 ]);
 if (
   expectedAuthorityDead.size !== 0 ||
-  expectedReachable.size !== 116 ||
-  trackedAuthorityUniverse.size !== 116
+  expectedReachable.size !== 112 ||
+  trackedAuthorityUniverse.size !== 112
 ) {
   throw new Error(
     `authority baseline shape drifted: ${expectedAuthorityDead.size} dead + ${expectedReachable.size} reachable = ${trackedAuthorityUniverse.size} tracked`,
   );
 }
+
+// Every tracked symbol names its physical owner, including the two descriptor
+// types already owned by aimock_v3.rs before this extraction.
+const retiredNames = baselineLines.filter((line) => line.startsWith("# retired ")).map((line) => line.slice(10).split(" — ")[0]);
+if (retiredNames.length !== 4 || !["VerifiedHostBootstrapRootValues", "VerifiedHostBootstrapRoots", "path", "supplied_keys"].every((name) => retiredNames.includes(name))) throw new Error("historical retirement inventory drifted");
+const trackedOwners = new Set([...trackedAuthorityUniverse].map((entry) => entry.slice(0, entry.lastIndexOf("::"))));
+const ownerOriginals = new Map([...trackedOwners].map((owner) => [join(repositoryRoot, sourcePrefix, owner), readFileSync(join(repositoryRoot, sourcePrefix, owner))]));
+const positiveControl = "authority_reachability_instrument_control";
+for (const entry of trackedAuthorityUniverse) {
+  const split = entry.lastIndexOf("::"), owner = entry.slice(0, split), symbol = entry.slice(split + 2);
+  const declarations = analyze(join(repositoryRoot, sourcePrefix, owner)).rows;
+  if (!declarations.some((row) => row.kind !== "field" && row.key.split("::").at(-1) === symbol)) throw new Error("tracked non-retired declaration missing: " + entry);
+}
+console.log("authority declaration positive controls: " + trackedAuthorityUniverse.size + " live; " + retiredNames.length + " retired; historical universe " + (trackedAuthorityUniverse.size + retiredNames.length));
+const observedOwnerControls = new Set<string>();
 
 // The test-only directory seam must not make a runtime-selected directory reachable in production.
 const transport = await Bun.file(transportPath).text();
@@ -113,6 +131,11 @@ try {
     authorityPath,
     originalAuthorityText.replace(recoveryCompilerAllowance, recoveryCompilerModule),
   );
+  for (const [path, bytes] of ownerOriginals) {
+    const source = path === authorityPath ? originalAuthorityText.replace(recoveryCompilerAllowance, recoveryCompilerModule) : new TextDecoder().decode(bytes);
+    const owner = relative(join(repositoryRoot, sourcePrefix), path);
+    await Bun.write(path, source + "\nfn " + positiveControl + "_" + owner.replace(/[^a-zA-Z0-9]/g, "_") + "() {}\n");
+  }
   cargo = Bun.spawnSync(
     [
       "cargo",
@@ -125,7 +148,7 @@ try {
     ],
     {
       cwd: repositoryRoot,
-      env: { ...process.env, CARGO_TERM_COLOR: "never" },
+      env: { ...process.env, CARGO_TERM_COLOR: "never", RUSTC_WRAPPER: "", CARGO_BUILD_RUSTC_WRAPPER: "" },
       stdout: "pipe",
       stderr: "pipe",
     },
@@ -133,8 +156,12 @@ try {
 } finally {
   await Promise.all([
     Bun.write(authorityPath, originalAuthorityBytes),
+    ...[...ownerOriginals].map(([path, bytes]) => Bun.write(path, bytes)),
     Bun.write(libPath, originalLibBytes),
   ]);
+}
+for (const [path, bytes] of ownerOriginals) {
+  if (!bytesEqual(await Bun.file(path).bytes(), bytes)) throw new Error("owner source not restored byte-identically: " + path);
 }
 const restoredLibBytes = await Bun.file(libPath).bytes();
 if (!bytesEqual(restoredLibBytes, originalLibBytes)) {
@@ -188,28 +215,28 @@ for (const line of (cargo.stdout?.toString() ?? "").split("\n")) {
     if (sourceLine === undefined) continue;
     const symbol = sourceLine.slice(span.column_start - 1, span.column_end - 1).trim();
     if (symbol.length === 0) continue;
-    if (span.file_name?.endsWith(authoritySourceSuffix)) {
-      authorityCompilerDead.add(symbol);
+    const owner = [...trackedOwners].find((owner) => span.file_name?.endsWith(sourcePrefix + owner));
+    if (owner !== undefined) {
+      if (symbol === positiveControl + "_" + owner.replace(/[^a-zA-Z0-9]/g, "_")) observedOwnerControls.add(owner);
+      else authorityCompilerDead.add(owner + "::" + symbol);
     } else if (span.file_name?.endsWith(recoveryCompilerSourceSuffix)) {
       recoveryCompilerDead.add(symbol);
     }
   }
 }
 
-// Built-in positive control for the authority half. The tracked baseline is 0 dead, so if this
-// parse went blind for the authority file (a renamed file, a changed span shape, a different
-// lint code) it would read 0 tracked dead and pass for the wrong reason. rustc reports dozens of
-// UNtracked dead items in that file (rejection-struct `code`/`detail` fields, see below), so an
-// empty unfiltered set means the instrument saw nothing, not that the code is clean. The
-// recovery-compiler half needs no separate control: its baseline expects a dead symbol, so a
-// blind parse fails it already.
-if (authorityCompilerDead.size === 0) {
+// Each physical owner must emit its own deliberately unused function. The
+// tracked dead set is empty, so seeing no diagnostics is not a positive result:
+// it could mean the file path or diagnostic parser stopped matching rustc.
+if (authorityCompilerDead.size === 0 || observedOwnerControls.size !== trackedOwners.size) {
   console.error(
     "authority reachability probe is blind: rustc reported no dead_code item in " +
-      `${authoritySourceSuffix}, where it reports many untracked ones; refusing to trust a clean result`,
+      `${authoritySourceSuffix} owners (${observedOwnerControls.size}/${trackedOwners.size} controls); refusing to trust a clean result`,
   );
   process.exit(3);
 }
+
+console.log(`authority instrumentation positive controls: ${observedOwnerControls.size}/${trackedOwners.size} physical owners`);
 
 const actualTrackedAuthorityDead = new Set(
   [...authorityCompilerDead].filter((symbol) => trackedAuthorityUniverse.has(symbol)),
@@ -252,20 +279,9 @@ if (
   );
 }
 
-// STATE THE SCOPE BESIDE THE NUMBER, because the two halves of this probe are NOT equally
-// strong and the difference is invisible from a bare count.
-//
-// The recovery-compiler half is exact-set over EVERY dead symbol rustc reports in that file:
-// a newly-dead symbol fails, in both directions. The authority half is filtered to a tracked
-// universe of named authority-chain symbols, so a dead symbol OUTSIDE that list is not
-// tracked at all -- and there are currently ~75 of them in the authority file, mostly `code`
-// and `detail` fields on rejection structs that are carried as diagnostic payload rather than
-// read programmatically. Tracking those would be churn, so the filtering is deliberate.
-//
-// What was NOT deliberate is how the old line read. "0 dead, 116 reachable" was quoted in a
-// delivery artifact as evidence the authority module had no dead code; it means only that
-// none of 116 NAMED symbols is dead, while rustc reports 86 dead items across the two files.
-// An enumeration has to carry its key next to its result or the number travels without it.
+// Report the scope with the counts: authority liveness covers only the named
+// declarations; the recovery compiler comparison covers every dead symbol rustc
+// reports in its file. Unlisted authority fields are not evidence of a regression.
 console.log(
   [
     `authority reachability baseline matches: ${actualTrackedAuthorityDead.size} dead, ` +

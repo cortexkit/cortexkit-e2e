@@ -376,8 +376,9 @@ fn receiver_fdinfo_survives_global_lock_position_shift() {
 
 #[test]
 fn receiver_fdinfo_rejections_have_production_emitters() {
-    let source = include_str!("../aimock_v3_authority.rs");
-    let production = source.split("\n#[cfg(test)]\nmod tests").next().unwrap();
+    let production = include_str!("receiver_store.rs");
+    assert_eq!(production.matches("fn read_receiver_fdinfo_from(").count(), 1,
+        "fdinfo audit must see the receiver-store lock observer");
     for emitter in [
         "fdinfo open failed:",
         "fdinfo read failed:",

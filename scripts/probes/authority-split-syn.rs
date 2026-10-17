@@ -18,7 +18,7 @@ impl Inventory {
     fn row(&mut self, name: String, kind: &str, vis: &Visibility, span: proc_macro2::Span) {
         let mut path = self.scope.clone();
         path.push(name);
-        self.rows.push(format!("{{\"key\":{},\"kind\":{},\"visibility\":{},\"line\":{},\"column\":{},\"endColumn\":{}}}", quoted(&path.join("::")), quoted(kind), quoted(&visibility(vis)), span.start().line, vis.span().start().column, vis.span().end().column));
+        self.rows.push(format!("{{\"key\":{},\"kind\":{},\"visibility\":{},\"line\":{},\"endLine\":{},\"column\":{},\"endColumn\":{}}}", quoted(&path.join("::")), quoted(kind), quoted(&visibility(vis)), span.start().line, span.end().line, vis.span().start().column, vis.span().end().column));
     }
 }
 impl<'ast> Visit<'ast> for Inventory {
@@ -50,9 +50,13 @@ impl<'ast> Visit<'ast> for Inventory {
         if owns_scope { self.scope.pop(); }
     }
     fn visit_field(&mut self, field: &'ast syn::Field) {
-        let name = field.ident.as_ref().map(|s| s.to_string()).unwrap_or_else(|| format!("#{}", field.span().start().column));
+        let name = field.ident.as_ref().map(|s| s.to_string()).unwrap_or_else(|| "#tuple".to_string());
         self.row(name, "field", &field.vis, field.span());
         visit::visit_field(self, field);
+    }
+    fn visit_impl_item_const(&mut self, item: &'ast syn::ImplItemConst) {
+        self.row(item.ident.to_string(), "associated_const", &item.vis, item.span());
+        visit::visit_impl_item_const(self, item);
     }
     fn visit_impl_item_fn(&mut self, method: &'ast syn::ImplItemFn) {
         self.row(method.sig.ident.to_string(), "method", &method.vis, method.span());

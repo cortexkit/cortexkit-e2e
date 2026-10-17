@@ -1,3 +1,4 @@
+import { authorityProbeEdit } from "./authority-probe-sources.js";
 import { readFileSync } from "node:fs";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
@@ -384,7 +385,7 @@ function tail(output: string): string {
 }
 
 const filter = process.env.BUN_LISTENER_MUTATION_FILTER;
-const selected = filter === undefined ? mutations : mutations.filter((row) => row.label.includes(filter));
+const selected = (filter === undefined ? mutations : mutations.filter((row) => row.label.includes(filter))).map((row) => ({ ...row, edits: row.edits.map((entry) => entry.path === authority ? authorityProbeEdit(root, entry.pattern, entry.replacement) : entry) }));
 if (selected.length === 0) {
   console.error(`instrument error: no row matches ${filter}`);
   process.exit(3);

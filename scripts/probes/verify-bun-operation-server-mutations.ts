@@ -1,3 +1,4 @@
+import { authorityProbeEdit } from "./authority-probe-sources.js";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -97,7 +98,7 @@ function run(name: string): { readonly started: boolean; readonly success: boole
 }
 
 const filter = process.env.BUN_OPERATION_MUTATION_FILTER;
-const selected = filter === undefined ? mutations : mutations.filter((row) => row.label.includes(filter));
+const selected = (filter === undefined ? mutations : mutations.filter((row) => row.label.includes(filter))).map((row) => row.path === authority ? { ...row, ...authorityProbeEdit(root, row.pattern, row.replacement ?? "") } : row);
 if (selected.length === 0) {
   console.error(`instrument error: no row matches ${filter}`);
   process.exit(3);

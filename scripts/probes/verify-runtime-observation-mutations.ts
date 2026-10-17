@@ -1,12 +1,10 @@
+import { authorityProbeSources } from "./authority-probe-sources.js";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
-const sourcePath = join(
-  repositoryRoot,
-  "native/chaos-wire/src/aimock_v3_authority.rs",
-);
-const originalBytes = await Bun.file(sourcePath).bytes();
+const sourceFiles = authorityProbeSources(repositoryRoot);
+const originalBytes = await sourceFiles.bytes();
 const originalText = new TextDecoder().decode(originalBytes);
 
 interface TestResult {
@@ -97,8 +95,8 @@ function runTests(filter: string): TestResult {
 }
 
 async function restoreSource(): Promise<void> {
-  await Bun.write(sourcePath, originalBytes);
-  const restored = await Bun.file(sourcePath).bytes();
+  await sourceFiles.write(originalBytes);
+  const restored = await sourceFiles.bytes();
   const byteIdentical =
     restored.length === originalBytes.length &&
     restored.every((byte, index) => byte === originalBytes[index]);
@@ -202,7 +200,7 @@ try {
   console.log(
     `unclassified-family mutation: byte delta -${partitionDelta.removed}/+${partitionDelta.added}`,
   );
-  await Bun.write(sourcePath, partitionBytes);
+  await sourceFiles.write(partitionBytes);
   const partitionResult = runTests(partitionTest);
   if (
     partitionResult.success ||
@@ -217,7 +215,7 @@ try {
     );
   }
   console.log(`partition mutation red: ${partitionResult.failed[0]}`);
-  await Bun.write(sourcePath, originalBytes);
+  await sourceFiles.write(originalBytes);
 
   for (const [index, configuredMutation] of mutations.entries()) {
     const mutation =
@@ -236,7 +234,7 @@ try {
     );
     const delta = byteDelta(originalBytes, mutatedBytes);
     console.log(`${mutation.label}: byte delta -${delta.removed}/+${delta.added}`);
-    await Bun.write(sourcePath, mutatedBytes);
+    await sourceFiles.write(mutatedBytes);
     const result = runTests(runtimeTestFilter);
     if (result.success || result.failed.length === 0) {
       throw new Error(
@@ -269,7 +267,7 @@ try {
     console.log(
       `${mutation.direction}: ${mutation.label}; red=${result.failed.join(",")}; survivors=${survivors.join(",")}`,
     );
-    await Bun.write(sourcePath, originalBytes);
+    await sourceFiles.write(originalBytes);
   }
 
   const emitterTest =
@@ -301,7 +299,7 @@ try {
   console.log(
     `emitter deletion mutation: byte delta -${emitterDelta.removed}/+${emitterDelta.added}`,
   );
-  await Bun.write(sourcePath, emitterBytes);
+  await sourceFiles.write(emitterBytes);
   const emitterResult = runTests(emitterTest);
   if (
     emitterResult.success ||
@@ -313,7 +311,7 @@ try {
     );
   }
   console.log(`emitter deletion mutation red: ${emitterResult.failed[0]}`);
-  await Bun.write(sourcePath, originalBytes);
+  await sourceFiles.write(originalBytes);
   completed = true;
 } finally {
   await restoreSource();

@@ -1,169 +1,138 @@
-# Live dead-symbol baseline for the private v3 authority module.
+# Production reachability regression inventory for the private v3 authority.
 #
-# `run_sidecar` first hardens the single-threaded process, binds the dedicated probe socket, and gives
-# its server the lifecycle's shared `LiveAuthorityLifecyclePhase`; only the no-argument sidecar path
-# then acquires the receiver lock and opens the session-anchor Store. Probe replies therefore read the
-# same atomic lifecycle phase while probe clients remain in a Store-free module. The sidecar verifies
-# the provisioner-issued signing key, selects explicit genesis only when receiver.lock was durably
-# created for the first connection, and loads the retained anchor on every established connection. It
-# constructs the challenge from that selected start and binds a transport channel to the corresponding
-# genesis/retained frame-sequence mode. The wired channel
-# sends that challenge, collects refusal evidence before the terminal refusal transition, or collects
-# an accepted epoch through its manifest. It keeps runner-supplied ledger evidence separate from the
-# sidecar-opened ledger paths. `canonical_bytes`, `decode`, `field`, `object`, and `text` leave the dead
-# set through that evidence assembly. `is_lower_hex_64` is reachable through retained-checkpoint
-# validation. `begin_explicit_genesis` and `load_retained` also have their first production callers but
-# postdate the frozen 116-symbol universe. The prior receiver-store slice made RECEIVER_LOCK_ENTRY,
-# ReceiverLockGuard, RequiredStoreOwner, and STORE_ROOT reachable; `under_receiver_lock` also
-# postdates the frozen universe. The lifecycle admission path makes AuthorityLifecycleAdapter
-# now reachable, and append_host_lifecycle_envelope has its first production caller; that method also
-# postdates the frozen universe. Receiver-key publication gives EnrollmentPublicMaterial its first
-# production consumer. The Store replay head minter makes SINGLE_SIGNER_SCHEMA reachable through
-# receiver-key envelope signing and authority_encoded_payload reachable through its exact enrollment
-# replay join. Runner lifecycle admission now verifies and persists VolumeEnrollmentHead,
-# ProcessActivation, and FreshnessHead through Fresh; admit_volume_enrollment_head,
-# admit_process_activation, admit_freshness_head, and their durable-effect verifiers are reachable but
-# postdate the frozen 116-symbol universe. The production driver now compiles and executes genesis and
-# replacement recovery plans through AuthorityReady, then revalidates AuthorityUse before retaining
-# the context for open-ended lifecycle dispatch. Replacement admission retains live Revocation
-# evidence and clears old lifecycle state when the new receiver enrolls, matching replay. The probe
-# slice starts and ends at 0 dead / 116 reachable, so no pre-existing tracked authority symbol can
-# leave an already-empty dead set. `LiveAuthorityLifecyclePhase::{new,get,set}` and the probe reply
-# path are introduced with production callers and therefore enter the repository live rather than
-# departing from the frozen dead-symbol set.
+# Each `# reachable owner.rs::symbol` entry must have a real Rust declaration in
+# that physical source file and must not appear in the compiler's dead-code set.
+# The historical inventory had 116 names: 112 are live declarations and four are
+# explicitly retired below. A missing non-retired declaration is an error, not
+# evidence that a renamed symbol remains reachable.
 #
-# The Bun listener wiring replaces the production driver call with
-# `drive_runner_lifecycle_events_with_bun_acceptor`, which binds `authority.sock` through
-# `bind_bun_authority_socket` once AuthorityReady is reached and serves each accepted connection on
-# a dedicated thread (`BunSessionAcceptor`, `spawn_bun_accept_loop`, `run_bun_accept_loop`). These
-# enter live with that production caller. The former entries `drive_runner_lifecycle_events` and
-# `drive_runner_lifecycle_events_shared` keep their signatures under `#[cfg(test)]` for the existing
-# driver tests; neither is in the tracked universe, so the list below is unchanged.
+# scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the
+# authority's inherited dead-code allowance and adds a uniquely named unused
+# function to every recorded source owner. The compiler must report each control,
+# so a stale path or blind diagnostic parser cannot look like a clean result.
+# All edited files are restored byte-identically, including included root data.
 #
-# scripts/probes/verify-authority-reachability-baseline.ts temporarily removes the module allowance,
-# runs the compiler, derives diagnostics for aimock_v3_authority.rs, and compares the tracked dead set
-# below. The blanket allowance comes off when this list reaches zero.
+# Only the listed authority symbols are tracked: unrelated diagnostic-only fields
+# may remain unused. The recovery compiler's separate inventory below instead
+# checks the exact set of all dead symbols in that file, in both directions.
+# reachable aimock_v3.rs::DescriptorReplayFrame
+# reachable aimock_v3.rs::DescriptorReplaySnapshot
+# reachable aimock_v3_authority/model.rs::LinuxBoottimeClock
+# reachable aimock_v3_authority.rs::RECEIVER_LOCK_ENTRY
+# reachable aimock_v3_authority/model.rs::ReceiverLockGuard
+# reachable aimock_v3_authority/model.rs::RequiredStoreOwner
+# reachable aimock_v3_authority.rs::SPKI_PREFIX
+# reachable aimock_v3_authority.rs::STORE_ROOT
+# reachable aimock_v3_authority.rs::TrustedBootstrapKey
+# retired VerifiedHostBootstrapRootValues — renamed to VerifiedAuthorityAnchors in August; retained only as history
+# retired VerifiedHostBootstrapRoots — renamed to VerifiedAuthorityAnchors in August; retained only as history
+# reachable aimock_v3_authority.rs::canonical
+# reachable aimock_v3_authority.rs::canonical_bytes
+# reachable aimock_v3_authority.rs::canonical_decimal
+# reachable aimock_v3_authority.rs::decode
+# reachable aimock_v3_authority.rs::digest
+# reachable aimock_v3_authority.rs::domain_digest
+# reachable aimock_v3_authority.rs::failure
+# reachable aimock_v3_authority.rs::field
+# reachable aimock_v3_authority.rs::is_lower_hex_64
+# reachable aimock_v3_authority.rs::object
+# retired path — parameter name captured by the historical parser, not a declaration
+# retired supplied_keys — parameter name captured by the historical parser, not a declaration
+# reachable aimock_v3_authority.rs::text
+# reachable aimock_v3_authority.rs::AUTHORITY_RECORD_SCHEMA
+# reachable aimock_v3_authority.rs::SINGLE_SIGNER_SCHEMA
+# reachable aimock_v3_authority/model.rs::AuthorityLifecycleAdapter
+# reachable aimock_v3_authority.rs::COMMAND_BUNDLES_ENTRY
+# reachable aimock_v3_authority.rs::COMMAND_BUNDLE_SHA256_ENTRY
+# reachable aimock_v3_authority/model.rs::DirectoryCapability
+# reachable aimock_v3_authority/model.rs::DirectorySnapshot
+# reachable aimock_v3_authority/model.rs::EnrollmentPublicMaterial
+# reachable aimock_v3_authority/model.rs::FixedDirectoryCapabilities
+# reachable aimock_v3_authority.rs::INGRESS_BODIES_ENTRY
+# reachable aimock_v3_authority/model.rs::InheritedFdProcessHardeningProof
+# reachable aimock_v3_authority/model.rs::JournalReplay
+# reachable aimock_v3_authority.rs::MAX_LIFECYCLE_BYTES
+# reachable aimock_v3_authority/model.rs::ObservedFrame
+# reachable aimock_v3_authority/model.rs::ParsedAuthorityRecord
+# reachable aimock_v3_authority/model.rs::PlannedRepair
+# reachable aimock_v3_authority.rs::QUARANTINE_ENTRY
+# reachable aimock_v3_authority/model.rs::ReceiverSecret
+# reachable aimock_v3_authority/model.rs::RecoveryExecution
+# reachable aimock_v3_authority/model.rs::RecoveryPlan
+# reachable aimock_v3_authority/model.rs::ReplayedLifecycle
+# reachable aimock_v3_authority/model.rs::StoreJournals
+# reachable aimock_v3_authority/model.rs::ValidityWindow
+# reachable aimock_v3_authority/filesystem.rs::allocation_unit
+# reachable aimock_v3_authority/lifecycle_evidence.rs::authority_encoded_payload
+# reachable aimock_v3_authority/filesystem.rs::clear_errno
+# reachable aimock_v3_authority/filesystem.rs::directory_identity_value
+# reachable aimock_v3_authority/lifecycle_records.rs::empty
+# reachable aimock_v3_authority/filesystem.rs::file_metadata_value
+# reachable aimock_v3_authority/journals.rs::journal_replay
+# reachable aimock_v3_authority/journals.rs::latest_receipt
+# reachable aimock_v3_authority/filesystem.rs::observe_directory_snapshot
+# reachable aimock_v3_authority/filesystem.rs::open_entry
+# reachable aimock_v3_authority/journals.rs::open_journal
+# reachable aimock_v3_authority/lifecycle_records.rs::parse_authority_record
+# reachable aimock_v3_authority/lifecycle_records.rs::receiver_key_from_enrollment
+# reachable aimock_v3_authority/lifecycle_records.rs::replay_authority_lifecycle
+# reachable aimock_v3_authority/lifecycle_records.rs::transition
+# reachable aimock_v3_authority/filesystem.rs::validate_entry_name
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verify_bootstrap_exactness
+# reachable aimock_v3_authority/receiver_store.rs::verify_hardening_capability_evidence
+# reachable aimock_v3_authority/journals.rs::verify_journal_head_binding
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verify_lifecycle_head_vector
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verify_lifecycle_join
+# reachable aimock_v3_authority/model.rs::AuthorityContext
+# reachable aimock_v3_authority/model.rs::AuthorityReady
+# reachable aimock_v3_authority/model.rs::AuthorityUse
+# reachable aimock_v3_authority/model.rs::NonceEvidenceProjection
+# reachable aimock_v3_authority/model.rs::PerformedFilesystemEffect
+# reachable aimock_v3_authority/model.rs::PerformedJournalEffect
+# reachable aimock_v3_authority/model.rs::PerformedRepair
+# reachable aimock_v3_authority/filesystem.rs::destination_parts
+# reachable aimock_v3_authority/filesystem.rs::directory_for_role
+# reachable aimock_v3_authority.rs::domain_digest_u64
+# reachable aimock_v3_authority/filesystem.rs::entry_parts
+# reachable aimock_v3_authority/filesystem.rs::execute_filesystem_effect
+# reachable aimock_v3_authority/filesystem.rs::execute_required_fsyncs
+# reachable aimock_v3_authority/recovery.rs::expected_receipt_suffix
+# reachable aimock_v3_authority/filesystem.rs::filesystem_entry_sort_key
+# reachable aimock_v3_authority/journals.rs::fixed_journal_id
+# reachable aimock_v3_authority/recovery.rs::frame_for_receipt
+# reachable aimock_v3_authority/filesystem.rs::inventory_item_key
+# reachable aimock_v3_authority/filesystem.rs::native_fsync_evidence
+# reachable aimock_v3_authority/filesystem.rs::no_replace_link
+# reachable aimock_v3_authority/filesystem.rs::observed_entry
+# reachable aimock_v3_authority/recovery.rs::operation_append_expectation
+# reachable aimock_v3_authority/recovery.rs::phase_locator
+# reachable aimock_v3_authority/recovery.rs::receipt_sequence
+# reachable aimock_v3_authority/filesystem.rs::snapshot_entry
+# reachable aimock_v3_authority/filesystem.rs::unlink_entry
+# reachable aimock_v3_authority/filesystem.rs::validate_fsync_plan
+# reachable aimock_v3_authority/filesystem.rs::validate_role_entry_name
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verified_bound_artifact_bytes
+# reachable aimock_v3_authority/recovery.rs::verify_dependent_transaction_materialization
+# reachable aimock_v3_authority/recovery.rs::verify_filesystem_absence_observation
+# reachable aimock_v3_authority/recovery.rs::verify_filesystem_completion
+# reachable aimock_v3_authority/recovery.rs::verify_historical_noop_completion_proof
+# reachable aimock_v3_authority/recovery.rs::verify_historical_pre_recovery_heads
+# reachable aimock_v3_authority/recovery.rs::verify_historical_reconciliation
+# reachable aimock_v3_authority/recovery.rs::verify_historical_replay_evidence
+# reachable aimock_v3_authority/filesystem.rs::verify_inventory_item
+# reachable aimock_v3_authority/recovery.rs::verify_nonce_evidence
+# reachable aimock_v3_authority/recovery.rs::verify_only_recovery_effect
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verify_prerequisite_evidence
+# reachable aimock_v3_authority/recovery.rs::verify_recovery_append_route
+# reachable aimock_v3_authority/recovery.rs::verify_recursive_historical_locator_order
+# reachable aimock_v3_authority/recovery.rs::verify_reference_receipts
+# reachable aimock_v3_authority/recovery.rs::verify_resolved_dependency
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verify_seal_prerequisites
+# reachable aimock_v3_authority/lifecycle_evidence.rs::verify_seal_summaries
+# reachable aimock_v3_authority/recovery.rs::verify_source_prefix_heads
+# reachable aimock_v3_authority/lifecycle/current.rs::use_authority
 #
-# The original tracked universe contained 116 symbols across 130 warning sites. These 114 departures
-# are now required to stay reachable; the drift probe fails if any returns to the compiler's dead set.
-# reachable DescriptorReplayFrame
-# reachable DescriptorReplaySnapshot
-# reachable LinuxBoottimeClock
-# reachable RECEIVER_LOCK_ENTRY
-# reachable ReceiverLockGuard
-# reachable RequiredStoreOwner
-# reachable SPKI_PREFIX
-# reachable STORE_ROOT
-# reachable TrustedBootstrapKey
-# reachable VerifiedHostBootstrapRootValues
-# reachable VerifiedHostBootstrapRoots
-# reachable canonical
-# reachable canonical_bytes
-# reachable canonical_decimal
-# reachable decode
-# reachable digest
-# reachable domain_digest
-# reachable failure
-# reachable field
-# reachable is_lower_hex_64
-# reachable object
-# reachable path
-# reachable supplied_keys
-# reachable text
-# reachable AUTHORITY_RECORD_SCHEMA
-# reachable SINGLE_SIGNER_SCHEMA
-# reachable AuthorityLifecycleAdapter
-# reachable COMMAND_BUNDLES_ENTRY
-# reachable COMMAND_BUNDLE_SHA256_ENTRY
-# reachable DirectoryCapability
-# reachable DirectorySnapshot
-# reachable EnrollmentPublicMaterial
-# reachable FixedDirectoryCapabilities
-# reachable INGRESS_BODIES_ENTRY
-# reachable InheritedFdProcessHardeningProof
-# reachable JournalReplay
-# reachable MAX_LIFECYCLE_BYTES
-# reachable ObservedFrame
-# reachable ParsedAuthorityRecord
-# reachable PlannedRepair
-# reachable QUARANTINE_ENTRY
-# reachable ReceiverSecret
-# reachable RecoveryExecution
-# reachable RecoveryPlan
-# reachable ReplayedLifecycle
-# reachable StoreJournals
-# reachable ValidityWindow
-# reachable allocation_unit
-# reachable authority_encoded_payload
-# reachable clear_errno
-# reachable directory_identity_value
-# reachable empty
-# reachable file_metadata_value
-# reachable journal_replay
-# reachable latest_receipt
-# reachable observe_directory_snapshot
-# reachable open_entry
-# reachable open_journal
-# reachable parse_authority_record
-# reachable receiver_key_from_enrollment
-# reachable replay_authority_lifecycle
-# reachable transition
-# reachable validate_entry_name
-# reachable verify_bootstrap_exactness
-# reachable verify_hardening_capability_evidence
-# reachable verify_journal_head_binding
-# reachable verify_lifecycle_head_vector
-# reachable verify_lifecycle_join
-# reachable AuthorityContext
-# reachable AuthorityReady
-# reachable AuthorityUse
-# reachable NonceEvidenceProjection
-# reachable PerformedFilesystemEffect
-# reachable PerformedJournalEffect
-# reachable PerformedRepair
-# reachable destination_parts
-# reachable directory_for_role
-# reachable domain_digest_u64
-# reachable entry_parts
-# reachable execute_filesystem_effect
-# reachable execute_required_fsyncs
-# reachable expected_receipt_suffix
-# reachable filesystem_entry_sort_key
-# reachable fixed_journal_id
-# reachable frame_for_receipt
-# reachable inventory_item_key
-# reachable native_fsync_evidence
-# reachable no_replace_link
-# reachable observed_entry
-# reachable operation_append_expectation
-# reachable phase_locator
-# reachable receipt_sequence
-# reachable snapshot_entry
-# reachable unlink_entry
-# reachable validate_fsync_plan
-# reachable validate_role_entry_name
-# reachable verified_bound_artifact_bytes
-# reachable verify_dependent_transaction_materialization
-# reachable verify_filesystem_absence_observation
-# reachable verify_filesystem_completion
-# reachable verify_historical_noop_completion_proof
-# reachable verify_historical_pre_recovery_heads
-# reachable verify_historical_reconciliation
-# reachable verify_historical_replay_evidence
-# reachable verify_inventory_item
-# reachable verify_nonce_evidence
-# reachable verify_only_recovery_effect
-# reachable verify_prerequisite_evidence
-# reachable verify_recovery_append_route
-# reachable verify_recursive_historical_locator_order
-# reachable verify_reference_receipts
-# reachable verify_resolved_dependency
-# reachable verify_seal_prerequisites
-# reachable verify_seal_summaries
-# reachable verify_source_prefix_heads
-# reachable use_authority
-#
-# 0 tracked dead symbols at 0 tracked warning sites in aimock_v3_authority.rs.
+# 0 tracked dead symbols at 0 tracked warning sites across the recorded physical source owners.
 
 # Recovery compiler dead-symbol baseline.
 #
