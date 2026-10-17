@@ -376,3 +376,51 @@ test("CKE2E_BIN_SOURCE forces a source, and an unknown value is refused", () => 
   });
   expect(() => resolveSiblingDefault(source, "ck-engram", "sourcee", published)).toThrow(/CKE2E_BIN_SOURCE/);
 });
+
+// macOS only: a copy with a debug map is stripped and re-signed, and one without stays
+// byte-identical. The fixtures are real Mach-O programs, because a shell script never
+// reaches the strip path.
+function compileProgram(root: string, name: string, debug: boolean): string {
+  mkdirSync(root, { recursive: true });
+  const source = join(root, `${name}.c`);
+  writeFileSync(source, "int main(void) { return 7; }\n");
+  const output = join(root, name);
+  const args = debug ? ["-g", "-o", output, source] : ["-o", output, source];
+  const result = Bun.spawnSync(["cc", ...args], { env: process.env });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return output;
+}
+
+function debugMapEntries(path: string): number {
+  const result = Bun.spawnSync(["nm", "-ap", path], { env: process.env });
+  expect(result.exitCode, result.stderr.toString()).toBe(0);
+  return result.stdout.toString().split("\n").filter((line) => line.includes(" OSO ")).length;
+}
+
+test.if(process.platform === "darwin")("a copy with a macOS debug map is stripped, re-signed and still runs", () => {
+  const cache = isolatedCache();
+  const source = compileProgram(join(cache, "src-debug"), "ck-debugged", true);
+  const sourceBytes = readFileSync(source);
+  // The positive control: without it, a compiler that stopped emitting debug maps would
+  // make this test pass while the strip path never ran.
+  expect(debugMapEntries(source)).toBeGreaterThan(0);
+  process.env.CALLOSUM_BIN = source;
+  const pinnedPath = callosumBin();
+  expect(pinnedPath).not.toBe(source);
+  expect(debugMapEntries(pinnedPath)).toBe(0);
+  expect(statSync(pinnedPath).mode & 0o777).toBe(statSync(source).mode & 0o777);
+  expect(Bun.spawnSync([pinnedPath], { env: process.env }).exitCode).toBe(7);
+  expect(Bun.spawnSync(["codesign", "--verify", pinnedPath], { env: process.env }).exitCode).toBe(0);
+  // The source build is never modified.
+  expect(readFileSync(source)).toEqual(sourceBytes);
+});
+
+test.if(process.platform === "darwin")("a Mach-O copy without a debug map stays byte-identical", () => {
+  const cache = isolatedCache();
+  const source = compileProgram(join(cache, "src-plain"), "ck-plain", false);
+  expect(debugMapEntries(source)).toBe(0);
+  process.env.CALLOSUM_BIN = source;
+  const pinnedPath = callosumBin();
+  expect(pinnedPath).not.toBe(source);
+  expect(readFileSync(pinnedPath)).toEqual(readFileSync(source));
+});

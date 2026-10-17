@@ -20,6 +20,7 @@
 // hit skips the 1000ms+ assessment, and it is a net loss for any workload that
 // pins a binary once and never re-execs it.
 
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import {
   constants,
@@ -273,7 +274,7 @@ function pin(src: string, name: string): string {
   // NON-EXECUTABLE source spawnable -- caught by tests/rig-teardown.test.ts, which
   // asserts that a 0644 program fails with EACCES.
   const permissions = statSync(source).mode & 0o777;
-  const digest = createHash("sha256").update(readFileSync(source)).update(`\0${permissions.toString(8)}`).digest("hex");
+  const digest = createHash("sha256").update(SNAPSHOT_FORMAT).update(readFileSync(source)).update(`\0${permissions.toString(8)}`).digest("hex");
   const root = pinCacheRoot();
   sweepPinCacheOnce(root);
   const destinationDir = join(root, digest);
@@ -308,6 +309,7 @@ function publishSnapshot(source: string, destination: string): void {
     // so a misconfigured binary path spawned instead of failing with EACCES. The
     // snapshot must be a faithful copy, not a more privileged one.
     copyFileSync(source, staging, constants.COPYFILE_EXCL);
+    if (process.platform === "darwin") stripMacDebugMap(staging);
     try {
       linkSync(staging, destination);
     } catch (error) {
@@ -326,6 +328,41 @@ function publishSnapshot(source: string, destination: string): void {
   }
 }
 
+// Part of every cache key. A copy is the source plus whatever publication does to it, so
+// when that changes, the key must too: otherwise entries made the old way keep being
+// reused. Entries made before macOS debug maps were stripped carry no tag, so they're
+// never reused and the sweep ages them out.
+const SNAPSHOT_FORMAT = "snapshot-format-v2:strip-macos-debug-map\0";
+
+const MACH_O_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
+
+// A macOS debug build carries a debug map: one entry per object file, naming its path
+// in the build folder. When anything symbolicates the running copy (a crash backtrace,
+// for one), macOS opens those files, and when the build folder is on an external drive
+// that raises a "would like to access files on a removable volume" prompt. Source-built
+// broca clients had hundreds of such entries pointing at the external drive.
+//
+// So a copy with a debug map gets it stripped (`strip -S` keeps the function names) and
+// is re-signed ad hoc, since stripping invalidates the signature. A copy with no debug
+// map, which includes every placed binary, stays byte-identical and keeps its original
+// signature: re-signing would replace a real signing identity. A strip or sign that
+// fails stops publication with the tool and file named, rather than spawning a copy
+// that may not run.
+function stripMacDebugMap(path: string): void {
+  const header = readFileSync(path).subarray(0, 4);
+  if (header.length < 4 || !MACH_O_MAGICS.has(header.readUInt32BE(0))) return;
+  const run = (tool: string, args: string[]): string => {
+    const result = spawnSync(tool, args, { encoding: "utf8", maxBuffer: 1024 * 1024 * 1024 });
+    if (result.error !== undefined || result.status !== 0) {
+      throw new Error(`${tool} ${args.join(" ")} failed for ${path}: ${result.error?.message ?? result.stderr.trim()}`);
+    }
+    return result.stdout;
+  };
+  if (!/ OSO /.test(run("nm", ["-ap", path]))) return;
+  run("strip", ["-S", path]);
+  run("codesign", ["--force", "--sign", "-", path]);
+}
+
 /** Keep executable-relative companions together without mixing builds in the cache. */
 function pinWithCompanion(src: string, companion: string, name: string): readonly [string, string] {
   if (!existsSync(src) || !existsSync(companion)) return [src, companion];
@@ -336,7 +373,7 @@ function pinWithCompanion(src: string, companion: string, name: string): readonl
   if (memo !== undefined && memo.every((path) => existsSync(path))) return memo;
 
   // Length-framed metadata separates the files even if their contents contain NULs.
-  const hash = createHash("sha256").update("companion-pair\0");
+  const hash = createHash("sha256").update(SNAPSHOT_FORMAT).update("companion-pair\0");
   for (let index = 0; index < sources.length; index++) {
     const bytes = readFileSync(sources[index]!);
     const permissions = statSync(sources[index]!).mode & 0o777;
