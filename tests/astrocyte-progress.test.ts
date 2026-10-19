@@ -121,7 +121,7 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These five fields match Astrocyte's closed production decoder (`DecodedConfig` in
+        // These six fields match Astrocyte's closed production decoder (`DecodedConfig` in
         // crates/astrocyte-module/src/config.rs), which rejects unknown fields and requires
         // every member. When --check-config rejects this seed, re-derive it from that struct.
         // Fusiform is reached through the daemon; broca is read from its store file.
@@ -129,12 +129,15 @@ gated(() => {
           poll_interval_secs: 1,
           qta_connection_file: null,
           fusiform_connection_file: connectionFile,
+          // Providers whose reasoning tokens are priced at the output rate (a root member
+          // since astrocyte 5fcad52; it used to sit inside subscription_multiplier). Empty, as
+          // before the move: this suite's facts carry input and output tokens only.
+          reasoning_billed_as_output: [],
           // Astrocyte's own empty form (NO_MULTIPLIER in its config tests): no subscription
           // plans to derive a multiplier for. This suite prices a metered API fact, which the
           // multiplier does not touch.
           subscription_multiplier: {
             api_twins: {},
-            reasoning_billed_as_output: [],
             plan_price_overrides: {},
             quota_providers: {},
           },
@@ -332,12 +335,15 @@ gated(() => {
         type Charge = { outcome: string; unpriced_reason: string | null; charge_nanos: number | null; currency: string | null; resolved_at_ms: number | null; quantity_units: number | null; quantity_exponent: number | null; role: string };
         let charge: Charge | null = null;
         await eventually(`astrocyte charge arrival for ${fact.event_id} ${role}`, () => {
+          // Since astrocyte's store migration 23, measurement and priced_charge reference an
+          // event by its integer event_key, and only usage_event keeps the text event_id.
           charge = db.query<Charge, [string, string]>(`
             SELECT c.outcome, c.unpriced_reason, c.charge_nanos, c.currency, c.resolved_at_ms,
               m.quantity_units, m.quantity_exponent, m.role
-            FROM priced_charge c JOIN measurement m
-              ON m.event_id=c.event_id AND m.role=c.role AND m.unit=c.unit
-            WHERE c.event_id=? AND c.role=? AND c.unit='token'
+            FROM usage_event e
+              JOIN priced_charge c ON c.event_key=e.event_key
+              JOIN measurement m ON m.event_key=c.event_key AND m.role=c.role AND m.unit=c.unit
+            WHERE e.event_id=? AND c.role=? AND c.unit='token'
             ORDER BY c.pricing_generation DESC LIMIT 1
           `).get(fact.event_id, role);
           return charge !== null;
