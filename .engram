@@ -2,15 +2,6 @@
 # Internal documents: history, ledgers, audits and designs moved out of docs/.
 .cortexkit/internal-docs/
 # Head working records: worker briefs, spec drafts, rulings, reviews and reports.
-# Each is listed under both folder names: prefrontal's rename moves .cortexkit/alfonso/
-# to .cortexkit/prefrontal/, and engram skips a listed path that doesn't exist, so the
-# list covers the records before and after the move. Drop the alfonso lines once it runs.
-.cortexkit/alfonso/prompts/
-.cortexkit/alfonso/drafts/
-.cortexkit/alfonso/specs/
-.cortexkit/alfonso/rulings/
-.cortexkit/alfonso/review/
-.cortexkit/alfonso/reports/
 .cortexkit/prefrontal/prompts/
 .cortexkit/prefrontal/drafts/
 .cortexkit/prefrontal/specs/
@@ -18,10 +9,6 @@
 .cortexkit/prefrontal/review/
 .cortexkit/prefrontal/reports/
 # Preserved patches of unfinished or salvaged work.
-.cortexkit/alfonso/salvage-post-readiness-loop.patch
-.cortexkit/alfonso/salvage-probe-contract.patch
-.cortexkit/alfonso/salvage-r1-replacement.patch
-.cortexkit/alfonso/f2b-wip-parser-and-amendment.patch
 .cortexkit/prefrontal/salvage-post-readiness-loop.patch
 .cortexkit/prefrontal/salvage-probe-contract.patch
 .cortexkit/prefrontal/salvage-r1-replacement.patch
