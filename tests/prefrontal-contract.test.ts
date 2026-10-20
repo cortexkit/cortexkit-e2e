@@ -11,10 +11,12 @@
 // single repository can check from inside itself is whether the built binaries
 // still speak the supervision protocol the deployed daemon expects.
 
-import { existsSync, readdirSync } from "node:fs";
-import { join } from "node:path";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { Database } from "bun:sqlite";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, prefrontalCoreBin, prefrontalRoutingBin } from "../src/bin.js";
@@ -83,6 +85,23 @@ gated(() => {
         { moduleId: CORE_MODULE_ID, program: CORE_BIN },
         { moduleId: ROUTING_MODULE_ID, program: ROUTING_BIN },
       ],
+      beforeStart(paths) {
+        // Production core refuses to open a store that has no operator verifier
+        // attestation, fresh ones included (verifier_not_attested), and after two
+        // refused boots it comes up read-only without its store. An operator records
+        // the attestation before first boot; prefrontal's own rig harness does it the
+        // same way (prefrontal tests/docker/lib/attest-core-store.ts).
+        const store = join(paths.dataHome, "cortexkit", CORE_MODULE_ID, "store.db");
+        mkdirSync(dirname(store), { recursive: true });
+        const attested = spawnSync(
+          CORE_BIN,
+          ["--attest-identity-verifier", store, "cortexkit-e2e rig", `cortexkit-e2e prefrontal-contract rig ${paths.dataHome}`],
+          { encoding: "utf8", env: process.env, timeout: 30_000 },
+        );
+        if (attested.status !== 0) {
+          throw new Error(`core store attestation failed (${attested.status}): ${attested.stderr} ${attested.error ?? ""}`);
+        }
+      },
     });
     // 30s, matching the other rig suites. Bun's 5s default is not enough: starting a rig
     // execs freshly-copied binaries, and on macOS the first exec of a new inode pays a
@@ -162,4 +181,39 @@ gated(() => {
       client.close();
     }
   }, { timeout: 30_000 });
+
+  test("neither module panicked and was restarted on its fresh store", () => {
+    // The catalog checks above can't see a crash loop that settles: a module registers,
+    // panics, and the supervisor restarts it until a start stays up. A catalog read
+    // between attempts misses the module, but one after the settle finds it, so a
+    // module that panics twice on a fresh store still passes "stays registered". The
+    // daemon captures each module's stderr in run/logs/<id>.stderr.log, and a Rust
+    // panic always writes "panicked at" there, so this reads the attempts directly.
+    for (const id of [CORE_MODULE_ID, ROUTING_MODULE_ID]) {
+      const log = join(rig.dir, "data", "cortexkit", "run", "logs", `${id}.stderr.log`);
+      // The log must exist; otherwise an empty read would pass for the wrong reason.
+      expect(existsSync(log), `${id} stderr log missing at ${log}`).toBe(true);
+      const panics = readFileSync(log, "utf8").split("\n").filter((line) => line.includes("panicked at") || line.includes("boot failed"));
+      expect(panics, `${id} panicked during startup:\n${panics.join("\n")}`).toEqual([]);
+    }
+  });
+
+  test("core opened its store rather than falling back to read-only", () => {
+    // The store file exists even when core refuses to open it, so its presence proves
+    // nothing. Core's own tables do: its read-only fail-safe never creates them, and it
+    // logs "no such table: ask_owner_lease" and "... provider_registry" when it falls
+    // back. Both appear only once core has opened and migrated the store.
+    const store = join(rig.dir, "data", "cortexkit", CORE_MODULE_ID, "store.db");
+    const db = new Database(store, { readonly: true });
+    try {
+      const tables = db
+        .query<{ name: string }, []>("SELECT name FROM sqlite_master WHERE type='table'")
+        .all()
+        .map((row) => row.name);
+      expect(tables, `core store tables: ${tables.join(", ")}`).toContain("ask_owner_lease");
+      expect(tables, `core store tables: ${tables.join(", ")}`).toContain("provider_registry");
+    } finally {
+      db.close();
+    }
+  });
 });
