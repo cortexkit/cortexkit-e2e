@@ -55,6 +55,18 @@ async function runOneFile(file: string): Promise<number> {
 }
 
 /**
+ * The slowest files of a run, printed at its end so the gate's cost is visible on every run
+ * without anyone having to go looking. Five is enough to show where the time goes.
+ */
+export function slowestFilesSummary(label: string, fileDurationsMs: Readonly<Record<string, number>>): string {
+  const slowest = Object.entries(fileDurationsMs)
+    .sort(([, a], [, b]) => b - a)
+    .slice(0, 5)
+    .map(([file, ms]) => `  ${(ms / 1000).toFixed(1).padStart(6)} s  ${file}`);
+  return [`${label} slowest files:`, ...slowest].join("\n");
+}
+
+/**
  * Invokes each file in its own Bun process, stopping at the first failure. Returns only when
  * every file completed successfully; the completion count is compared against the number of
  * files invoked so a short run cannot be mistaken for a green one.
@@ -68,10 +80,13 @@ export async function runBunTestFilesInSeparateProcesses(files: readonly string[
   // it from completedCount afterwards would be a guess at which file the count stopped on.
   let failedFile: string | undefined;
   let exitCode: number | undefined;
+  const fileDurationsMs: Record<string, number> = {};
   try {
     for (const file of files) {
       invokedCount += 1;
+      const fileStartedAt = Date.now();
       const code = await runOneFile(file);
+      fileDurationsMs[file] = Date.now() - fileStartedAt;
       if (code !== 0) {
         failedFile = file;
         exitCode = code;
@@ -85,6 +100,7 @@ export async function runBunTestFilesInSeparateProcesses(files: readonly string[
     }
     console.log(`${label} completed exactly ${expectedCount} files.`);
   } finally {
+    console.log(slowestFilesSummary(label, fileDurationsMs));
     // In `finally` so an interrupted or failed run is recorded too: a ledger that holds only
     // successes cannot answer "was the machine healthy then", which is half of why it exists.
     appendRunLedgerEntry({
@@ -94,6 +110,7 @@ export async function runBunTestFilesInSeparateProcesses(files: readonly string[
       expectedFiles: expectedCount,
       completedFiles: completedCount,
       durationMs: Date.now() - startedAt,
+      fileDurationsMs,
       ...(failedFile === undefined ? {} : { failedFile }),
       ...(exitCode === undefined ? {} : { exitCode }),
       host: { platform: platform(), hostname: hostname() },

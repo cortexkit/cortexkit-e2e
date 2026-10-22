@@ -40,6 +40,12 @@ export interface RunLedgerEntry {
   readonly expectedFiles: number;
   readonly completedFiles: number;
   readonly durationMs: number;
+  /**
+   * Wall time of each file that ran, in the order it ran, including a failing file. Kept so
+   * "what makes this gate slow" is answered from history, not guessed: a file that grows
+   * from 2 s to 40 s shows up here before anyone notices the gate got slower.
+   */
+  readonly fileDurationsMs?: Readonly<Record<string, number>>;
   /** Present only on failure: the first file that failed, and its exit code. */
   readonly failedFile?: string;
   readonly exitCode?: number;

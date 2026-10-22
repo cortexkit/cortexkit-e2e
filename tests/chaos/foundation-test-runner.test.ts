@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from "no
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { runBunTestFilesInSeparateProcesses } from "../../scripts/run-bun-test-files.js";
+import { runBunTestFilesInSeparateProcesses, slowestFilesSummary } from "../../scripts/run-bun-test-files.js";
 import { assertNoUndiscoverableSuites, discoverAllTypeScript, partitionDiscovered } from "../../scripts/run-cross-module-bun-tests.js";
 import { runLedgerPath } from "../../scripts/run-ledger.js";
 
@@ -207,6 +207,10 @@ test("a passing run appends one ledger entry recording the outcome and file coun
   // Asserting the timestamp PARSES rather than that the field exists: an unparseable string
   // would satisfy toMatchObject and make every dated query silently wrong.
   expect(Number.isNaN(Date.parse(String(entries[0]!.finishedAt)))).toBe(false);
+  // Each file's own wall time is recorded under its path, as a real non-negative duration.
+  const durations = entries[0]!.fileDurationsMs as Record<string, number>;
+  expect(Object.keys(durations)).toEqual([passing]);
+  expect(Number.isFinite(durations[passing]) && durations[passing]! >= 0).toBe(true);
 });
 
 test("a failing run is recorded too, naming the file and exit code", async () => {
@@ -229,6 +233,20 @@ test("a failing run is recorded too, naming the file and exit code", async () =>
     failedFile: failing,
     exitCode: FIXTURE_EXIT_CODE,
   });
+  // The failing file's time is recorded too: a slow failure is still a slow gate.
+  expect(Object.keys(entries[0]!.fileDurationsMs as Record<string, number>)).toEqual([failing]);
+});
+
+test("the slowest-files summary orders by duration and keeps the five slowest", () => {
+  const summary = slowestFilesSummary("probe", { a: 1_000, b: 9_000, c: 3_000, d: 7_000, e: 5_000, f: 2_000 });
+  expect(summary.split("\n")).toEqual([
+    "probe slowest files:",
+    "     9.0 s  b",
+    "     7.0 s  d",
+    "     5.0 s  e",
+    "     3.0 s  c",
+    "     2.0 s  f",
+  ]);
 });
 
 test("an unwritable ledger does not change a run's verdict", async () => {
