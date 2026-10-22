@@ -150,7 +150,12 @@ interface ProcessRow {
 /** Every process with its group and full command line. A failed `ps` throws, as above. */
 function listProcesses(): ProcessRow[] {
   const result = spawnSync("ps", ["-e", "-o", "pid=,pgid=,args="], { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`ps failed while listing processes: ${result.stderr}`);
+  if (result.status !== 0) {
+    // A ps that never started has no stderr; the spawn error and signal say why (for
+    // example a sandbox that refuses to execute it).
+    const cause = result.error ? `spawn error ${result.error.message}` : `exit ${result.status} signal ${result.signal}`;
+    throw new Error(`ps failed while listing processes (${cause}): ${result.stderr ?? ""}`);
+  }
   const rows: ProcessRow[] = [];
   for (const line of result.stdout.split("\n")) {
     const match = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(line);
