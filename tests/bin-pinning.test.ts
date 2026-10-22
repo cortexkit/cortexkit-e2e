@@ -1,9 +1,9 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterEach, describe, expect, test } from "bun:test";
 import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { aftBin, basalBin, basalWorkerBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
+import { aftBin, assertBrocaReleasePair, basalBin, basalWorkerBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -76,9 +76,11 @@ function executableAt(path: string, body: string): string {
   return path;
 }
 
+// Each fixture prints "<name> 0.0.1", the shape `--version` has, so the three broca
+// fixtures pass brocaContract's same-release check as one release.
 function hardlinkedExecutable(root: string, name: string): string {
   const source = join(root, `${name}.source`);
-  writeFileSync(source, `#!/bin/sh\nprintf '${name}\\n'\n`);
+  writeFileSync(source, `#!/bin/sh\nprintf '${name} 0.0.1\\n'\n`);
   chmodSync(source, 0o755);
   linkSync(source, join(root, `${name}.cargo-link`));
   expect(lstatSync(source).nlink).toBe(2);
@@ -423,4 +425,47 @@ test.if(process.platform === "darwin")("a Mach-O copy without a debug map stays 
   const pinnedPath = callosumBin();
   expect(pinnedPath).not.toBe(source);
   expect(readFileSync(pinnedPath)).toEqual(readFileSync(source));
+});
+
+describe("broca release pairing", () => {
+  // Three real files, so the existence filter keeps them; versions come from the map.
+  const dir = mkdtempSync(join(tmpdir(), "cke2e-broca-pair-"));
+  const run = join(dir, "broca-run");
+  const module = join(dir, "ck-broca");
+  const session = join(dir, "broca-session");
+  for (const path of [run, module, session]) writeFileSync(path, "");
+  const versions = (map: Record<string, string | undefined>) => (path: string) => map[path];
+
+  test("accepts a client and module from one release", () => {
+    expect(() =>
+      assertBrocaReleasePair(
+        { "broca-run": run, "ck-broca": module, "broca-session": session },
+        versions({ [run]: "0.3.249", [module]: "0.3.249", [session]: "0.3.249" }),
+      ),
+    ).not.toThrow();
+  });
+
+  test("refuses a stale client and names both versions", () => {
+    expect(() =>
+      assertBrocaReleasePair(
+        { "broca-run": run, "ck-broca": module, "broca-session": session },
+        versions({ [run]: "0.3.198", [module]: "0.3.249", [session]: "0.3.249" }),
+      ),
+    ).toThrow(/broca-run 0\.3\.198[\s\S]*ck-broca 0\.3\.249/);
+  });
+
+  test("refuses when no binary reports a version, so a broken probe can't pass", () => {
+    expect(() =>
+      assertBrocaReleasePair({ "broca-run": run, "ck-broca": module }, versions({})),
+    ).toThrow(/no version/);
+  });
+
+  test("skips binaries that don't exist", () => {
+    expect(() =>
+      assertBrocaReleasePair(
+        { "broca-run": join(dir, "absent"), "ck-broca": module },
+        versions({ [module]: "0.3.249" }),
+      ),
+    ).not.toThrow();
+  });
 });

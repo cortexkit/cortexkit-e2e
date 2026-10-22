@@ -496,17 +496,58 @@ export interface BrocaContract {
   observeVerb: "subscribe";
 }
 
+/**
+ * The version a broca binary reports with `--version` ("broca-run 0.3.249" gives
+ * "0.3.249"), or undefined when it prints nothing that looks like one.
+ */
+export function reportedVersion(binary: string): string | undefined {
+  const run = spawnSync(binary, ["--version"], { encoding: "utf8", env: process.env, timeout: 30_000 });
+  return /\s(\d+\.\d+\.\d+\S*)/.exec(` ${run.stdout ?? ""}`)?.[1];
+}
+
+/**
+ * Refuses a broca client and module from different releases. All three binaries ship
+ * from broca's workspace with one version, and the tests exercise the clients against
+ * the module, so a pair from different releases tests a combination nobody ships.
+ * Locally that happens quietly: ck-broca comes from the placed release, while broca-run
+ * and broca-session aren't placed and come from whatever broca/target build exists. A
+ * client built weeks earlier then fails for reasons unrelated to the code under test: for
+ * example, an older client fetches the whole model catalog in one reply, which the daemon
+ * now refuses once the catalog outgrows its 4 MiB reply limit. Binaries that don't exist
+ * are skipped; the suites check existence.
+ */
+export function assertBrocaReleasePair(
+  binaries: Readonly<Record<string, string>>,
+  versionOf: (binary: string) => string | undefined = reportedVersion,
+): void {
+  const present = Object.entries(binaries).filter(([, path]) => existsSync(path));
+  if (present.length < 2) return;
+  const versions = present.map(([name, path]) => ({ name, path, version: versionOf(path) }));
+  if (new Set(versions.map((entry) => entry.version)).size === 1 && versions[0]!.version !== undefined) return;
+  const listing = versions.map((entry) => `  ${entry.name} ${entry.version ?? "(no version)"}  ${entry.path}`).join("\n");
+  throw new Error(
+    `broca binaries are from different releases:\n${listing}\n` +
+      `Rebuild the clients at the module's release, or point BROCA_RUN_BIN, BROCA_SESSION_BIN ` +
+      `and BROCA_MODULE_BIN at one build: (cd broca && cargo build --locked -p broca-run --bin broca-run ` +
+      `-p broca-module-serve --bin broca-session --bin ck-broca).`,
+  );
+}
+
 /** Resolve the active Broca contract after the coordinated clean cut. */
 export function brocaContract(): BrocaContract {
+  const runSource = process.env.BROCA_RUN_BIN ?? siblingDefault(DEFAULT_BROCA_RUN, "broca-run");
+  const moduleSource = process.env.BROCA_MODULE_BIN ?? siblingDefault(DEFAULT_BROCA_MODULE, "ck-broca");
+  const sessionSource = process.env.BROCA_SESSION_BIN ?? siblingDefault(DEFAULT_BROCA_SESSION, "broca-session");
+  assertBrocaReleasePair({ "broca-run": runSource, "ck-broca": moduleSource, "broca-session": sessionSource });
   return {
     moduleId: "broca",
     cargoPackage: "broca-module-serve",
     runBinaryName: "broca-run",
     moduleBinaryName: "ck-broca",
     sessionBinaryName: "broca-session",
-    runBin: pin(process.env.BROCA_RUN_BIN ?? siblingDefault(DEFAULT_BROCA_RUN, "broca-run"), "broca-run"),
-    moduleBin: pin(process.env.BROCA_MODULE_BIN ?? siblingDefault(DEFAULT_BROCA_MODULE, "ck-broca"), "ck-broca"),
-    sessionBin: pin(process.env.BROCA_SESSION_BIN ?? siblingDefault(DEFAULT_BROCA_SESSION, "broca-session"), "broca-session"),
+    runBin: pin(runSource, "broca-run"),
+    moduleBin: pin(moduleSource, "ck-broca"),
+    sessionBin: pin(sessionSource, "broca-session"),
     providerBaseUrlEnv: "BROCA_PROVIDER_BASE_URL",
     toolModuleEnv: "BROCA_TOOL_MODULE",
     transformModuleEnv: "BROCA_TRANSFORM_MODULE",
