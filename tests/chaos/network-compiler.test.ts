@@ -227,4 +227,23 @@ describe("closed network compiler", () => {
     const aliasedPodIp = input(); ((aliasedPodIp.roles as Record<string, Record<string, unknown>>).effectExecutor!).podIp = ((aliasedPodIp.roles as Record<string, Record<string, unknown>>).controller!).podIp; expect(() => compileNetworkContract(aliasedPodIp, capabilities)).toThrow("Pod IPs");
     const extra = compileNetworkContract(input(), capabilities); (extra.allowlist.rows as unknown[]).push({ edge: "unknown" }); expect(() => validateCompiledNetworkContract(input(), capabilities, extra.allowlist, extra.forbidden)).toThrow();
   });
+
+  // validateCompiledNetworkContract reuses its last compile when the input's content is
+  // unchanged. This proves the reuse is keyed on content: validating one input primes the
+  // cache, and a different input must not then accept the first input's contract.
+  test("validates each input against its own compile, never a cached one from another input", () => {
+    const first = input();
+    const second = input(); (second.runner as Record<string, unknown>).cgroupId = "other-runner-cgroup";
+    const firstContract = compileNetworkContract(first, capabilities);
+    const secondContract = compileNetworkContract(second, capabilities);
+    // Control: the two inputs really compile to different contracts.
+    expect(JSON.stringify(firstContract.allowlist)).not.toBe(JSON.stringify(secondContract.allowlist));
+    validateCompiledNetworkContract(first, capabilities, firstContract.allowlist, firstContract.forbidden);
+    expect(() => validateCompiledNetworkContract(second, capabilities, firstContract.allowlist, firstContract.forbidden)).toThrow("network allowlist");
+    validateCompiledNetworkContract(second, capabilities, secondContract.allowlist, secondContract.forbidden);
+    // The same input object changed in place after a validation gets a fresh compile too.
+    const reused = input(); validateCompiledNetworkContract(reused, capabilities, firstContract.allowlist, firstContract.forbidden);
+    (reused.runner as Record<string, unknown>).cgroupId = "other-runner-cgroup";
+    expect(() => validateCompiledNetworkContract(reused, capabilities, firstContract.allowlist, firstContract.forbidden)).toThrow("network allowlist");
+  });
 });

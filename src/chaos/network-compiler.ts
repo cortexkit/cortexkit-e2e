@@ -272,8 +272,52 @@ export function compileNetworkContract(value: unknown, capabilities: CapabilityM
   validateVersionedDocument(allowlist, "chaos.network-allowlist/v1"); validateVersionedDocument(forbidden, "chaos.network-forbidden/v1"); return { allowlist, forbidden };
 }
 
+// Validation compiles the full contract from the reviewed input and compares. A caller that
+// checks many candidate allowlists against one input, as the falsification tests do once per
+// mutated row, would otherwise pay a full compile per candidate. The compile depends only on
+// the input and capabilities, so the last result is reused, keyed on their canonical content,
+// never on object identity: an input object changed in place gets a fresh compile.
+let lastExpected: { key: string; allowlist: string; forbidden: string } | undefined;
+
+function expectedCanonicalContract(value: unknown, capabilities: CapabilityManifest): { allowlist: string; forbidden: string } {
+  let key: string | undefined;
+  try {
+    key = `${canonicalJson(value)}\0${canonicalJson(capabilities)}`;
+  } catch {
+    // Input that can't be canonicalised isn't cached; the compile below rejects it with
+    // its own error, exactly as without the cache.
+  }
+  if (key !== undefined && lastExpected?.key === key) return lastExpected;
+  const expected = compileNetworkContract(value, capabilities);
+  const canonical = { allowlist: canonicalJson(expected.allowlist), forbidden: canonicalJson(expected.forbidden) };
+  if (key !== undefined) lastExpected = { key, ...canonical };
+  return canonical;
+}
+
+// A document whose canonical JSON equals the compiled one is the same JSON value, and the
+// compile already schema-validated that value, so the (large) schema check is skipped only
+// then. Any other document is schema-checked first, so an invalid one still gets the schema
+// error rather than the substitution error, exactly as before.
+function matchesExpected(
+  document: unknown,
+  expected: string,
+  schema: "chaos.network-allowlist/v1" | "chaos.network-forbidden/v1",
+): boolean {
+  let canonical: string | undefined;
+  try {
+    canonical = canonicalJson(document);
+  } catch {
+    // Not canonicalisable: fall through to the schema check, which reports why.
+  }
+  if (canonical === expected) return true;
+  validateVersionedDocument(document, schema);
+  return false;
+}
+
 export function validateCompiledNetworkContract(value: unknown, capabilities: CapabilityManifest, allowlist: unknown, forbidden: unknown): void {
-  const expected = compileNetworkContract(value, capabilities); validateVersionedDocument(allowlist, "chaos.network-allowlist/v1"); validateVersionedDocument(forbidden, "chaos.network-forbidden/v1");
-  if (canonicalJson(allowlist) !== canonicalJson(expected.allowlist)) throw new Error("network allowlist omits or substitutes an authenticated route or enforcement binding");
-  if (canonicalJson(forbidden) !== canonicalJson(expected.forbidden)) throw new Error("network forbidden complement omits or substitutes a full-dimensional route decision");
+  const expected = expectedCanonicalContract(value, capabilities);
+  const allowlistMatches = matchesExpected(allowlist, expected.allowlist, "chaos.network-allowlist/v1");
+  const forbiddenMatches = matchesExpected(forbidden, expected.forbidden, "chaos.network-forbidden/v1");
+  if (!allowlistMatches) throw new Error("network allowlist omits or substitutes an authenticated route or enforcement binding");
+  if (!forbiddenMatches) throw new Error("network forbidden complement omits or substitutes a full-dimensional route decision");
 }
