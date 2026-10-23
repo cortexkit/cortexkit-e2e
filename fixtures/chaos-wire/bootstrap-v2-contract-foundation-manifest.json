@@ -873,7 +873,7 @@
     },
     {
       "path": "package.json",
-      "sha256": "9ea2e6be7ea5e066b74f0478ed83e4e8d3734f788426610094a5c449fdda6e0d"
+      "sha256": "1f09e3001b9308d4ceb2093d1b1977a12e34b11b4a6114e2f6bb5e33c5844d08"
     },
     {
       "path": "scripts/aimock-bootstrap-v2-schema-catalog.ts",
@@ -960,5 +960,5 @@
       "sha256": "add6f4e5bfec6c48edb15be76c15a0b71fc80c06fe2a3cdac735fb5064afc42f"
     }
   ],
-  "generatorInputSetSha256": "1528cb93204112a04e097b4786bdefd10fcb964833b20a563118c5677c52f352"
+  "generatorInputSetSha256": "e88d614faac838cd1b32c8a00a949c5a14d60c0a030f7e71a22eb0703021341f"
 }
