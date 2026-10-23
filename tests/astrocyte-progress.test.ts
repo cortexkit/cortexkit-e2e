@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { astrocyteBin, binExists, brocaContract, fusiformBin } from "../src/bin.js";
+import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusiformBin } from "../src/bin.js";
 import { Rig, subcCoreBin } from "../src/rig.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
 import { settleCleanup } from "./helpers/cleanup.js";
@@ -21,12 +21,39 @@ import { settleCleanup } from "./helpers/cleanup.js";
 const ASTROCYTE_BIN = astrocyteBin();
 const BROCA = brocaContract();
 const FUSIFORM_BIN = fusiformBin();
+const CLAUSTRUM_BIN = claustrumBin();
+const CK_AUTH_BIN = ckAuthBin();
 const dependencies = [
   ["ck-astrocyte", ASTROCYTE_BIN],
   ["ck-broca", BROCA.moduleBin],
   ["ck-fusiform", FUSIFORM_BIN],
+  ["ck-claustrum", CLAUSTRUM_BIN],
+  ["ck-auth", CK_AUTH_BIN],
   ["ck-subc", subcCoreBin()],
 ] as const;
+
+// Broca gets its OpenAI key from the credentials vault, the only source production uses.
+// The rig runs its own claustrum on a vault seeded in the rig's own data home, so nothing
+// touches the operator's real vault. Recipe from broca's own real-daemon test
+// (crates/broca-module-serve/tests/it/single_turn_module_e2e.rs, seed_vault_credential and
+// the claustrum module config).
+const CREDENTIAL_ID = "apikey:openai";
+
+function seedRigVault(vaultDir: string, keyPath: string): void {
+  mkdirSync(vaultDir, { recursive: true });
+  const steps: string[][] = [
+    ["bootstrap"],
+    ["put", "--id", CREDENTIAL_ID, "--payload", "e2e-not-a-real-key"],
+    // Broca reads credentials by grant as its supervised principal, never by handle.
+    ["grant", "--principal", "reserved:broca", "--selector-kind", "exact", "--selector", CREDENTIAL_ID, "--operation", "read"],
+  ];
+  for (const step of steps) {
+    const run = spawnSync(CK_AUTH_BIN, ["--data-dir", vaultDir, "--key-path", keyPath, ...step], { encoding: "utf8", env: process.env });
+    if (run.status !== 0) {
+      throw new Error(`ck-auth ${step[0]} failed (${run.error?.message ?? `exit ${run.status}`}): ${run.stderr}`);
+    }
+  }
+}
 const missing = dependencies.filter(([, path]) => !binExists(path));
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
 
@@ -84,9 +111,6 @@ gated(() => {
   beforeAll(async () => {
     expect(process.env.BROCA_PROVIDER_BASE_URL, "production-shaped billing requires BROCA_PROVIDER_BASE_URL to be absent").toBeUndefined();
     home = mkdtempSync(join(tmpdir(), "cke2e-astrocyte-home-"));
-    const authDir = join(home, ".local", "share", "opencode");
-    mkdirSync(authDir, { recursive: true });
-    writeFileSync(join(authDir, "auth.json"), JSON.stringify({ openai: { type: "api", key: "e2e-not-a-real-key" } }));
     mock = new LLMock({ port: 0, logLevel: "silent" });
     // No tool calls are needed for metering; aimock is the only fake peer.
     mock.on({ hasToolResult: false }, { content: "Astrocyte progress witness." });
@@ -99,6 +123,14 @@ gated(() => {
       modules: [
         { moduleId: "astrocyte", program: ASTROCYTE_BIN },
         {
+          moduleId: "claustrum",
+          program: CLAUSTRUM_BIN,
+          reserved: true,
+          // The master key sits outside the vault's data dir: claustrum refuses a key stored
+          // beside the ciphertext it protects.
+          env: () => ({ CK_MASTER_KEY_PATH: join(home, "vault-master.key") }),
+        },
+        {
           moduleId: "broca",
           program: BROCA.moduleBin,
           // Astrocyte reads broca's usage straight from broca's run index at
@@ -108,13 +140,16 @@ gated(() => {
           // data-home path in subc.jsonc, so the rig does too.
           env: ({ dataHome }) => ({
             HOME: home,
-            BROCA_AUTH_SOURCE: "opencode",
+            BROCA_CREDENTIAL_VAULT_MODULE_ID: "claustrum",
             BROCA_STATE_ROOT: join(dataHome, "cortexkit", "broca"),
           }),
         },
         { moduleId: "fusiform", program: FUSIFORM_BIN },
       ],
-      beforeStart: ({ configHome, connectionFile }) => {
+      beforeStart: ({ configHome, dataHome, connectionFile }) => {
+        // subc gives each module its store under <data home>/cortexkit/<module id>, so the
+        // vault must be seeded there for the supervised claustrum to find it.
+        seedRigVault(join(dataHome, "cortexkit", "claustrum"), join(home, "vault-master.key"));
         const brocaDir = join(configHome, "cortexkit", "broca");
         mkdirSync(brocaDir, { recursive: true });
         // Redirect OpenAI HTTP requests to aimock without replacing the catalog
@@ -328,7 +363,7 @@ gated(() => {
       return facts.length > 0;
     });
     for (const fact of facts) {
-      expect(fact.auth_selection, "broca opencode auth selection hop").toBe("apikey:openai");
+      expect(fact.auth_selection, "broca vault auth selection hop").toBe("apikey:openai");
       expect(fact.charge_basis, "broca API-key charge-basis routing hop").toBe("metered_api");
       expect(fact.account_ref, "ordinary API key has no vault account reference").toBeNull();
       for (const role of ["input", "output"]) {

@@ -73,6 +73,7 @@ const DEFAULT_BASAL = join(BASAL_TARGET, "ck-basal");
 const DEFAULT_BASAL_WORKER = join(BASAL_TARGET, "ck-basal-worker");
 const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
 const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
+const DEFAULT_CK_AUTH = join(CLAUSTRUM_TARGET, "ck-auth");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
 const DEFAULT_PREFRONTAL_ROUTING = join(PREFRONTAL_TARGET, "ck-prefrontal-routing");
@@ -444,6 +445,16 @@ export function thalamusBin(): string {
 }
 
 /** The claustrum credential-vault module path, selected by CLAUSTRUM_BIN when set and then pinned. */
+/**
+ * Claustrum's offline vault CLI, selected by CK_AUTH_BIN when set and then pinned. Tests
+ * use it to seed a vault inside a rig's own data home before the daemon starts, passing
+ * the rig-local `--data-dir` and `--key-path` so the seeded vault stays separate from the
+ * operator's.
+ */
+export function ckAuthBin(): string {
+  return pin(process.env.CK_AUTH_BIN ?? siblingDefault(DEFAULT_CK_AUTH, "ck-auth"), "ck-auth");
+}
+
 export function claustrumBin(): string {
   return pin(process.env.CLAUSTRUM_BIN ?? siblingDefault(DEFAULT_CLAUSTRUM, "ck-claustrum"), "ck-claustrum");
 }
