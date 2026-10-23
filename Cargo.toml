@@ -26,3 +26,17 @@ serde = { version = "=1.0.228", features = ["derive"] }
 serde_json = "=1.0.145"
 sha2 = "=0.10.9"
 zeroize = { version = "=1.9.0", features = ["derive"] }
+
+# The profile the gates run the whole test suite under: `cargo test --profile full-suite`.
+# Those tests do real cryptography (Ed25519, P-256, RSA) and large schema work, and
+# unoptimised they are slow to run. Measured on an 8 vCPU runner, the full chaos-wire suite:
+#   dev (opt-level 0):      24 s build + 617 s run = 641 s
+#   full-suite (level 1):   86 s build + 107 s run = 193 s
+# Debug assertions and overflow checks stay on; they don't depend on opt-level.
+# The default dev profile stays unoptimised on purpose. An edit-and-rerun loop, and a
+# mutation replay, rebuild the crate and run a few tests, and there opt-level 1 is slower:
+# one catalogue row took 42-58 s at level 1 against 8-23 s at level 0.
+# Its own profile also builds into target/full-suite, so it never invalidates dev builds.
+[profile.full-suite]
+inherits = "test"
+opt-level = 1

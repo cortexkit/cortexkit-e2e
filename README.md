@@ -34,8 +34,10 @@ cargo test -p chaos-wire
 
 `bun run test:chaos:foundation` is the full foundation gate CI runs: the foundation Bun suite,
 then `cargo metadata --locked`, `cargo fmt --check`, `cargo clippy` with `-D warnings`,
-`cargo test --locked --workspace` and the v3 corpus test. Some foundation tests run only on
-Linux.
+`cargo test --locked --workspace --profile full-suite` and the v3 corpus test. The `full-suite`
+profile compiles tests at opt-level 1, which cuts the Rust run from about 11 minutes to about 3;
+`Cargo.toml` explains why it's a separate profile. The ignored listener and transport tests run
+only on Linux, as root: they switch user IDs, and the listener harness binds fixed paths and ports.
 
 The cross-module suite needs the sibling binaries, either released and installed in
 `~/.local/share/cortexkit/bin` or built in sibling checkouts under `~/Work/Projects/CortexKit/`:

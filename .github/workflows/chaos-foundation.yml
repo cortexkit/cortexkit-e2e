@@ -131,12 +131,12 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test Rust wire crate
-        run: cargo test --locked --workspace
+        run: cargo test --locked --workspace --profile full-suite
 
-      # Runs here rather than inside the Bun gate because the probe shells to `cargo check`: the
-      # Bun gate precedes every Rust step, so the crate would be uncompiled and a cold check cannot
-      # finish inside a per-test budget. After `cargo test` the crate is already built, so this
-      # costs seconds. tests/chaos/foundation-workflow.test.ts asserts this ordering.
+      # Runs here rather than inside the Bun gate because the probe shells to `cargo check`, and
+      # a cold check can't finish inside a Bun per-test budget. As a workflow step it has no such
+      # budget, and it runs after the Rust steps, so the dependencies are already built.
+      # tests/chaos/foundation-workflow.test.ts asserts this ordering.
       - name: Verify authority reachability baseline
         run: bun scripts/probes/verify-authority-reachability-baseline.ts
 
@@ -157,7 +157,7 @@ jobs:
           sudo install -d -m 0755 /etc/cortexkit /run/cortexkit
           sudo env "PATH=$PATH" bun build --compile --target=bun-linux-x64 src/chaos/aimock/production/listener/main.ts --outfile /usr/local/bin/chaos-aimock-listener
           sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
-            cargo test --locked -p chaos-wire --lib -- --ignored --test-threads=1 2>&1 | tee /tmp/listener-harness.log
+            cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test-threads=1 2>&1 | tee /tmp/listener-harness.log
           test "${PIPESTATUS[0]}" -eq 0
           grep -Eq "^test result: ok\. ${expected} passed; 0 failed;" /tmp/listener-harness.log
 

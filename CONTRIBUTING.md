@@ -39,9 +39,9 @@ bun run chaos:verify-bootstrap-v2-invariants
 cargo metadata --locked --format-version 1 > /dev/null
 cargo fmt --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
-cargo test --locked --workspace
+cargo test --locked --workspace --profile full-suite
 bun scripts/probes/verify-authority-reachability-baseline.ts
-cargo test --locked -p chaos-wire --lib -- --ignored --test-threads=1   # as root, Linux
+cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test-threads=1   # Linux, as root: these tests switch user IDs
 ```
 
 **E2E** (`.github/workflows/e2e.yml`; on push to `master`, pull requests and nightly). It checks out

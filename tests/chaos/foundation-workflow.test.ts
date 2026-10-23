@@ -18,7 +18,7 @@ const roots: string[] = [];
 // population to lose. Anyone "strengthening" the test command to match clippy's
 // flags would silently drop those 4 while every other target stayed green.
 const rustFoundationCommands =
-  "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace && cargo test --locked -p chaos-wire --features aimock-v3-corpus --test aimock_authority_v3 --bin generate_aimock_v3_fixture -- --test-threads=1";
+  "cargo metadata --locked --format-version 1 > /dev/null && cargo fmt --check && cargo clippy --locked --workspace --all-targets -- -D warnings && cargo test --locked --workspace --profile full-suite && cargo test --locked -p chaos-wire --features aimock-v3-corpus --test aimock_authority_v3 --bin generate_aimock_v3_fixture -- --test-threads=1";
 
 afterEach(() => {
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
@@ -120,7 +120,7 @@ test("the foundation job checks authority reachability after the crate is built"
   const probeIndex = runs.findIndex((run) =>
     run.includes("verify-authority-reachability-baseline.ts"),
   );
-  const cargoTestIndex = runs.findIndex((run) => run.includes("cargo test --locked --workspace"));
+  const cargoTestIndex = runs.findIndex((run) => run.includes("cargo test --locked --workspace --profile full-suite"));
 
   expect(probeIndex).toBeGreaterThan(-1);
   expect(cargoTestIndex).toBeGreaterThan(-1);
@@ -353,7 +353,7 @@ test("the foundation job runs cargo test over every test population", () => {
   // Deliberately --workspace and NOT --all-targets. See the comment on
   // rustFoundationCommands: --all-targets silently excludes doc-tests, of which
   // this workspace has 4.
-  expect(cargoTest).toMatchObject({ run: "cargo test --locked --workspace" });
+  expect(cargoTest).toMatchObject({ run: "cargo test --locked --workspace --profile full-suite" });
   const clippy = steps.find((step) => step.name === "Lint Rust wire crate");
   expect(clippy).toMatchObject({ run: "cargo clippy --locked --workspace --all-targets -- -D warnings" });
 });
@@ -373,7 +373,7 @@ test("the foundation job runs the ignored real-listener harness as root and chec
   expect(run).toContain(
     "bun build --compile --target=bun-linux-x64 src/chaos/aimock/production/listener/main.ts --outfile /usr/local/bin/chaos-aimock-listener",
   );
-  expect(run).toContain("cargo test --locked -p chaos-wire --lib -- --ignored --test-threads=1");
+  expect(run).toContain("cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test-threads=1");
   expect(run).toMatch(/sudo env .*cargo test/s);
   expect(run).toContain(`listener_expected=$(grep -c '^#\\[ignore = "real-listener harness' "$harness")`);
   expect(run).toContain(`expected=$(grep -R -h '^[[:space:]]*#\\[ignore = "real-listener harness' native/chaos-wire/src | wc -l)`);
