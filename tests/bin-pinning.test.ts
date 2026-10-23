@@ -379,9 +379,10 @@ test("CKE2E_BIN_SOURCE forces a source, and an unknown value is refused", () => 
   expect(() => resolveSiblingDefault(source, "ck-engram", "sourcee", published)).toThrow(/CKE2E_BIN_SOURCE/);
 });
 
-// macOS only: a copy with a debug map is stripped and re-signed, and one without stays
+// On macOS, a copy with a debug map is stripped and re-signed, and one without stays
 // byte-identical. The fixtures are real Mach-O programs, because a shell script never
-// reaches the strip path.
+// reaches the strip path. The pin cache strips only on macOS; on Linux and Windows it copies
+// snapshots unchanged, so these tests are macOS-only.
 function compileProgram(root: string, name: string, debug: boolean): string {
   mkdirSync(root, { recursive: true });
   const source = join(root, `${name}.c`);

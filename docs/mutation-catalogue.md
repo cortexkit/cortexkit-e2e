@@ -28,12 +28,13 @@ ckdev-mutate run --diff origin/master --report mutation-reports/diff.json
 ckdev-mutate run --all --shard 1/4 --broad --report mutation-reports/broad.json
 ```
 
-Run replays on Linux, not on the development Mac. Each Cargo invocation is
+Run replays on Linux, as the `mutations` workflow does, not on a developer workstation. Each Cargo invocation is
 locked. The current rows use `package = "chaos-wire"`, `target = "--lib"`, and
 full libtest names resolved from `cargo test --locked -p chaos-wire --lib -- --list`
 on Linux (the listing reported **1269 tests, 0 benchmarks**). No converted row
 uses additional features, an integration target, a command runner, or ignored tests.
-The Linux platform gate also avoids creating a chaos-wire build tree on the Mac.
+Every row is marked for Linux, so `ckdev-mutate check` on macOS or Windows only validates anchors
+and builds nothing.
 
 **Version 0.12.0 has no `selftest` or `baseline` subcommands.** Every `run`
 invocation performs a fresh clean baseline before mutating; the expected tests

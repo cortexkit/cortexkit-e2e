@@ -52,6 +52,15 @@ CKE2E_BIN_SOURCE=source CKE2E_REQUIRE_BINS=1 bun run test
 the released binary when one is installed. `CKE2E_REQUIRE_BINS=1` turns a missing binary into a failure instead of a
 skip.
 
+Platforms: the cross-module suite runs on Linux and macOS. It doesn't run on Windows yet: the
+rig tears down each module through its POSIX process group. Windows needs the equivalent
+process-tree containment, assigning the daemon to a Job Object as it starts so teardown can stop it
+and every child together, and the harness doesn't implement that. The rig fails at once on Windows
+rather than leaving processes behind. The chaos-wire crate targets Linux, where the chaos suite
+deploys; the checked-in workflows build and test it on Linux only, and it hasn't been built on
+Windows. The
+listener and transport tests marked as root-only are Linux-only.
+
 Mutations need the pinned `ckdev-mutate` (install command in
 [docs/mutation-catalogue.md](docs/mutation-catalogue.md)):
 
