@@ -115,6 +115,9 @@ export function cachedLibrary(
     throw new Error("process table: compiler cache contains a symlink or non-file");
   }
   const expected = readFileSync(digest, "utf8");
+  // Re-hashing detects corruption or an incompletely written library, not a
+  // same-user process rewriting both library and digest. That is outside the
+  // same-user threat model; this cache is not tamper-proofing.
   if (!/^[a-f0-9]{64}$/.test(expected) || sha256(readFileSync(library)) !== expected) {
     throw new Error(`process table: cached library digest mismatch: ${library}`);
   }
@@ -299,6 +302,9 @@ export function confirmNativeProcess(pid: number): ProcessFacts | undefined {
 const PS_FACTS = /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s+(.+?)\s*$/;
 /** Keep ps as the independent confirmation whenever it can execute. */
 function readPs(pid: number) {
+  // macOS comm may be argv[0], not an executable path (for example -zsh for
+  // a login shell). A bare-name argv[0] can make realpath fail; confirmation
+  // then returns nothing and the plan refuses. This is intentionally fail-closed.
   return spawnSync("ps", ["-ww", "-o", `pid=,ppid=,pgid=,uid=,lstart=,${process.platform === "darwin" ? "comm" : "exe"}=`, "-p", String(pid)], {
     encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
   });
