@@ -112,8 +112,11 @@ gated(() => {
     expect(process.env.BROCA_PROVIDER_BASE_URL, "production-shaped billing requires BROCA_PROVIDER_BASE_URL to be absent").toBeUndefined();
     home = mkdtempSync(join(tmpdir(), "cke2e-astrocyte-home-"));
     mock = new LLMock({ port: 0, logLevel: "silent" });
-    // No tool calls are needed for metering; aimock is the only fake peer.
-    mock.on({ hasToolResult: false }, { content: "Astrocyte progress witness." });
+    // No tool calls are needed for metering; aimock is the only fake peer. The usage is
+    // explicit because aimock reports zero tokens unless told otherwise, and a zero-token
+    // fact can't show that Astrocyte priced anything. aimock maps these field names onto
+    // whichever request format broca uses.
+    mock.on({ hasToolResult: false }, { content: "Astrocyte progress witness.", usage: { input_tokens: 120, output_tokens: 30 } });
     baseUrl = `${await mock.start()}/v1`;
   });
 
@@ -287,7 +290,12 @@ gated(() => {
       expect(response.run_id, "supervised session.send must return its run identity").toBeString();
       expect(response.run_id.length).toBeGreaterThan(0);
       runId = response.run_id;
-      await eventually("aimock must serve the supervised run", () => mock.journal.getAll().some((entry) => entry.path.includes("/chat/completions")));
+      // Broca takes each model's request format from Fusiform's catalog (broca 0.3.253), so the
+      // run may arrive as OpenAI Responses or as Chat Completions, depending on what Fusiform
+      // serves for the model. Either one is the run reaching the provider.
+      await eventually("aimock must serve the supervised run", () =>
+        mock.journal.getAll().some((entry) => entry.path.endsWith("/responses") || entry.path.endsWith("/chat/completions")),
+      );
       return runId;
     })();
   }
