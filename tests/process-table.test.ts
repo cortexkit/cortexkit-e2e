@@ -6,12 +6,22 @@ import { join } from "node:path";
 
 import { cachedLibrary, confirmNativeProcess, confirmProcess, nativeStartTime, readNativeProcessSnapshot, readNativeProcessTable } from "../src/process-table.js";
 
+// ps presents controls as octal escapes on macOS, and '?' or spaces on Linux.
+// Fold ordinary spaces into the same placeholder so a rendered newline also
+// matches. This is presentation-only normalization, never argv parsing.
+function comparableArgs(value: string): string {
+  return value.replace(/\\([0-7]{3})/g, (escape, octal: string) => {
+    const byte = Number.parseInt(octal, 8);
+    return byte < 0x20 || byte === 0x7f ? "?" : escape;
+  }).replace(/[\x00-\x20\x7f]/g, "?");
+}
+
 // This cross-check sends no signals. Its child exits when stdin closes (with
 // a timer backstop). On macOS only the operator opts in outside the sandbox.
 test.if(process.platform === "linux" || process.env.CKE2E_MAC_PROCESS_CROSSCHECK === "1")(
   "both native readers match ps for self, parent and a recorded child in epoch milliseconds",
   async () => {
-    const marker = `cke2e-process-table-${crypto.randomUUID()}`;
+    const marker = `cke2e-process-table-${crypto.randomUUID()}\nsecond-line`;
     const child = Bun.spawn([process.execPath, "-e", 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); console.log("ready"); setTimeout(() => process.exit(0), 30000)', marker], {
       detached: true, stdin: "pipe", stdout: "pipe", stderr: "inherit",
       env: { ...process.env, CKE2E_ARGV_ENV_ONLY: "not-an-argument" },
@@ -50,7 +60,7 @@ test.if(process.platform === "linux" || process.env.CKE2E_MAC_PROCESS_CROSSCHECK
         expect(confirmProcess(pid)).toEqual(expected);
         const argv = spawnSync("ps", ["-ww", "-o", "args=", "-p", String(pid)], { encoding: "utf8" });
         expect(argv.status).toBe(0);
-        expect(row!.args.trim()).toBe(argv.stdout.trim());
+        expect(comparableArgs(row!.args.trim())).toBe(comparableArgs(argv.stdout.trim()));
         console.log(`cross-check pid ${pid}: ${JSON.stringify(expected)}`);
       }
       const row = rows.find((candidate) => candidate.pid === child.pid)!;
@@ -137,4 +147,17 @@ test("library cache refuses changed bytes before dlopen without recompiling", ()
     expect(() => cachedLibrary(root, "source", "compiler", build)).toThrow("digest mismatch");
     expect(compiles).toBe(1);
   } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("argv comparison normalizes newline and every control byte across ps renderings", () => {
+  const native = `probe first\nsecond\tthird${String.fromCharCode(0x7f)}`;
+  expect(comparableArgs(native)).toBe("probe?first?second?third?");
+  expect(comparableArgs(String.raw`probe first\012second\011third\177`)).toBe(comparableArgs(native));
+  expect(comparableArgs("probe first?second?third?")).toBe(comparableArgs(native));
+  expect(comparableArgs("probe first second third ")).toBe(comparableArgs(native));
+  for (const byte of [...Array.from({ length: 0x20 }, (_, i) => i), 0x7f]) {
+    expect(comparableArgs(`before${String.fromCharCode(byte)}after`)).toBe("before?after");
+    expect(comparableArgs(`before\\${byte.toString(8).padStart(3, "0")}after`)).toBe("before?after");
+  }
+  expect(comparableArgs(String.raw`literal\101`)).toBe(String.raw`literal\101`);
 });
