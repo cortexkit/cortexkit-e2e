@@ -1,11 +1,11 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { aftBin, binExists, subcCoreBin } from "../src/bin.js";
-import { processIsAlive, processStartTime, reapOrphanedRigs, Rig } from "../src/rig.js";
+import { killRigProcesses, processIsAlive, processStartTime, reapOrphanedRigs, Rig, type RigOwnerRecord } from "../src/rig.js";
 
 const SUBC_CORE = subcCoreBin();
 const AFT = aftBin();
@@ -108,16 +108,17 @@ async function orphanRig(tag: string, wrapper: string, recorded: OrphanedRig[]):
   }
 }
 
-function killLeftovers(rigs: OrphanedRig[]): void {
+/**
+ * Kill whatever a failed test left of its rigs. It goes through killRigProcesses, the same
+ * guard the reaper uses, so cleanup can only kill processes proven to be the rig's: the
+ * daemon recorded in owner.json, if it is still the same process, and processes tied to the
+ * rig directory. It never kills by group membership read from a process table.
+ */
+async function killLeftovers(rigs: OrphanedRig[]): Promise<void> {
   for (const rig of rigs) {
-    for (const group of rig.groups) {
-      for (const member of processGroupMembers(group)) {
-        if (processExists(member)) process.kill(member, "SIGKILL");
-      }
-    }
-    for (const member of [rig.daemonPid, ...rig.members]) {
-      if (processExists(member)) process.kill(member, "SIGKILL");
-    }
+    const ownerPath = join(rig.dir, "owner.json");
+    const record = existsSync(ownerPath) ? (JSON.parse(readFileSync(ownerPath, "utf8")) as RigOwnerRecord) : undefined;
+    await killRigProcesses({ dirs: [rig.dir], roots: record?.daemon ? [record.daemon] : [] });
     rmSync(rig.dir, { recursive: true, force: true });
   }
 }
@@ -169,7 +170,7 @@ describe.if(available)("orphaned rig reaper", () => {
       expect(existsSync(rig.dir)).toBe(true);
       expect(existsSync(join(rig.dir, "owner.json"))).toBe(true);
     } finally {
-      killLeftovers(recorded);
+      await killLeftovers(recorded);
       rmSync(root, { recursive: true, force: true });
     }
   }, 90_000);
@@ -183,6 +184,10 @@ describe.if(available)("orphaned rig reaper", () => {
       expect(moduleGroups).toHaveLength(1);
       // Kill only the daemon process, not the module groups: what remains is a module
       // reparented away from any daemon, which only its command line ties to this rig.
+      // Only after checking it is still the recorded daemon, so a reused pid is never hit.
+      const daemon = (JSON.parse(readFileSync(join(rig.dir, "owner.json"), "utf8")) as RigOwnerRecord).daemon;
+      expect(daemon?.pid).toBe(rig.daemonPid);
+      expect(processIsAlive(daemon!)).toBe(true);
       process.kill(rig.daemonPid, "SIGKILL");
       await waitUntil(() => !processExists(rig.daemonPid), 5_000, "the daemon to exit");
       await new Promise((resolve) => setTimeout(resolve, 500));
@@ -194,7 +199,7 @@ describe.if(available)("orphaned rig reaper", () => {
       expect(processExists(-moduleGroups[0]!)).toBe(false);
       expect(existsSync(rig.dir)).toBe(true);
     } finally {
-      killLeftovers(recorded);
+      await killLeftovers(recorded);
       rmSync(root, { recursive: true, force: true });
     }
   }, 90_000);
@@ -215,11 +220,12 @@ describe.if(available)("orphaned rig reaper", () => {
       for (const member of members) expect(processExists(member)).toBe(true);
       for (const group of groups) expect(processExists(-group)).toBe(true);
     } finally {
-      if (rig) await rig.stop().catch(() => {});
-      for (const member of members) {
-        if (processExists(member)) process.kill(member, "SIGKILL");
+      if (rig) {
+        await rig.stop({ removeFiles: false }).catch(() => {});
+        // Through the guard: only processes tied to this rig's directory can be killed.
+        await killRigProcesses({ dirs: [rig.dir], roots: [] });
+        rmSync(rig.dir, { recursive: true, force: true });
       }
-      if (rig) rmSync(rig.dir, { recursive: true, force: true });
       rmSync(root, { recursive: true, force: true });
     }
   }, 90_000);

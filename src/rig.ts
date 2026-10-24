@@ -16,34 +16,85 @@ import { join } from "node:path";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { subcCoreBin } from "./bin.js";
+import { type ProcessFacts, type ProcessRow, planRigKill } from "./kill-guard.js";
 
 export { subcCoreBin } from "./bin.js";
+export { KillRefused } from "./kill-guard.js";
 
 const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
 
-/** Signal a whole process group, treating an already-vanished group as done. */
-function signalGroup(processGroupId: number, signal: NodeJS.Signals): void {
-  try {
-    process.kill(-processGroupId, signal);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-  }
+// A row of `LC_ALL=C ps -o pid=,ppid=,pgid=,uid=,lstart=,args=`. lstart is weekday, month,
+// day, time and year, printed the same way on macOS and Linux.
+const TABLE_ROW =
+  /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
+// A row of `LC_ALL=C ps -o ppid=,pgid=,uid=,lstart= -p <pid>`.
+const FACTS_ROW =
+  /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s*$/;
+
+function parseStartedAt(lstart: string): number {
+  const value = Date.parse(lstart.replace(/\s+/g, " "));
+  if (!Number.isFinite(value)) throw new Error(`unparseable ps start time: ${JSON.stringify(lstart)}`);
+  return value;
 }
 
 /**
- * Process groups led by the daemon's direct children, other than the daemon's own group.
- * Each supervised module leads its own group, and anything a module spawns stays in it.
- * `ps -o pid=,ppid=,pgid=` is POSIX, so this reads the same on macOS and Linux. A failed
- * `ps` throws rather than returning an empty list: an empty list would read as "no modules"
- * and silently leave them running.
+ * Every process with its parent, group, owner, start time and full command line, from
+ * `ps -e` (POSIX, so the same on macOS and Linux). A failed `ps` throws rather than
+ * returning an empty list: an empty list would read as "no modules" and silently leave them
+ * running.
  */
+function readProcessTable(): ProcessRow[] {
+  const result = spawnSync("ps", ["-e", "-o", "pid=,ppid=,pgid=,uid=,lstart=,args="], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  if (result.status !== 0) {
+    // A ps that never started has no stderr; the spawn error and signal say why (for
+    // example a sandbox that refuses to execute it).
+    const cause = result.error ? `spawn error ${result.error.message}` : `exit ${result.status} signal ${result.signal}`;
+    throw new Error(`ps failed while listing processes (${cause}): ${result.stderr ?? ""}`);
+  }
+  const rows: ProcessRow[] = [];
+  for (const line of result.stdout.split("\n")) {
+    const match = TABLE_ROW.exec(line);
+    if (match) {
+      rows.push({
+        pid: Number(match[1]),
+        ppid: Number(match[2]),
+        pgid: Number(match[3]),
+        uid: Number(match[4]),
+        startedAt: parseStartedAt(match[5]!),
+        args: match[6] ?? "",
+      });
+    }
+  }
+  return rows;
+}
+
+/**
+ * One pid's facts through its own `ps -p` call, separate from the table read, so the kill
+ * guard can check every target against two reads. Undefined when the process has gone.
+ */
+function confirmProcess(pid: number): ProcessFacts | undefined {
+  const result = spawnSync("ps", ["-o", "ppid=,pgid=,uid=,lstart=", "-p", String(pid)], {
+    encoding: "utf8",
+    env: { ...process.env, LC_ALL: "C" },
+  });
+  const match = FACTS_ROW.exec(result.stdout?.trim() ?? "");
+  if (result.status !== 0 || !match) return undefined;
+  return {
+    ppid: Number(match[1]),
+    pgid: Number(match[2]),
+    uid: Number(match[3]),
+    startedAt: parseStartedAt(match[4]!),
+  };
+}
+
+/** Process groups led by the daemon's direct children, other than the daemon's own group. */
 function moduleProcessGroups(daemonPid: number, daemonGroup: number): number[] {
-  const result = spawnSync("ps", ["-e", "-o", "pid=,ppid=,pgid="], { encoding: "utf8" });
-  if (result.status !== 0) throw new Error(`ps failed while collecting module process groups: ${result.stderr}`);
   const groups = new Set<number>();
-  for (const line of result.stdout.trim().split("\n")) {
-    const [, ppid, pgid] = line.trim().split(/\s+/).map(Number);
-    if (ppid === daemonPid && pgid !== undefined && pgid !== daemonGroup) groups.add(pgid);
+  for (const row of readProcessTable()) {
+    if (row.ppid === daemonPid && row.pgid !== daemonGroup) groups.add(row.pgid);
   }
   return [...groups];
 }
@@ -141,39 +192,100 @@ function parseOwnerRecord(text: string): RigOwnerRecord {
   return value as RigOwnerRecord;
 }
 
-interface ProcessRow {
-  pid: number;
-  pgid: number;
-  args: string;
+function processGroupAlive(processGroupId: number): boolean {
+  return pidExists(-processGroupId);
 }
 
-/** Every process with its group and full command line. A failed `ps` throws, as above. */
-function listProcesses(): ProcessRow[] {
-  const result = spawnSync("ps", ["-e", "-o", "pid=,pgid=,args="], { encoding: "utf8" });
-  if (result.status !== 0) {
-    // A ps that never started has no stderr; the spawn error and signal say why (for
-    // example a sandbox that refuses to execute it).
-    const cause = result.error ? `spawn error ${result.error.message}` : `exit ${result.status} signal ${result.signal}`;
-    throw new Error(`ps failed while listing processes (${cause}): ${result.stderr ?? ""}`);
+/** A rig directory and the spellings of it a process may have been handed. */
+function rigDirSpellings(dir: string): string[] {
+  // tmpdir() may be a symlink (macOS /var -> /private/var); a module could have been handed
+  // either spelling, so look for both.
+  const spellings = new Set([dir]);
+  try {
+    spellings.add(realpathSync(dir));
+  } catch {
+    // The directory existed a moment ago; if it vanished, the literal path still applies.
   }
-  const rows: ProcessRow[] = [];
-  for (const line of result.stdout.split("\n")) {
-    const match = /^\s*(\d+)\s+(\d+)\s?(.*)$/.exec(line);
-    if (match) rows.push({ pid: Number(match[1]), pgid: Number(match[2]), args: match[3] ?? "" });
+  return [...spellings];
+}
+
+export interface RigKillOptions {
+  /** Directories the rig created; their paths in a command line tie a process to the rig. */
+  dirs: string[];
+  /** Processes recorded as the rig's, each checked by start time before it counts. */
+  roots: ProcessIdentity[];
+  /** Most processes the kill may take. */
+  maxProcesses?: number;
+}
+
+export type RigKillOutcome =
+  | { status: "killed"; groups: number[]; pids: number[] }
+  | { status: "nothing" }
+  /** A signal was refused with EPERM, as a worker sandbox refuses signals to other commands' processes. */
+  | { status: "not-permitted"; group: number };
+
+function planFor(options: RigKillOptions, liveRoots: number[]) {
+  const dirs = options.dirs.flatMap(rigDirSpellings);
+  return planRigKill({
+    rows: readProcessTable(),
+    roots: liveRoots,
+    rigDirs: dirs,
+    ownPid: process.pid,
+    ownPpid: process.ppid,
+    ownUid: process.getuid?.() ?? -1,
+    confirm: confirmProcess,
+    maxProcesses: options.maxProcesses,
+  });
+}
+
+/** Send a signal to a group, reporting EPERM to the caller instead of throwing. */
+function trySignalGroup(group: number, signal: NodeJS.Signals): "sent" | "gone" | "not-permitted" {
+  try {
+    process.kill(-group, signal);
+    return "sent";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (code === "ESRCH") return "gone";
+    if (code === "EPERM") return "not-permitted";
+    throw error;
   }
-  return rows;
 }
 
 /**
- * Whether a command line names a path inside `dir`. The match needs a path separator or a
- * word boundary after the directory, so `cke2e-1-a` never matches a process of `cke2e-1-ab`.
+ * Kill the processes of one rig, and only those. The kill is planned by planRigKill
+ * (kill-guard.ts), which proves every process in every group to be killed is the rig's and
+ * refuses, killing nothing, otherwise. The groups are first frozen with SIGSTOP so nothing
+ * in them can fork or restart a module, then the table is read again and the plan re-proved
+ * before SIGKILL, so a process that appeared between the two reads is checked too.
  */
-function commandLineMentions(args: string, dir: string): boolean {
-  return args.includes(`${dir}/`) || args.split(/\s+/).includes(dir);
-}
-
-function processGroupAlive(processGroupId: number): boolean {
-  return pidExists(-processGroupId);
+export async function killRigProcesses(options: RigKillOptions, timeoutMs = 5_000): Promise<RigKillOutcome> {
+  const liveRoots = () => options.roots.filter(processIsAlive).map((root) => root.pid);
+  const first = planFor(options, liveRoots());
+  if (first.groups.length === 0) return { status: "nothing" };
+  for (const group of first.groups) {
+    if (trySignalGroup(group, "SIGSTOP") === "not-permitted") return { status: "not-permitted", group };
+  }
+  let plan: ReturnType<typeof planRigKill>;
+  try {
+    plan = planFor(options, liveRoots());
+  } catch (error) {
+    // Refused on the second read: leave the groups as they were found, running.
+    for (const group of first.groups) trySignalGroup(group, "SIGCONT");
+    throw error;
+  }
+  for (const group of plan.groups) {
+    if (trySignalGroup(group, "SIGKILL") === "not-permitted") return { status: "not-permitted", group };
+  }
+  // Wait only for the groups the second plan targeted. A group frozen above that the second
+  // read no longer lists had already gone by itself.
+  const deadline = Date.now() + timeoutMs;
+  for (const group of plan.groups) {
+    while (processGroupAlive(group)) {
+      if (Date.now() >= deadline) throw new Error(`process group ${group} remained alive after SIGKILL`);
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+  }
+  return { status: "killed", groups: plan.groups, pids: plan.pids };
 }
 
 export interface ReapedRig {
@@ -187,17 +299,17 @@ export interface ReapedRig {
  *
  * Only `cke2e-<pid>-<tag>` directories under `parent` that carry an `owner.json` are
  * considered; a directory without one comes from an older harness and is left alone rather
- * than guessed about. For a rig whose owner is dead this kills (1) the recorded daemon's
- * process group and the groups its direct children lead, if that daemon is still the same
- * process, and (2) the group of every process whose command line names a path in the rig
- * directory. The second arm catches a module whose daemon already died: modules are started
- * with `--subc <connection file>` and that file lives in the rig directory.
+ * than guessed about. For a rig whose owner is dead it calls killRigProcesses with the
+ * recorded daemon as root (counted only if it is still the same process) and the rig
+ * directory, so the guard proves every process before any signal. The directory is what
+ * catches a module whose daemon already died: modules are started with `--subc <connection
+ * file>` and that file lives in the rig directory.
  *
  * Rig directories are never deleted: a retained directory is a deliberate failure specimen.
- * Nothing whose owner is alive is touched, and neither is this process's own group.
+ * Nothing whose owner is alive is touched. A plan the guard refuses throws; a signal refused
+ * with EPERM is logged and the rig left for a later run.
  */
 export async function reapOrphanedRigs(parent: string = tmpdir(), timeoutMs = 5_000): Promise<ReapedRig[]> {
-  const ownGroup = listProcesses().find((row) => row.pid === process.pid)?.pgid;
   const reaped: ReapedRig[] = [];
   for (const name of readdirSync(parent)) {
     if (!name.startsWith(RIG_DIR_PREFIX) || !RIG_DIR_PATTERN.test(name)) continue;
@@ -213,56 +325,18 @@ export async function reapOrphanedRigs(parent: string = tmpdir(), timeoutMs = 5_
     }
     if (processIsAlive(record.owner)) continue;
 
-    const pids = new Set<number>();
-    const groups = new Set<number>();
-    const daemon = record.daemon;
-    if (daemon && processIsAlive(daemon)) {
-      // Freeze the daemon first so it cannot restart a module between listing its children
-      // and the kill, exactly as stop() does.
-      signalGroup(daemon.processGroup, "SIGSTOP");
-      pids.add(daemon.pid);
-      groups.add(daemon.processGroup);
-      for (const group of moduleProcessGroups(daemon.pid, daemon.processGroup)) groups.add(group);
+    // A KillRefused from the guard propagates: a rig whose processes can't be proven its
+    // own fails Rig.start loudly rather than being half-reaped.
+    const outcome = await killRigProcesses({ dirs: [dir], roots: record.daemon ? [record.daemon] : [] }, timeoutMs);
+    if (outcome.status === "nothing") continue;
+    if (outcome.status === "not-permitted") {
+      // A worker sandbox lets a command signal only processes it started, and this rig was
+      // left by an earlier command. Leaving it is the safe result; a later run outside the
+      // sandbox reaps it.
+      console.error(`[rig reaper] cannot reap ${dir} here: signalling process group ${outcome.group} is not permitted`);
+      continue;
     }
-    // tmpdir() may be a symlink (macOS /var -> /private/var); a module could have been handed
-    // either spelling, so look for both.
-    const needles = new Set([dir]);
-    try {
-      needles.add(realpathSync(dir));
-    } catch {
-      // The directory existed a moment ago; if it vanished, the literal path still applies.
-    }
-    for (const row of listProcesses()) {
-      if (row.pid === process.pid) continue;
-      if ([...needles].some((needle) => commandLineMentions(row.args, needle))) {
-        pids.add(row.pid);
-        groups.add(row.pgid);
-      }
-    }
-    // Never signal init's group or the group this test process lives in.
-    for (const group of [...groups]) {
-      if (group <= 1 || group === ownGroup) groups.delete(group);
-    }
-    if (pids.size === 0 && groups.size === 0) continue;
-
-    for (const group of groups) signalGroup(group, "SIGKILL");
-    for (const pid of pids) {
-      try {
-        process.kill(pid, "SIGKILL");
-      } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
-      }
-    }
-    const deadline = Date.now() + timeoutMs;
-    for (const group of groups) {
-      while (processGroupAlive(group)) {
-        if (Date.now() >= deadline) {
-          throw new Error(`orphaned rig process group ${group} remained alive after reaping ${dir}`);
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    }
-    const entry = { dir, pids: [...pids], groups: [...groups] };
+    const entry = { dir, pids: outcome.pids, groups: outcome.groups };
     console.error(
       `[rig reaper] reaped orphaned rig ${dir} (owner pid ${record.owner.pid} dead): pids [${entry.pids.join(", ")}] groups [${entry.groups.join(", ")}]`,
     );
@@ -691,25 +765,23 @@ export class Rig {
     // would outlive the rig. So: freeze the daemon so it cannot spawn or restart a module,
     // record the process groups its children lead, then kill the daemon's group and every
     // module group together, and wait until all of them are gone.
-    const groups: number[] = [];
+    // The kill goes through killRigProcesses, which proves every process in every group is
+    // this rig's before signalling anything. The daemon is the root: it's our own child, and
+    // until we reap it (exitCode and signalCode both null) its pid can't have been reused.
     if (this.processGroupId !== undefined) {
-      signalGroup(this.processGroupId, "SIGSTOP");
-      groups.push(this.processGroupId, ...moduleProcessGroups(pid, this.processGroupId));
-      for (const group of groups) signalGroup(group, "SIGKILL");
+      const roots: ProcessIdentity[] = [];
+      const startTime = this.child.exitCode === null && this.child.signalCode === null ? processStartTime(pid) : undefined;
+      if (startTime !== undefined) roots.push({ pid, startTime });
+      try {
+        await killRigProcesses({ dirs: [this.dir], roots }, Math.max(0, deadline - Date.now()));
+      } catch (error) {
+        throw new Error(`${(error as Error).message}; rig retained at ${this.dir}`, { cause: error });
+      }
     } else {
       this.child.kill("SIGKILL");
     }
 
     await this.waitWithinDeadline(this.processClosed, deadline, `ck-subc ${pid} did not exit`);
-    for (const group of groups) {
-      while (this.processGroupExists(group)) {
-        if (Date.now() >= deadline) {
-          const owner = group === this.processGroupId ? "ck-subc" : "supervised module";
-          throw new Error(`${owner} process group ${group} remained alive after teardown; rig retained at ${this.dir}`);
-        }
-        await new Promise((resolve) => setTimeout(resolve, 10));
-      }
-    }
     await this.waitWithinDeadline(this.stderrClosed, deadline, `ck-subc ${pid} stderr did not close`);
   }
 
@@ -720,17 +792,6 @@ export class Rig {
     return [this.processGroupId, ...moduleProcessGroups(pid, this.processGroupId)];
   }
 
-  private processGroupExists(processGroupId: number): boolean {
-    try {
-      process.kill(-processGroupId, 0);
-      return true;
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code;
-      if (code === "ESRCH") return false;
-      if (code === "EPERM") return true;
-      throw error;
-    }
-  }
   private async waitWithinDeadline<T>(promise: Promise<T>, deadline: number, message: string): Promise<T> {
     const remaining = deadline - Date.now();
     if (remaining <= 0) throw new Error(`${message}; rig retained at ${this.dir}`);

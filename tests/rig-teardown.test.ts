@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { aftBin, binExists, subcCoreBin } from "../src/bin.js";
-import { Rig } from "../src/rig.js";
+import { killRigProcesses, Rig } from "../src/rig.js";
 
 const SUBC_CORE = subcCoreBin();
 const AFT = aftBin();
@@ -74,11 +74,10 @@ describe.if(available)("Rig teardown", () => {
       for (const group of groups) expect(processExists(-group)).toBe(false);
       expect(existsSync(rig.dir)).toBe(true);
     } finally {
-      if (stopped) rig.removeFiles();
-      // A failed assertion above must not leave the straggler running for ten minutes.
-      for (const member of members) {
-        if (processExists(member)) process.kill(member, "SIGKILL");
-      }
+      // A failed assertion above must not leave the straggler running for ten minutes. The
+      // cleanup goes through the guard, so it can only kill processes tied to this rig.
+      if (!stopped) await killRigProcesses({ dirs: [rig.dir], roots: [] });
+      rig.removeFiles();
       rmSync(root, { recursive: true, force: true });
     }
   }, 30_000);
