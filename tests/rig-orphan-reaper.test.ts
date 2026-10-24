@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { aftBin, binExists, subcCoreBin } from "../src/bin.js";
 import { killRigProcesses, processIsAlive, processStartTime, reapOrphanedRigs, Rig, type RigOwnerRecord } from "../src/rig.js";
+import { announceSignallingSkip, SIGNALLING_SUITES_ALLOWED } from "./helpers/signalling-suites.js";
 
 const SUBC_CORE = subcCoreBin();
 const AFT = aftBin();
@@ -133,7 +134,9 @@ describe("process liveness", () => {
   });
 });
 
-describe.if(available)("orphaned rig reaper", () => {
+// This suite SIGKILLs real processes: it runs only where tests/helpers/signalling-suites.ts allows.
+announceSignallingSkip("orphaned rig reaper");
+describe.if(available && SIGNALLING_SUITES_ALLOWED)("orphaned rig reaper", () => {
   // Rigs live under tmpdir(), and the reaper scans all of it. Point TMPDIR (which tmpdir()
   // reads on every call, and which the owner processes inherit) at a private directory, so
   // these tests, and a deliberately broken reaper, can only ever see this file's rigs and

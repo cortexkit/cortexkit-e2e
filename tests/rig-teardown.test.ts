@@ -6,6 +6,7 @@ import { join } from "node:path";
 
 import { aftBin, binExists, subcCoreBin } from "../src/bin.js";
 import { killRigProcesses, Rig } from "../src/rig.js";
+import { announceSignallingSkip, SIGNALLING_SUITES_ALLOWED } from "./helpers/signalling-suites.js";
 
 const SUBC_CORE = subcCoreBin();
 const AFT = aftBin();
@@ -38,7 +39,9 @@ function processGroupMembers(processGroupId: number): number[] {
     .map(([pid]) => pid!);
 }
 
-describe.if(available)("Rig teardown", () => {
+// This suite SIGKILLs real processes: it runs only where tests/helpers/signalling-suites.ts allows.
+announceSignallingSkip("Rig teardown");
+describe.if(available && SIGNALLING_SUITES_ALLOWED)("Rig teardown", () => {
   test("returns only after the daemon and every module process group are gone, including a descendant that ignores EOF", async () => {
     // The module is real AFT, started through a wrapper that first leaves a background
     // `sleep` in the module's process group. AFT registers and exits when the daemon's
