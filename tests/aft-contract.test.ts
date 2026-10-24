@@ -2,9 +2,8 @@
 // subc-client -> real subc daemon -> real aft binary (supervised via --subc).
 //
 // These assertions are request/response facts that need no LLM in the loop:
-// the manifest (8 tools, real schemas, execution_mode), arg translation (read:
-// agent-facing filePath -> AFT's native param), and 1:N command selection
-// (edit: oldString/newString -> edit_match). The agentic-loop fidelity (aimock +
+// the manifest (8 tools, real schemas, execution_mode), the read tool's agent-facing
+// `path` argument, and 1:N command selection (edit: oldString/newString -> edit_match). The agentic-loop fidelity (aimock +
 // the Broca loop) is a separate milestone.
 //
 // Skips when the aft binary isn't built (the CI lane builds it first).
@@ -138,9 +137,9 @@ describe.if(available)("real AFT #294 contract through subc", () => {
 
   test("manifest: core tools present with real schemas and execution_mode", () => {
     const byName = new Map(tools.map((t) => [t.name, t]));
-    // The test uses the exact AFT v0.47.0 release binary and checks that its tool
-    // manifest exposes every required core tool with the expected schemas and
-    // execution modes.
+    // Checks that AFT's manifest, as subc serves it, exposes every required core tool
+    // with the expected schemas and execution modes. AFT's source of truth for these
+    // schemas is crates/aft/src/subc_tool_schemas.json in the aft repository.
     for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"]) {
       expect(byName.has(name), `core tool '${name}' in manifest`).toBe(true);
     }
@@ -152,21 +151,24 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     expect(byName.get("write")!.execution_mode).toBe("mutating");
     // Real object schemas, not a bare {"type":"object"} placeholder: read exposes
     // its named params with descriptions.
-    const readProps = byName.get("read")!.schema.properties as Record<string, unknown>;
-    expect(readProps.filePath).toBeDefined();
+    // AFT names the file argument `path` (aft 0.62.0 stopped advertising `filePath`, which
+    // it still accepts quietly for older callers).
+    const readSchema = byName.get("read")!.schema as { properties: Record<string, unknown>; required?: string[] };
+    expect(readSchema.properties.path).toBeDefined();
+    expect(readSchema.required).toEqual(["path"]);
   });
 
-  test("read (Pure): agent-facing filePath arg-translates and returns content", async () => {
+  test("read (Pure): the agent-facing path argument reads the file and returns its content", async () => {
     const file = join(projectRoot, "hello.txt");
     const content = "the quick brown fox\njumps over the lazy dog\n";
     writeFileSync(file, content);
 
     const result = await client.request(routeChannel, {
       name: "read",
-      arguments: { filePath: file },
+      arguments: { path: file },
     });
-    // AFT received agent-facing `filePath`, translated to its native param, read
-    // the file, and returned the content — somewhere in the rendered result.
+    // AFT took the agent-facing `path`, read the file, and returned the content
+    // somewhere in the rendered result.
     expect(JSON.stringify(result)).toContain("the quick brown fox");
   });
 
@@ -176,7 +178,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
 
     const result = await client.request(routeChannel, {
       name: "edit",
-      arguments: { filePath: file, oldString: "BEFORE", newString: "AFTER" },
+      arguments: { path: file, oldString: "BEFORE", newString: "AFTER" },
     });
     expect(JSON.stringify(result)).not.toContain('"isError":true');
     // The mutation actually landed on disk.
