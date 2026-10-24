@@ -90,6 +90,13 @@ describe("kill guard", () => {
     expect(result.pids).not.toContain(FINDER.pid);
   });
 
+  test("an opaque stranger in a target group refuses the entire plan", () => {
+    const opaque = { ...FINDER, pgid: MODULE.pgid, args: "", executablePath: "" };
+    const error = refusal(() => plan([ME, DAEMON, MODULE, WORKER, opaque]));
+    expect(error.reason).toContain("not tied to the rig");
+    expect(error.offenders).toEqual([opaque]);
+  });
+
   test("a proven process owned by another user is refused", () => {
     const error = refusal(() => plan([ME, DAEMON, { ...MODULE, uid: 0 }, WORKER]));
     expect(error.reason).toContain("another user");

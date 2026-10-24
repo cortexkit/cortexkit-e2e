@@ -1,9 +1,10 @@
 import { dlopen, FFIType, ptr } from "bun:ffi";
 import { spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { createHash } from "node:crypto";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
+import { pinCacheRoot } from "./bin.js";
 import type { ProcessFacts, ProcessRow } from "./kill-guard.js";
 
 // No Darwin SDK struct offsets cross the FFI boundary. The system C compiler
@@ -68,29 +69,75 @@ int ck_confirm(int pid, int64_t *out, char *path, int capacity) {
 }
 `;
 
-function openDarwin() {
-  // Build in a private directory, never load a shared writable cached library.
-  // Removing the files after dlopen leaves only this process's mapped library.
-  const root = mkdtempSync(join(tmpdir(), "cke2e-process-reader-"));
-  try {
-    const source = join(root, "reader.c");
-    const library = join(root, "reader.dylib");
-    writeFileSync(source, DARWIN_READER_C);
-    const result = spawnSync("cc", ["-dynamiclib", "-O2", "-Wall", "-Wextra", "-Werror", source, "-o", library], { encoding: "utf8" });
-    if (result.status !== 0) throw new Error(`process table: compiling SDK reader failed: ${result.error?.message ?? result.stderr}`);
-    const lib = dlopen(library, {
-      ck_argmax: { args: [], returns: FFIType.i32 },
-      ck_args: { args: [FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
-      ck_table: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
-      ck_confirm: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
-      ck_info: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
-    });
-    const argmax = lib.symbols.ck_argmax();
-    if (argmax <= 0) throw new Error("process table: sysctl(KERN_ARGMAX) failed");
-    return { lib, argmax };
-  } finally {
-    rmSync(root, { recursive: true, force: true });
+function sha256(bytes: string | Buffer): string { return createHash("sha256").update(bytes).digest("hex"); }
+
+/** Publish one stable library inode per source/compiler key, then verify every load. */
+export function cachedLibrary(
+  root: string, sourceText: string, compilerVersion: string,
+  build: (source: string, library: string) => void,
+): string {
+  const key = sha256(`${sourceText}\0${compilerVersion}`);
+  const parent = join(root, "process-reader");
+  mkdirSync(parent, { recursive: true, mode: 0o700 });
+  const destination = join(parent, key);
+  const lock = `${destination}.lock`;
+  if (!existsSync(destination)) {
+    // Serialize cold-cache compiles. A stale lock fails closed after a bounded
+    // wait; never delete a lock that may belong to another compiler process.
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try { mkdirSync(lock, { mode: 0o700 }); break; } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+        if (Date.now() >= deadline) throw new Error(`process table: compiler cache lock did not clear: ${lock}`);
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 25);
+      }
+    }
+    let staging: string | undefined;
+    try {
+      if (!existsSync(destination)) {
+        staging = mkdtempSync(join(parent, ".staging-"));
+        const source = join(staging, "reader.c");
+        const library = join(staging, "reader.dylib");
+        writeFileSync(source, sourceText, { mode: 0o600 });
+        build(source, library);
+        writeFileSync(join(staging, "sha256"), sha256(readFileSync(library)), { mode: 0o600 });
+        // Publish library and digest together; readers never see a half entry.
+        renameSync(staging, destination);
+      }
+    } finally {
+      if (staging) rmSync(staging, { recursive: true, force: true });
+      rmSync(lock, { recursive: true });
+    }
   }
+  const library = join(destination, "reader.dylib");
+  const digest = join(destination, "sha256");
+  if (lstatSync(destination).isSymbolicLink() || !lstatSync(library).isFile() || lstatSync(library).isSymbolicLink() || !lstatSync(digest).isFile() || lstatSync(digest).isSymbolicLink()) {
+    throw new Error("process table: compiler cache contains a symlink or non-file");
+  }
+  const expected = readFileSync(digest, "utf8");
+  if (!/^[a-f0-9]{64}$/.test(expected) || sha256(readFileSync(library)) !== expected) {
+    throw new Error(`process table: cached library digest mismatch: ${library}`);
+  }
+  return library;
+}
+
+function openDarwin() {
+  const version = spawnSync("cc", ["--version"], { encoding: "utf8" });
+  if (version.status !== 0) throw new Error(`process table: cc --version failed: ${version.error?.message ?? version.stderr}`);
+  const library = cachedLibrary(pinCacheRoot(), DARWIN_READER_C, version.stdout, (source, output) => {
+    const result = spawnSync("cc", ["-dynamiclib", "-O2", "-Wall", "-Wextra", "-Werror", source, "-o", output], { encoding: "utf8" });
+    if (result.status !== 0) throw new Error(`process table: compiling SDK reader failed: ${result.error?.message ?? result.stderr}`);
+  });
+  const lib = dlopen(library, {
+    ck_argmax: { args: [], returns: FFIType.i32 },
+    ck_args: { args: [FFIType.i32, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+    ck_table: { args: [FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+    ck_confirm: { args: [FFIType.i32, FFIType.ptr, FFIType.ptr, FFIType.i32], returns: FFIType.i32 },
+    ck_info: { args: [FFIType.i32, FFIType.ptr], returns: FFIType.i32 },
+  });
+  const argmax = lib.symbols.ck_argmax();
+  if (argmax <= 0) throw new Error("process table: sysctl(KERN_ARGMAX) failed");
+  return { lib, argmax };
 }
 let darwin: ReturnType<typeof openDarwin> | undefined;
 function mac() { return darwin ??= openDarwin(); }
@@ -104,45 +151,51 @@ function fromWire(wire: BigInt64Array, offset: number, executablePath: string): 
     uid: Number(wire[offset + 3]), startedAt: Number(wire[offset + 4]) * 1_000, executablePath,
   };
 }
-function macArgs(pid: number): { args: string; executablePath: string } | undefined {
+interface CommandInfo { args: string; executablePath: string }
+const OPAQUE_COMMAND: CommandInfo = { args: "", executablePath: "" };
+function macArgs(pid: number): CommandInfo {
   const { lib, argmax } = mac();
   const buffer = Buffer.alloc(argmax);
   const end = lib.symbols.ck_args(pid, ptr(buffer), buffer.length);
-  if (end < 4) return undefined;
+  if (end < 4) return OPAQUE_COMMAND;
   const argc = buffer.readInt32LE(0);
   let offset = buffer.indexOf(0, 4);
-  if (offset < 0 || offset >= end || argc <= 0) return undefined;
-  const executablePath = canonical(buffer.toString("utf8", 4, offset));
+  if (offset < 0 || offset >= end || argc <= 0) return OPAQUE_COMMAND;
+  let executablePath = "";
+  try { executablePath = canonical(buffer.toString("utf8", 4, offset)); } catch { /* Preserve the metadata row even without an executable path. */ }
   // argc, executable path, padding NULs, then exactly argc arguments. Never
   // include the environment, even when it contains a rig's directory.
   while (offset < end && buffer[offset] === 0) offset++;
   const args: string[] = [];
   for (let i = 0; i < argc; i++) {
     const nul = buffer.indexOf(0, offset);
-    if (nul < 0 || nul >= end) return undefined;
+    if (nul < 0 || nul >= end) return { executablePath, args: "" };
     args.push(buffer.toString("utf8", offset, nul));
     offset = nul + 1;
   }
   return { executablePath, args: args.join(" ") };
 }
-function macRows(): ProcessRow[] {
+export interface ProcessSnapshot {
+  rows: ProcessRow[];
+  /** Pids from the same kernel listing, including opaque/unreadable commands. */
+  kernelPids: number[];
+}
+function macSnapshot(command: (pid: number) => CommandInfo = macArgs): ProcessSnapshot {
   for (let capacity = 4096; capacity <= 1_048_576; capacity *= 2) {
     const wire = new BigInt64Array(capacity * 6);
     const count = mac().lib.symbols.ck_table(ptr(wire), capacity);
     if (count === -2) continue;
     if (count < 0) throw new Error("process table: sysctl(KERN_PROC_ALL) failed");
     const rows: ProcessRow[] = [];
+    const kernelPids: number[] = [];
     for (let i = 0; i < count; i++) {
       const pid = Number(wire[i * 6]);
-      if (pid <= 0) continue;
-      try {
-        const argv = macArgs(pid);
-        if (argv) rows.push({ ...fromWire(wire, i * 6, argv.executablePath), args: argv.args });
-      } catch (error) {
-        if (!unavailable(error)) throw error;
-      }
+      kernelPids.push(pid);
+      let argv = OPAQUE_COMMAND;
+      try { argv = command(pid); } catch { /* An unreadable argv must not hide a group member. */ }
+      rows.push({ ...fromWire(wire, i * 6, argv.executablePath), args: argv.args });
     }
-    return rows;
+    return { rows, kernelPids };
   }
   throw new Error("process table: sysctl process table kept growing beyond capacity");
 }
@@ -161,9 +214,6 @@ function linuxEpoch(ticks: number): number {
   // ps exposes whole seconds. Normalize both native reads to the same units.
   return (Number(boot[1]) + Math.floor(ticks / ticksPerSecond)) * 1_000;
 }
-function unavailable(error: unknown): boolean {
-  return ["ENOENT", "ESRCH", "EPERM", "EACCES"].includes((error as NodeJS.ErrnoException).code ?? "");
-}
 function linuxStat(pid: number) {
   const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
   const close = stat.lastIndexOf(")");
@@ -178,32 +228,47 @@ function linuxStat(pid: number) {
   }
   return { ...result, zombie: fields[0] === "Z" };
 }
-function linuxRows(): ProcessRow[] {
+function linuxCommand(pid: number): CommandInfo {
+  let executablePath = "";
+  let args = "";
+  try { executablePath = readlinkSync(`/proc/${pid}/exe`); } catch { /* Opaque processes still belong in the table. */ }
+  try { args = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0$/, "").split("\0").join(" "); } catch { /* Keep metadata when argv is unreadable. */ }
+  return { executablePath, args };
+}
+function linuxSnapshot(command: (pid: number) => CommandInfo = linuxCommand): ProcessSnapshot {
   const rows: ProcessRow[] = [];
-  for (const name of readdirSync("/proc")) {
-    if (!/^\d+$/.test(name)) continue;
-    const pid = Number(name);
+  const kernelPids = readdirSync("/proc").filter((name) => /^\d+$/.test(name)).map(Number);
+  const vanished = new Set<number>();
+  for (const pid of kernelPids) {
     try {
       const { zombie: _, ...facts } = linuxStat(pid);
       const uid = /^Uid:\s+\d+\s+(\d+)/m.exec(readFileSync(`/proc/${pid}/status`, "utf8"));
       if (!uid) throw new Error(`process table: missing effective uid for pid ${pid}`);
-      const executablePath = readlinkSync(`/proc/${pid}/exe`);
-      const args = readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0$/, "").split("\0").join(" ");
-      rows.push({ ...facts, uid: Number(uid[1]), executablePath, args });
+      let argv = OPAQUE_COMMAND;
+      try { argv = command(pid); } catch { /* An unreadable argv must not hide a group member. */ }
+      rows.push({ ...facts, uid: Number(uid[1]), ...argv });
     } catch (error) {
-      if (!unavailable(error)) throw error;
+      // Only a process that demonstrably left /proc can be omitted. A metadata
+      // permission error for a still-listed pid invalidates the whole snapshot.
+      if (["ENOENT", "ESRCH"].includes((error as NodeJS.ErrnoException).code ?? "")) {
+        try { statSync(`/proc/${pid}`); } catch (gone) {
+          if ((gone as NodeJS.ErrnoException).code === "ENOENT") { vanished.add(pid); continue; }
+          throw gone;
+        }
+      }
+      throw error;
     }
   }
-  return rows;
+  return { rows, kernelPids: kernelPids.filter((pid) => !vanished.has(pid)) };
 }
 
 /** Table and confirmation deliberately use separate kernel reads and credentials sources. */
-function platformRows(): ProcessRow[] {
-  if (process.platform === "darwin") return macRows();
-  if (process.platform === "linux") return linuxRows();
+export function readNativeProcessSnapshot(command?: (pid: number) => CommandInfo): ProcessSnapshot {
+  if (process.platform === "darwin") return macSnapshot(command);
+  if (process.platform === "linux") return linuxSnapshot(command);
   throw new Error(`process table: unsupported platform ${process.platform}`);
 }
-export function readNativeProcessTable(readRows: () => ProcessRow[] = platformRows): ProcessRow[] {
+export function readNativeProcessTable(readRows: () => ProcessRow[] = () => readNativeProcessSnapshot().rows): ProcessRow[] {
   const rows = readRows();
   if (rows.length === 0) throw new Error("process table: no readable processes");
   return rows;

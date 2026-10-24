@@ -1,18 +1,19 @@
 import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
-import { realpathSync } from "node:fs";
+import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
-import { confirmNativeProcess, confirmProcess, nativeStartTime, readNativeProcessTable } from "../src/process-table.js";
-import { killRigProcesses } from "../src/rig.js";
+import { cachedLibrary, confirmNativeProcess, confirmProcess, nativeStartTime, readNativeProcessSnapshot, readNativeProcessTable } from "../src/process-table.js";
 
-// This test owns one detached child and cleans it up only through the guard.
-// On macOS only the operator may opt in, outside the worker sandbox.
+// This cross-check sends no signals. Its child exits when stdin closes (with
+// a timer backstop). On macOS only the operator opts in outside the sandbox.
 test.if(process.platform === "linux" || process.env.CKE2E_MAC_PROCESS_CROSSCHECK === "1")(
   "both native readers match ps for self, parent and a recorded child in epoch milliseconds",
   async () => {
     const marker = `cke2e-process-table-${crypto.randomUUID()}`;
-    const child = Bun.spawn([process.execPath, "-e", 'console.log("ready"); setTimeout(() => {}, 30000)', marker], {
-      detached: true, stdout: "pipe", stderr: "inherit",
+    const child = Bun.spawn([process.execPath, "-e", 'process.stdin.resume(); process.stdin.on("end", () => process.exit(0)); console.log("ready"); setTimeout(() => process.exit(0), 30000)', marker], {
+      detached: true, stdin: "pipe", stdout: "pipe", stderr: "inherit",
       env: { ...process.env, CKE2E_ARGV_ENV_ONLY: "not-an-argument" },
     });
     let recorded: string | undefined;
@@ -21,7 +22,10 @@ test.if(process.platform === "linux" || process.env.CKE2E_MAC_PROCESS_CROSSCHECK
       try { expect((await reader.read()).done).toBe(false); } finally { reader.releaseLock(); }
       recorded = nativeStartTime(child.pid);
       expect(recorded).toBeDefined();
-      const rows = readNativeProcessTable();
+      const snapshot = readNativeProcessSnapshot();
+      expect(snapshot.rows.length).toBe(snapshot.kernelPids.length);
+      expect(snapshot.rows.map((row) => row.pid)).toEqual(snapshot.kernelPids);
+      const rows = snapshot.rows;
       for (const pid of [process.pid, process.ppid, child.pid]) {
         const result = spawnSync("ps", ["-ww", "-o", `pid=,ppid=,pgid=,uid=,lstart=,${process.platform === "darwin" ? "comm" : "exe"}=`, "-p", String(pid)], {
           encoding: "utf8", env: { ...process.env, LC_ALL: "C", TZ: "UTC" },
@@ -58,13 +62,8 @@ test.if(process.platform === "linux" || process.env.CKE2E_MAC_PROCESS_CROSSCHECK
       expect(oldFormat.status).toBe(0);
       expect(recorded).toBe(oldFormat.stdout.trim().replace(/\s+/g, " "));
     } finally {
-      if (recorded) {
-        const outcome = await killRigProcesses({ dirs: [], roots: [{ pid: child.pid, startTime: recorded }], maxProcesses: 1 });
-        expect(outcome.status).toBe("killed");
-      }
-      // If identity recording or guarded cleanup fails, the child exits by its
-      // own timer. Never fall back to a raw signal, even during test failure.
-      await child.exited;
+      await child.stdin.end();
+      expect(await child.exited).toBe(0);
     }
   },
   45_000,
@@ -94,4 +93,48 @@ test("only ps execution denial enables native confirmation", () => {
   ]) {
     expect(confirmProcess(10, () => result, () => { throw new Error("native fallback must not run"); })).toBeUndefined();
   }
+});
+
+for (const platform of ["darwin", "linux"]) {
+  test.if(process.platform === platform && (platform !== "darwin" || process.env.CKE2E_MAC_PROCESS_CROSSCHECK === "1"))(
+    `${platform} snapshot preserves every kernel-listed pid even when all commands are unreadable`,
+    () => {
+      const snapshot = readNativeProcessSnapshot(() => { throw Object.assign(new Error("denied"), { code: "EPERM" }); });
+      expect(snapshot.kernelPids.length).toBeGreaterThan(0);
+      expect(snapshot.rows.length).toBe(snapshot.kernelPids.length);
+      expect(snapshot.rows.map((row) => row.pid)).toEqual(snapshot.kernelPids);
+      for (const row of snapshot.rows) {
+        expect(row.args).toBe("");
+        expect(row.executablePath).toBe("");
+        for (const field of ["pid", "ppid", "pgid", "uid", "startedAt"] as const) expect(Number.isFinite(row[field])).toBe(true);
+      }
+    },
+  );
+}
+
+test("library cache reuses one compiled inode for a source and compiler key", () => {
+  const root = mkdtempSync(join(tmpdir(), "cke2e-reader-cache-"));
+  let compiles = 0;
+  const build = (_source: string, output: string) => { compiles++; writeFileSync(output, "test-library"); };
+  try {
+    const first = cachedLibrary(root, "source", "compiler-v1", build);
+    expect(readFileSync(first, "utf8")).toBe("test-library");
+    expect(cachedLibrary(root, "source", "compiler-v1", build)).toBe(first);
+    expect(compiles).toBe(1);
+    expect(cachedLibrary(root, "changed-source", "compiler-v1", build)).not.toBe(first);
+    expect(cachedLibrary(root, "source", "compiler-v2", build)).not.toBe(first);
+    expect(compiles).toBe(3);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+test("library cache refuses changed bytes before dlopen without recompiling", () => {
+  const root = mkdtempSync(join(tmpdir(), "cke2e-reader-cache-"));
+  let compiles = 0;
+  const build = (_source: string, output: string) => { compiles++; writeFileSync(output, "test-library"); };
+  try {
+    const path = cachedLibrary(root, "source", "compiler", build);
+    writeFileSync(path, "tampered-library");
+    expect(() => cachedLibrary(root, "source", "compiler", build)).toThrow("digest mismatch");
+    expect(compiles).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
 });
