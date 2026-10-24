@@ -9,16 +9,18 @@
 
 /** The facts about one process that the guard checks twice. */
 export interface ProcessFacts {
+  pid: number;
   ppid: number;
   pgid: number;
   uid: number;
   /** Start time in epoch milliseconds, at the reader's resolution (whole seconds for `ps`). */
   startedAt: number;
+  /** Absolute executable path, independently checked before any group is signalled. */
+  executablePath: string;
 }
 
 /** One process as the reader reports it. */
 export interface ProcessRow extends ProcessFacts {
-  pid: number;
   /** Full command line, executable first. */
   args: string;
 }
@@ -95,7 +97,7 @@ export function commandLineMentions(args: string, dir: string): boolean {
  * - a group to kill has any member that isn't proven;
  * - more than `maxProcesses` processes would die;
  * - any process in the plan reads differently through `confirm` than in the table (ppid,
- *   pgid, uid or start time), or has gone.
+ *   pid, pgid, uid, start time or executable path), or has gone or cannot be read.
  */
 export function planRigKill(input: KillPlanInput): KillPlan {
   const maxProcesses = input.maxProcesses ?? DEFAULT_MAX_PROCESSES;
@@ -159,13 +161,21 @@ export function planRigKill(input: KillPlanInput): KillPlan {
   const disagreeing = pids
     .map((pid) => byPid.get(pid)!)
     .filter((row) => {
-      const facts = input.confirm(row.pid);
+      let facts: ProcessFacts | undefined;
+      try {
+        facts = input.confirm(row.pid);
+      } catch {
+        return true;
+      }
       return (
         facts === undefined ||
+        facts.pid !== row.pid ||
         facts.ppid !== row.ppid ||
         facts.pgid !== row.pgid ||
         facts.uid !== row.uid ||
-        facts.startedAt !== row.startedAt
+        facts.startedAt !== row.startedAt ||
+        !row.executablePath ||
+        facts.executablePath !== row.executablePath
       );
     });
   if (disagreeing.length > 0) {

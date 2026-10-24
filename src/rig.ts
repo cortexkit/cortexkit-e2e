@@ -16,79 +16,14 @@ import { join } from "node:path";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { subcCoreBin } from "./bin.js";
-import { type ProcessFacts, type ProcessRow, planRigKill } from "./kill-guard.js";
+import { planRigKill } from "./kill-guard.js";
+import { confirmProcess, nativeStartTime, readNativeProcessTable as readProcessTable } from "./process-table.js";
 
 export { subcCoreBin } from "./bin.js";
 export { KillRefused } from "./kill-guard.js";
 
 const SUBCONSCIOUS = join(homedir(), "Work/Projects/CortexKit/subconscious");
 
-// A row of `LC_ALL=C ps -o pid=,ppid=,pgid=,uid=,lstart=,args=`. lstart is weekday, month,
-// day, time and year, printed the same way on macOS and Linux.
-const TABLE_ROW =
-  /^\s*(\d+)\s+(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s?(.*)$/;
-// A row of `LC_ALL=C ps -o ppid=,pgid=,uid=,lstart= -p <pid>`.
-const FACTS_ROW =
-  /^\s*(\d+)\s+(\d+)\s+(\d+)\s+([A-Z][a-z]{2}\s+[A-Z][a-z]{2}\s+\d+\s+\d{2}:\d{2}:\d{2}\s+\d{4})\s*$/;
-
-function parseStartedAt(lstart: string): number {
-  const value = Date.parse(lstart.replace(/\s+/g, " "));
-  if (!Number.isFinite(value)) throw new Error(`unparseable ps start time: ${JSON.stringify(lstart)}`);
-  return value;
-}
-
-/**
- * Every process with its parent, group, owner, start time and full command line, from
- * `ps -e` (POSIX, so the same on macOS and Linux). A failed `ps` throws rather than
- * returning an empty list: an empty list would read as "no modules" and silently leave them
- * running.
- */
-function readProcessTable(): ProcessRow[] {
-  const result = spawnSync("ps", ["-e", "-o", "pid=,ppid=,pgid=,uid=,lstart=,args="], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-  });
-  if (result.status !== 0) {
-    // A ps that never started has no stderr; the spawn error and signal say why (for
-    // example a sandbox that refuses to execute it).
-    const cause = result.error ? `spawn error ${result.error.message}` : `exit ${result.status} signal ${result.signal}`;
-    throw new Error(`ps failed while listing processes (${cause}): ${result.stderr ?? ""}`);
-  }
-  const rows: ProcessRow[] = [];
-  for (const line of result.stdout.split("\n")) {
-    const match = TABLE_ROW.exec(line);
-    if (match) {
-      rows.push({
-        pid: Number(match[1]),
-        ppid: Number(match[2]),
-        pgid: Number(match[3]),
-        uid: Number(match[4]),
-        startedAt: parseStartedAt(match[5]!),
-        args: match[6] ?? "",
-      });
-    }
-  }
-  return rows;
-}
-
-/**
- * One pid's facts through its own `ps -p` call, separate from the table read, so the kill
- * guard can check every target against two reads. Undefined when the process has gone.
- */
-function confirmProcess(pid: number): ProcessFacts | undefined {
-  const result = spawnSync("ps", ["-o", "ppid=,pgid=,uid=,lstart=", "-p", String(pid)], {
-    encoding: "utf8",
-    env: { ...process.env, LC_ALL: "C" },
-  });
-  const match = FACTS_ROW.exec(result.stdout?.trim() ?? "");
-  if (result.status !== 0 || !match) return undefined;
-  return {
-    ppid: Number(match[1]),
-    pgid: Number(match[2]),
-    uid: Number(match[3]),
-    startedAt: parseStartedAt(match[4]!),
-  };
-}
 
 /** Process groups led by the daemon's direct children, other than the daemon's own group. */
 function moduleProcessGroups(daemonPid: number, daemonGroup: number): number[] {
@@ -154,6 +89,15 @@ export function processStartTime(pid: number): string | undefined {
     encoding: "utf8",
     env: { ...process.env, LC_ALL: "C" },
   });
+  // Only execution denial enables the native fallback. A running ps that fails
+  // is not grounds to trust a different answer about a potentially live owner.
+  if (result.error && ["EPERM", "EACCES"].includes((result.error as NodeJS.ErrnoException).code ?? "")) {
+    const start = nativeStartTime(pid);
+    if (start !== undefined) return start;
+    // A zombie has no start-time identity; nativeStartTime distinguishes it
+    // from failures, which throw rather than calling a live owner dead.
+    return undefined;
+  }
   const line = result.stdout?.trim() ?? "";
   if (result.status !== 0 || line === "") {
     // ps exits non-zero with no output when the process vanished between the two checks.

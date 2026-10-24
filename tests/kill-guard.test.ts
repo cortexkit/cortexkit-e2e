@@ -7,12 +7,12 @@ import { DEFAULT_MAX_PROCESSES, KillRefused, planRigKill, type ProcessFacts, typ
 const RIG = "/tmp/cke2e-4242-guard";
 const BOOT = 1_000_000;
 const RIG_START = 9_000_000;
-const ME = { pid: 50, ppid: 49, pgid: 49, uid: 501, startedAt: RIG_START - 1000, args: "bun test tests/kill-guard.test.ts" };
-const DAEMON = { pid: 100, ppid: 1, pgid: 100, uid: 501, startedAt: RIG_START, args: `/tmp/exec/ckdev-subc --config ${RIG}/config/subc.jsonc` };
-const MODULE = { pid: 101, ppid: 100, pgid: 101, uid: 501, startedAt: RIG_START + 1000, args: `/tmp/exec/ckdev-aft --subc ${RIG}/runtime/subc-connection.json` };
-const WORKER = { pid: 102, ppid: 101, pgid: 101, uid: 501, startedAt: RIG_START + 2000, args: "sleep 600" };
-const FINDER = { pid: 300, ppid: 1, pgid: 300, uid: 501, startedAt: BOOT, args: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder" };
-const OTHER_USER = { pid: 400, ppid: 1, pgid: 400, uid: 0, startedAt: BOOT, args: "/usr/sbin/syslogd" };
+const ME = { pid: 50, ppid: 49, pgid: 49, uid: 501, startedAt: RIG_START - 1000, executablePath: "/opt/bun", args: "bun test tests/kill-guard.test.ts" };
+const DAEMON = { pid: 100, ppid: 1, pgid: 100, uid: 501, startedAt: RIG_START, executablePath: "/tmp/exec/ckdev-subc", args: `/tmp/exec/ckdev-subc --config ${RIG}/config/subc.jsonc` };
+const MODULE = { pid: 101, ppid: 100, pgid: 101, uid: 501, startedAt: RIG_START + 1000, executablePath: "/tmp/exec/ckdev-aft", args: `/tmp/exec/ckdev-aft --subc ${RIG}/runtime/subc-connection.json` };
+const WORKER = { pid: 102, ppid: 101, pgid: 101, uid: 501, startedAt: RIG_START + 2000, executablePath: "/bin/sleep", args: "sleep 600" };
+const FINDER = { pid: 300, ppid: 1, pgid: 300, uid: 501, startedAt: BOOT, executablePath: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder", args: "/System/Library/CoreServices/Finder.app/Contents/MacOS/Finder" };
+const OTHER_USER = { pid: 400, ppid: 1, pgid: 400, uid: 0, startedAt: BOOT, executablePath: "/usr/sbin/syslogd", args: "/usr/sbin/syslogd" };
 
 interface Extra {
   maxProcesses?: number;
@@ -138,6 +138,30 @@ describe("kill guard", () => {
     expect(error.offenders.map((row) => row.pid)).toEqual([MODULE.pid]);
   });
 
+  for (const field of ["pid", "ppid", "pgid", "uid", "startedAt", "executablePath"] as const) {
+    test(`confirmation disagreement in ${field} refuses the entire plan`, () => {
+      const error = refusal(() => plan([ME, DAEMON, MODULE, WORKER], [DAEMON.pid], {
+        confirm: (pid, row) => row && pid === MODULE.pid
+          ? { ...row, [field]: field === "executablePath" ? "/different/executable" : Number(row[field]) + 1 }
+          : row,
+      }));
+      expect(error.reason).toContain("disagrees with the table");
+      expect(error.offenders.map((row) => row.pid)).toEqual([MODULE.pid]);
+    });
+  }
+
+  test("a confirmation read error refuses the entire plan", () => {
+    const error = refusal(() => plan([ME, DAEMON, MODULE, WORKER], [DAEMON.pid], {
+      confirm: (pid, row) => { if (pid === MODULE.pid) throw new Error("permission denied"); return row; },
+    }));
+    expect(error.offenders.map((row) => row.pid)).toEqual([MODULE.pid]);
+  });
+
+  test("an empty executable path refuses the entire plan", () => {
+    const error = refusal(() => plan([ME, DAEMON, { ...MODULE, executablePath: "" }, WORKER]));
+    expect(error.offenders.map((row) => row.pid)).toEqual([MODULE.pid]);
+  });
+
   test("a process that vanished before its separate read kills nothing", () => {
     const error = refusal(() =>
       plan([ME, DAEMON, MODULE, WORKER], [DAEMON.pid], { confirm: (pid, row) => (pid === WORKER.pid ? undefined : row) }),
@@ -147,8 +171,8 @@ describe("kill guard", () => {
 
   test("an outside process naming a rig path under an unproven shell is refused, and the shell's group is spared", () => {
     // An agent's `tail -f` of a rig log: argv names the rig, but it runs in its shell's group.
-    const shell = { pid: 950, ppid: 1, pgid: 950, uid: 501, startedAt: BOOT, args: "-zsh" };
-    const tail = { pid: 951, ppid: 950, pgid: 950, uid: 501, startedAt: RIG_START + 5000, args: `tail -f ${RIG}/data/log` };
+    const shell = { pid: 950, ppid: 1, pgid: 950, uid: 501, startedAt: BOOT, executablePath: "/bin/zsh", args: "-zsh" };
+    const tail = { pid: 951, ppid: 950, pgid: 950, uid: 501, startedAt: RIG_START + 5000, executablePath: "/usr/bin/tail", args: `tail -f ${RIG}/data/log` };
     const error = refusal(() => plan([ME, DAEMON, MODULE, WORKER, shell, tail]));
     expect(error.reason).toContain("not tied to the rig");
     expect(error.offenders).toEqual([shell]);
