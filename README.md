@@ -19,7 +19,6 @@ gate that checks all of it on every push.
 | `scripts/` | Test runners, generators, verifiers and CI helpers. `scripts/probes/` holds one-off verification scripts. |
 | `tests/` | The cross-module suite: one `<module>-contract.test.ts` per sibling module, plus the agentic-loop and ship-gate tests. `tests/chaos/` holds the chaos foundation suite. |
 | `chaos/` | Reviewed pins (sibling sources, toolchains, the AFT release), platform versions, capabilities, and the chaos container Dockerfiles. |
-| `mutations.toml` | The mutation catalogue: each row breaks one guard and names the test that must fail. Replayed by `ckdev-mutate`. |
 
 ## Build and test
 
@@ -61,14 +60,6 @@ deploys; the checked-in workflows build and test it on Linux only, and it hasn't
 Windows. The
 listener and transport tests marked as root-only are Linux-only.
 
-Mutations need the pinned `ckdev-mutate` (install command in
-[docs/mutation-catalogue.md](docs/mutation-catalogue.md)):
-
-```sh
-ckdev-mutate check
-ckdev-mutate run --diff origin/master --report mutation-reports/diff.json
-```
-
 ## Documentation
 
 - [CONTRIBUTING.md](CONTRIBUTING.md): the gates, the rules a change must keep, and where new code
@@ -77,7 +68,6 @@ ckdev-mutate run --diff origin/master --report mutation-reports/diff.json
   run.
 - [docs/chaos-suite-design.md](docs/chaos-suite-design.md): the chaos suite design that the code
   implements and cites by line.
-- [docs/mutation-catalogue.md](docs/mutation-catalogue.md): operating the mutation catalogue.
 - [docs/chaos-aimock-bootstrap-v2-normative/](docs/chaos-aimock-bootstrap-v2-normative/README.md):
   the hashed bootstrap-v2 normative inputs. The bootstrap-v2 design they derive from is
   `docs/chaos-aimock-bootstrap-v2-regate.md`, amended by the

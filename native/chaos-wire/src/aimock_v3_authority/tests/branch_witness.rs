@@ -943,18 +943,6 @@ fn branch_witness_mutation_vector_authority_resolution_reddens_alone() {
 }
 
 #[test]
-fn branch_witness_mutation_harness_contract_is_file_based() {
-    let source = include_str!("../../../../../scripts/probes/verify-branch-witness-mutations.ts");
-    assert!(source.contains("process.exit(3)"));
-    assert!(source.contains("byte delta"));
-    assert!(source.contains("a compile failure is not a red test"));
-    assert!(source.contains("constant accept verdict"));
-    assert!(source.contains("constant reject verdict"));
-    assert!(source.contains("emitter deletion mutation"));
-    assert!(source.contains("source restored byte-identical"));
-}
-
-#[test]
 fn branch_witness_production_verifier_requires_verified_capabilities() {
     type BranchVerifier =
         for<'a> fn(

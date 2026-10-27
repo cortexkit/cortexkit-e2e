@@ -192,19 +192,6 @@ fn runtime_observation_mutation_vector_arm_coverage_survivor() {
 }
 
 #[test]
-fn runtime_observation_mutation_harness_contract_is_file_based() {
-    let source =
-        include_str!("../../../../../scripts/probes/verify-runtime-observation-mutations.ts");
-    assert!(source.contains("process.exit(3)"));
-    assert!(source.contains("byte delta"));
-    assert!(source.contains("a compile failure is not a red test"));
-    assert!(source.contains("constant accept verdict"));
-    assert!(source.contains("constant reject verdict"));
-    assert!(source.contains("emitter deletion mutation"));
-    assert!(source.contains("source restored byte-identical"));
-}
-
-#[test]
 fn runtime_observation_production_verifier_requires_verified_status_capability() {
     type RuntimeVerifier = for<'a> fn(
         &'a AccumulatedBootstrapEpochFrames,

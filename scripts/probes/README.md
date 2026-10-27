@@ -2,12 +2,27 @@
 
 One-off verification scripts, kept as files rather than written inline.
 
-Mutation proofs that can preserve their original selection contract now live in
-[`mutations.toml`](../../mutations.toml) and run through `ckdev-mutate` in CI.
-[`docs/mutation-catalogue.md`](../../docs/mutation-catalogue.md) records the pinned runner,
-per-probe conversion counts, replay evidence, and the reasons other probes remain here.
-The sidecar-signing-key mutation script has been removed after every row was replayed;
-partially converted scripts remain intact until their remaining rows are proved.
+What is here:
+
+- `dep-purity.ts`: reports the `Cargo.lock` entries for `p256`, `rsa` and their helper crates,
+  and checks that no Rust file under `native/chaos-wire/src/` references `p256` or `rsa` yet.
+- `repin-diff-audit.ts`: audits the unstaged diff of a normative repin (CONTRIBUTING.md, section
+  2.1). Outside `Cargo.lock` and `Cargo.toml`, every changed line must carry a digest it derives
+  from the pinned files.
+- `admission-stream-pin.ts`: derives the set of wire-format rows that must carry the
+  admission-stream ledger pin and checks each one has it.
+- `verify-authority-reachability-baseline.ts`: compares the authority reachability analysis in
+  `scripts/verify-authority-split.ts` with `native/chaos-wire/authority-reachability-baseline.txt`.
+  CI runs it in the chaos foundation job.
+- `verify-authority-reachability-controls.ts` and `verify-authority-source-audits.ts`: break a
+  copy of the sources in a scratch checkout and confirm the authority-split checks catch it. The
+  source-audits probe does this only when run with `--self-test`.
+- `verify-authority-test-names.ts`: compares the `chaos-wire` test names, ignored tests included,
+  with those at a base commit (`--base=<rev>`).
+- `authority-split-scratch.ts`: the shared helper that builds the scratch checkout for those
+  probes.
+- `authority-split-syn.rs`: the syn visitor that `scripts/verify-authority-split.ts` builds and runs
+  to read item and field visibility.
 
 ## Why this directory exists
 

@@ -12,7 +12,6 @@ export function authoritySplitScratch(): { path: string; remove(): void } {
   if (extract.status !== 0) throw new Error("scratch control could not extract HEAD");
   for (const relative of ["native/chaos-wire/src", "scripts/probes"]) cpSync(join(authoritySplitRoot, relative), join(path, relative), { recursive: true });
   cpSync(join(authoritySplitRoot, "native/chaos-wire/authority-reachability-baseline.txt"), join(path, "native/chaos-wire/authority-reachability-baseline.txt"));
-  cpSync(join(authoritySplitRoot, "mutations.toml"), join(path, "mutations.toml"));
   cpSync(join(authoritySplitRoot, "scripts/verify-authority-split.ts"), join(path, "scripts/verify-authority-split.ts"));
   mkdirSync(join(path, ".cortexkit/internal-docs/investigations"), { recursive: true });
   return { path, remove() { rmSync(path, { recursive: true, force: true }); } };

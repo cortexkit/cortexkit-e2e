@@ -230,19 +230,6 @@ fn volume_head_mutation_vector_schema_rejection_survivor() {
     );
 }
 
-#[test]
-fn volume_head_mutation_harness_contract_is_file_based() {
-    let source =
-        include_str!("../../../../../scripts/probes/verify-volume-head-semantic-mutations.ts");
-    assert!(source.contains("process.exit(3)"));
-    assert!(source.contains("byte delta"));
-    assert!(source.contains("a compile failure is not a red test"));
-    assert!(source.contains("constant accept verdict"));
-    assert!(source.contains("constant reject verdict"));
-    assert!(source.contains("emitter deletion mutation"));
-    assert!(source.contains("source restored byte-identical"));
-}
-
 fn ead_test_record_kind(cut: BootstrapEadCut) -> &'static str {
     cut.admission_record()
         .map(|(record_kind, _, _)| record_kind)

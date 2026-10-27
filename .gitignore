@@ -2,7 +2,11 @@ node_modules/
 target/
 *.log
 artifacts/
-.cortexkit/
+# Agent state and internal documents stay out of git. The one exception is the short guide
+# for worker agents. Git cannot re-include a file inside an ignored directory, so the rule
+# ignores the directory's contents rather than the directory itself.
+.cortexkit/*
+!.cortexkit/WORKER.md
 ARCHITECTURE.md
 STRUCTURE.md
 

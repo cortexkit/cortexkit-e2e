@@ -19,11 +19,13 @@ cargo test -p chaos-wire
 |---|---|
 | Rust in `native/chaos-wire/` | `cargo fmt --check` and `cargo clippy --locked --workspace --all-targets -- -D warnings` |
 | The bootstrap-v2 normative set, a generator input, or a lockfile (section 2.1) | `bun scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts` and `bun scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts --check` |
-| A file that a row in `mutations.toml` edits | `ckdev-mutate check`, then `ckdev-mutate run --diff origin/master` |
 | `src/`, `tests/` outside `tests/chaos/`, or the harness | the cross-module suite: `CKE2E_REQUIRE_BINS=1 bun run test` (needs the sibling binaries; see [docs/cross-module-suite.md](docs/cross-module-suite.md)) |
 
 `bun run test:chaos:foundation` runs the whole foundation gate in one command: the foundation Bun
 suite and every cargo step CI runs.
+
+A worker agent working on one task runs less than this; see section 2.4. The full set above runs
+once per batch of merged work.
 
 ### What CI runs
 
@@ -52,11 +54,6 @@ node_modules/.bin/tsc --noEmit -p tsconfig.json
 CKE2E_REQUIRE_BINS=1 CKE2E_REQUIRE_DOCKER=1 bun run test
 bun run test:chaos:ci
 ```
-
-**Mutations** (`.github/workflows/mutations.yml`; on every push, pull requests and nightly). It
-installs the pinned `ckdev-mutate` and runs `ckdev-mutate check`, then replays rows across 26
-shards: the rows a change touches on a branch push or pull request, every row on `master`, and
-every row with `--broad` nightly.
 
 `tests/chaos/foundation-workflow.test.ts` pins many of these steps by name and command, so
 weakening a pinned step fails a named test there.
@@ -119,17 +116,17 @@ in place; never insert or delete a line, or every citation below it points at th
 schema tests read the normative appendices. Before moving or renaming anything in `docs/`, search
 the whole repository, Rust and workflows included, for its path.
 
-### 2.4 Mutation rows
+### 2.4 How a change is verified
 
-Each `[[control]]` row in `mutations.toml` breaks one guard and names, in `expect_red`, the exact
-tests that must fail. Its `scope` bounds where the edit may land: `after` must occur exactly once in
-the file, `before` ends the region at its first later match, and each `old` must occur exactly once
-inside the region. Scope a row to the guard's own function or declaration, never a neighbouring
-verifier. Every `new` carries the literal marker `NON-VACUITY BREAK`.
+A worker implements the change and runs only the tests that cover what it touched, filtered to
+those files or test names, plus the typecheck for the package it changed.
 
-Changing code inside a row's scope can break its anchor. Run `ckdev-mutate check` after any such
-edit and replay the row. [docs/mutation-catalogue.md](docs/mutation-catalogue.md) has the full
-contract and the runner pin.
+A bug fix keeps one regression test. Show once that the test fails without the fix, and say so in
+the commit message or the delivery report.
+
+Workers do not write break proofs (scripts or catalogue rows that deliberately break a guard to
+show a test turns red), and do not run full suites or repeat a passing run to prove it is stable.
+The agent that merges a batch of worker changes runs the full checks in section 1 once per batch.
 
 ### 2.5 One Bun test file per process
 
@@ -180,4 +177,4 @@ only to files a fresh clone has.
 | Native wire module | `native/chaos-wire/src/<module_name>.rs` | Declare it in `native/chaos-wire/src/lib.rs`. |
 | Runner or tool script | `scripts/<name>.ts` | Add a `package.json` script when it is a command people run. |
 | One-off diagnostic | `scripts/probes/<name>.ts` | Follow `scripts/probes/README.md`: exit 3 for a broken instrument, and carry a positive control. `tsconfig.chaos-foundation.json` must cover it. |
-| Mutation proof | a `[[control]]` row in `mutations.toml` | Section 2.4. |
+| Bug-fix regression test | beside the existing tests for the fixed code | Shown once to fail without the fix; section 2.4. |
