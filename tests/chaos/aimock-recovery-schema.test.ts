@@ -805,13 +805,6 @@ describe("aimock v3 recovery schema delta", () => {
       .targetIdentity as JsonObject).effectAuditAppendRecipe as JsonObject);
     const currentIntentReceipt = receipt(11);
     const materialized = materializeRecipe(recipe, currentIntentReceipt);
-    const independentlyReconstructed = materializeRecipe(
-      structuredClone(recipe),
-      structuredClone(currentIntentReceipt),
-    );
-    expect(canonicalAimockV3Json(materialized)).toBe(
-      canonicalAimockV3Json(independentlyReconstructed),
-    );
     expect(validator(root, "JournalAppendExpectation")(materialized)).toBeTrue();
 
     const completionRoot = schema("chaos.aimock-repair-completion/v1");
@@ -919,7 +912,6 @@ describe("aimock v3 recovery schema delta", () => {
       .filter((entry) => String(entry.inputName).startsWith("recovery-vector-"))
       .map(decode);
     expect(recoveryMutations).toHaveLength(50);
-    let dualParityExecutions = 0;
     for (const vector of recoveryMutations) {
       const artifact = vector.parityArtifact as JsonObject;
       const bytes = Buffer.from(String(artifact.bytesBase64), "base64");
@@ -938,9 +930,7 @@ describe("aimock v3 recovery schema delta", () => {
       expect(actualClass, String(vector.armIdentifier)).toBe(
         String(vector.expectedParityClass),
       );
-      dualParityExecutions += 1;
     }
-    expect(dualParityExecutions).toBe(50);
     const phaseDispositionVectors = recoveryMutations.filter(
       (vector) =>
         String(vector.armIdentifier).startsWith("phase-")

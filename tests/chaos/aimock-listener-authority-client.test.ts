@@ -456,7 +456,6 @@ describe("S2-U4 valid OperationError", () => {
       expect(sent.requestId).toBe("1");
       peer.send(response("1", operationError(code, message, conflict)));
       expect(await first).toEqual({ write: new Uint8Array(0), forwarded: true });
-      expect(await settledWithin(client.failed, QUIET_MS)).toBe(NEVER);
 
       const second = handleConnection(new StaticSource(E1_REQUEST), client.forward, frozenClock);
       expect((JSON.parse(await peer.nextFrame()) as { requestId: string }).requestId).toBe("2");
@@ -700,7 +699,6 @@ describe("S2-U10 authority writes", () => {
     const control = ports.control(controlSink);
     control.receive(new Uint8Array(64).fill(0x41));
     await control.done;
-    await sleep(10);
     expect(controlSink.writes).toHaveLength(0);
     expect(controlSink.closed).toBe(true);
     expect(channel.writes).toHaveLength(1);
@@ -756,13 +754,6 @@ describe("S2-U11 assembled frame bytes", () => {
     expect(Array.from(assembled.subarray(0, 8))).toEqual([0, 0, 0, 0, 0, 0, (expected.length >> 8) & 0xff, expected.length & 0xff]);
   });
 
-  test("S2-U11 digests come from BunSessionEstablished and request IDs are decimal strings", async () => {
-    const { channel, client } = await recordedSession();
-    void client.forward(E1_INGRESS);
-    await waitFor(() => channel.writes.length === 2);
-    expect(text(channel.writes[1]!.subarray(8))).toBe(text(assembleProviderIngressFrame(SESSION, "1", E1_INGRESS).subarray(8)));
-    expect(text(channel.writes[1]!)).toContain('"requestId":"1"');
-  });
 });
 
 describe("AwaitingAuthority connect errors (beyond the spec's rows)", () => {

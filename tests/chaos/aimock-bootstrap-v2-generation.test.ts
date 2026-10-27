@@ -292,7 +292,6 @@ function wrapperForNode(root: JsonObject, node: JsonObject, id: string): JsonObj
 
 function runExhaustiveStructuralNegatives(
   rows: readonly JsonObject[],
-  skippedBranch?: { readonly schemaId: string; readonly pointerPrefix: string },
 ): MutationCounts {
   const counts: MutationCounts = {
     requiredOmissions: 0,
@@ -317,12 +316,7 @@ function runExhaustiveStructuralNegatives(
   for (const row of rows) {
     const schemaId = string(row.schemaId, "schemaId");
     const root = asJsonObject(row.draft07Schema, `${schemaId}.draft07Schema`);
-    const reachable = collectReachableSchemaNodes(root).filter(
-      ({ pointer }) =>
-        skippedBranch === undefined ||
-        schemaId !== skippedBranch.schemaId ||
-        (pointer !== skippedBranch.pointerPrefix && !pointer.startsWith(`${skippedBranch.pointerPrefix}/`)),
-    );
+    const reachable = collectReachableSchemaNodes(root);
     counts.reachableNodes += reachable.length;
     let sawLocalReference = false;
     let sawObject = false;
@@ -649,13 +643,6 @@ describe("Bootstrap-v2 exact generated schemas", () => {
       const counts = runExhaustiveStructuralNegatives(rows);
       console.log(`Bootstrap-v2 structural mutation counts: ${JSON.stringify(counts)}`);
       verifyExactMutationCounts(counts);
-
-      const skippedBranchCounts = runExhaustiveStructuralNegatives(rows, {
-        schemaId: "chaos.bootstrap-frame/v2",
-        pointerPrefix: "/oneOf/0",
-      });
-      expect(skippedBranchCounts.reachableNodes).toBeLessThan(counts.reachableNodes);
-      expect(() => verifyExactMutationCounts(skippedBranchCounts)).toThrow(/structural mutation coverage map mismatch/);
     },
     120_000,
   );

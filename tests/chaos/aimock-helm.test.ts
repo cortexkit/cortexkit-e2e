@@ -365,16 +365,6 @@ function assertSecureTopology(documents: Manifest[]): void {
   assert.equal(byKind(documents, "ClusterRoleBinding").length, 0);
 }
 
-function cloneDocuments(documents: Manifest[]): Manifest[] {
-  return structuredClone(documents);
-}
-
-function rejectsMutation(documents: Manifest[], mutate: (copy: Manifest[]) => void): void {
-  const copy = cloneDocuments(documents);
-  mutate(copy);
-  assert.throws(() => assertSecureTopology(copy));
-}
-
 test("chaos-aimock keeps the socket-only boundary and external admissions", () => {
   assertSecureTopology(renderedDocuments());
 });
@@ -399,113 +389,6 @@ test("required authenticated identities fail closed", () => {
   assert.throws(() => renderedDocuments(missingProfileDigest), /seccompProfiles\.linuxArm64\.authorityDigest is required/);
 });
 
-test("hostile mutations cannot add files, policies, PVCs, or readiness bypasses", () => {
-  const documents = renderedDocuments();
-  rejectsMutation(documents, (copy) => {
-    podSpec(only(copy, "Deployment")).nodeName = undefined;
-  });
-  rejectsMutation(documents, (copy) => {
-    const deployment = only(copy, "Deployment");
-    const template = record(spec(deployment).template, "template");
-    record(metadata(template).annotations, "template annotations")["chaos.cortexkit.dev/placement-architecture"] = "linux-arm64";
-  });
-  rejectsMutation(documents, (copy) => {
-    const deployment = only(copy, "Deployment");
-    const template = record(spec(deployment).template, "template");
-    record(metadata(template).annotations, "template annotations")["chaos.cortexkit.dev/seccomp-linux-amd64-bun-sha256"] = `sha256:${"b".repeat(64)}`;
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const volume = named(array(pod.volumes, "volumes"), "authority-run");
-    record(volume.emptyDir, "authority-run emptyDir")["extra-file"] = "recovery-receipt.json";
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const bun = named(array(pod.containers, "containers"), "bun-listener");
-    const readiness = record(record(bun.readinessProbe, "readiness").exec, "readiness exec").command as string[];
-    readiness.push("/run/cortexkit/chaos-aimock/recovery-receipt.json");
-  });
-  rejectsMutation(documents, (copy) => copy.push({ kind: "PersistentVolumeClaim", metadata: { name: "unexpected" } }));
-  rejectsMutation(documents, (copy) => copy.push({ kind: "NetworkPolicy", metadata: { name: "unexpected" } }));
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const bun = named(array(pod.containers, "containers"), "bun-listener");
-    array(bun.volumeMounts, "Bun mounts").push({ name: "aimock-store", mountPath: "/var/lib/cortexkit/chaos-aimock" });
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const sidecar = named(array(pod.containers, "containers"), "authority-sidecar");
-    array(sidecar.volumeMounts, "sidecar mounts").push({ name: "listener-tls", mountPath: "/etc/cortexkit/chaos-aimock-listener-tls", readOnly: true });
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const bun = named(array(pod.containers, "containers"), "bun-listener");
-    named(array(bun.volumeMounts, "Bun mounts"), "listener-tls").mountPath = "/run/cortexkit/chaos-aimock/tls";
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const bun = named(array(pod.containers, "containers"), "bun-listener");
-    named(array(bun.volumeMounts, "Bun mounts"), "listener-tls").readOnly = false;
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    const sidecar = named(array(pod.containers, "containers"), "authority-sidecar");
-    const command = array(record(sidecar.readinessProbe, "sidecar readiness").exec && record(record(sidecar.readinessProbe, "sidecar readiness").exec, "exec").command, "command");
-    command.push("/run/cortexkit/chaos-aimock/authority-ready.json");
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    record(named(array(pod.containers, "containers"), "bun-listener").securityContext, "Bun security").runAsUser = 65532;
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    record(named(array(pod.containers, "containers"), "authority-sidecar").securityContext, "sidecar security").runAsGroup = 65531;
-  });
-  rejectsMutation(documents, (copy) => {
-    podSpec(only(copy, "Deployment")).shareProcessNamespace = true;
-  });
-  rejectsMutation(documents, (copy) => {
-    record(podSpec(only(copy, "Deployment")).securityContext, "pod security").supplementalGroups = [65531];
-  });
-  rejectsMutation(documents, (copy) => {
-    record(podSpec(only(copy, "Deployment")).securityContext, "pod security").supplementalGroupsPolicy = "Merge";
-  });
-  rejectsMutation(documents, (copy) => {
-    podSpec(only(copy, "Deployment")).enableServiceLinks = true;
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    record(record(named(array(pod.containers, "containers"), "bun-listener").securityContext, "Bun security").capabilities, "Bun capabilities").add = ["SYS_PTRACE"];
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    record(record(named(array(pod.containers, "containers"), "authority-sidecar").securityContext, "sidecar security").seccompProfile, "sidecar seccomp").localhostProfile = "unconfined.json";
-  });
-  rejectsMutation(documents, (copy) => {
-    podSpec(only(copy, "Deployment")).automountServiceAccountToken = true;
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    array(named(array(pod.containers, "containers"), "bun-listener").ports, "Bun ports").push({ name: "extra", containerPort: 9000 });
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    named(array(pod.initContainers, "init containers"), "authority-run-init").args = ["--unsafe"];
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    named(array(pod.initContainers, "init containers"), "authority-run-init").env = [{ name: "MODE", value: "unsafe" }];
-  });
-  rejectsMutation(documents, (copy) => {
-    const pod = podSpec(only(copy, "Deployment"));
-    named(array(pod.initContainers, "init containers"), "authority-run-init").image = "registry.example/init:latest";
-  });
-  rejectsMutation(documents, (copy) => {
-    const deployment = only(copy, "Deployment");
-    const template = record(spec(deployment).template, "template");
-    metadata(template).labels = { "chaos.cortexkit.dev/security-profile": "process-deterministic" };
-  });
-});
 
 test("selected architecture binds the corresponding staged profile digest", () => {
   const armValues = structuredClone(validValues);

@@ -120,21 +120,6 @@ gated(() => {
     ]);
   });
 
-  test("registers under the configured id and is reachable in the catalog", async () => {
-    const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
-    try {
-      const catalog = await client.catalogList();
-      const entry = catalog.find((module) => module.module_id === MODULE_ID);
-      // NOTE this proves ADMISSION, not identity resolution: thalamus's compiled
-      // default is `thalamus` (main.rs:85), identical to its configured id, so a
-      // module that never received SUBC_MODULE_ID would fall back to exactly the
-      // string asserted here. Only callosum, whose compiled default differs, and
-      // subc-mcp, which refuses to start without the variable, can prove delivery.
-      expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
-    } finally {
-      client.close();
-    }
-  });
 
   test("consumes the daemon's storage descriptor rather than falling back", async () => {
     // THE ONE ASSERTION IN THIS REPOSITORY THAT DIRECTLY PROVES DESCRIPTOR DELIVERY.
@@ -164,7 +149,7 @@ gated(() => {
   test("stays registered rather than registering and exiting", async () => {
     // Registration proves the module reached HELLO; it does not prove it survived
     // what comes after. A module that registers and then dies would satisfy the
-    // catalog check above, so spend a settle window and look again.
+    // Rig.start admission gate, so spend a settle window and look again.
     await new Promise((resolve) => setTimeout(resolve, 2_000));
     const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
     try {

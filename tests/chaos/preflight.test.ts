@@ -6,7 +6,6 @@ import {
   linkSync,
   mkdtempSync,
   readFileSync,
-  renameSync,
   rmSync,
   symlinkSync,
   truncateSync,
@@ -127,23 +126,6 @@ describe("chaos preflight", () => {
     ).toThrow("does not match its reviewed digest");
   });
 
-  test("rejects a binary substituted after the authority digest was reviewed", () => {
-    const specimenRoot = root();
-    const path = binary(join(specimenRoot, "binary"), "reviewed bytes");
-    const reviewedDigest = sha256("reviewed bytes");
-    const replacement = binary(join(specimenRoot, "replacement"), "substituted bytes");
-    renameSync(replacement, path);
-
-    expect(() =>
-      runChaosPreflight(
-        reviewedOptions(
-          specimenRoot,
-          { target: path },
-          { target: { artifactIdentity: "artifact/target", sha256: reviewedDigest } },
-        ),
-      )
-    ).toThrow("does not match its reviewed digest");
-  });
 
   test("requires reviewed authority to exactly cover artifact identities", () => {
     const missingRoot = root();

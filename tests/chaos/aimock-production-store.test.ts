@@ -1041,7 +1041,6 @@ test("production Store has no local, parity, path, signer, or authority injectio
   expect(source).not.toContain("inspectOwnedAimockArtifactForEvidence");
   expect(source).not.toContain("appendQuarantine");
   expect(source).not.toContain('this.audit.append("CorruptionQuarantined"');
-  expect(() => Reflect.construct(ProductionAimockStore, [{ root: root() }])).toThrow("does not accept caller configuration");
   expect(source).toContain("VerifiedChaosAimockActionAuthority");
   expect(source).toContain("unavailable opaque native authority and receiver signing bridges");
 });

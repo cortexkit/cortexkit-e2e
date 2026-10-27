@@ -70,14 +70,6 @@ describe.if(available)("Basal module contract", () => {
     if (rig) await rig.stop();
   });
 
-  test("registers basal under supervision", async () => {
-    const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
-    try {
-      expect((await client.catalogList()).map((entry) => entry.module_id)).toContain("basal");
-    } finally {
-      client.close();
-    }
-  });
 
   test("flow.list returns an empty fresh store and a current millisecond timestamp", async () => {
     const client = await SubcClient.connect({ connectionFile: rig.connectionFile });

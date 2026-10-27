@@ -84,30 +84,6 @@ gated(() => {
     ]);
   });
 
-  test("registers under the configured id and is reachable in the catalog", async () => {
-    const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
-    try {
-      const catalog = await client.catalogList();
-      const entry = catalog.find((module) => module.module_id === MODULE_ID);
-      // The catalog reports the id the module CLAIMED in its HELLO rather than the
-      // config key. For callosum that fact makes this assertion prove SUBC_MODULE_ID
-      // reached the process, because its compiled default ("subc-federation") differs
-      // from its configured id.
-      //
-      // IT PROVES NO SUCH THING HERE, and the difference is worth stating so nobody
-      // infers it later: engram's compiled default is `engram` itself
-      // (engram-module/src/main.rs:51), identical to its configured id, so a module
-      // that never received SUBC_MODULE_ID falls back to exactly the string this
-      // asserts. Identity RESOLUTION is therefore untested for engram, and untestable
-      // in a production-shaped config -- proving it would need engram configured under
-      // some other id, which would prove registration over a configuration production
-      // does not use. What this does prove is that the module reached HELLO and was
-      // admitted, which is the part a consumer can see.
-      expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
-    } finally {
-      client.close();
-    }
-  });
 
   test("opens the managed store the daemon assigned to its claimed id", async () => {
     // The daemon derives the store path from the CLAIMED id, so the store landing
@@ -130,7 +106,7 @@ gated(() => {
   test("stays registered rather than registering and exiting", async () => {
     // Registration proves the module reached HELLO; it does not prove it survived
     // what comes after. A module that registers and then dies on its first real
-    // operation would satisfy the catalog check above, so spend a settle window and
+    // operation would pass Rig.start's admission gate, so spend a settle window and
     // look again. The store assertion covers the descriptor path specifically; this
     // covers everything after it.
     await new Promise((resolve) => setTimeout(resolve, 2_000));

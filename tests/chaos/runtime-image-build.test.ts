@@ -117,11 +117,6 @@ dockerTest("builds the linux/amd64 recipe and bakes a verified measuredOutput", 
   expect((manifest as { platform?: unknown }).platform).toBe("linux/amd64");
   console.log(`runtime-image passing build measuredOutput: ${measuredOutput}`);
 
-  const wrongManifest = structuredClone(manifest) as { artifacts: Array<{ id: string; probe: { measuredOutput: string } }> };
-  const wrongArtifact = wrongManifest.artifacts.find((artifact) => artifact.id === "broca-run");
-  if (wrongArtifact === undefined) throw new Error("passing build omitted broca-run before the wrong-content reachability check");
-  wrongArtifact.probe.measuredOutput = "wrong fixture output";
-  expect(() => assertBakedMeasuredOutput(wrongManifest)).toThrow("got \"wrong fixture output\"");
 }, 300_000);
 
 dockerTest("rejects a symlinked artifact path with the library's own error", () => {

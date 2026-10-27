@@ -143,32 +143,6 @@ gated(() => {
     ]);
   });
 
-  test("registers under the configured id and is reachable in the catalog", async () => {
-    const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
-    try {
-      const catalog = await client.catalogList();
-      const entry = catalog.find((module) => module.module_id === MODULE_ID);
-      // The catalog reports the id the module CLAIMED in its HELLO rather than the
-      // config key. For callosum that fact makes this assertion prove SUBC_MODULE_ID
-      // reached the process, because its compiled default ("subc-federation") differs
-      // from its configured id.
-      //
-      // IT PROVES NO SUCH THING HERE, and the difference is worth stating so nobody
-      // infers it later: claustrum's compiled default is `claustrum` itself
-      // (credentials-core/src/contract.rs MODULE_ID, re-exported as DEFAULT_MODULE_ID
-      // in credentials-module/src/main.rs), identical to its configured id, so a
-      // module that never received SUBC_MODULE_ID falls back to exactly the string
-      // this asserts. Identity RESOLUTION is therefore untested for claustrum, and
-      // untestable in a production-shaped config -- proving it would need claustrum
-      // configured under some other id, which would prove registration over a
-      // configuration production does not use. What this does prove is ADMISSION
-      // ONLY: the module reached HELLO and was admitted. It does not prove the
-      // daemon delivered SUBC_MODULE_ID (or any other descriptor field).
-      expect(entry, `catalog: ${catalog.map((module) => module.module_id).join(", ")}`).toBeDefined();
-    } finally {
-      client.close();
-    }
-  });
 
   test("opens the managed store the daemon assigned to its claimed id", async () => {
     // The daemon derives the store path from the CLAIMED id, so the store landing
@@ -195,7 +169,7 @@ gated(() => {
     // Registration proves the module reached HELLO; it does not prove it survived
     // what comes after. claustrum's boot gate (resolve master key -> open store ->
     // migrate -> reconcile) runs AFTER HELLO_ACK, so a module that registers and
-    // then dies on a missing key would satisfy the catalog check above. Spend a
+    // then dies on a missing key would pass Rig.start's admission gate. Spend a
     // settle window and look again. The store assertion covers the descriptor path
     // specifically; this covers everything after it.
     await new Promise((resolve) => setTimeout(resolve, 2_000));
