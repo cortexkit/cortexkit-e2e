@@ -153,7 +153,5 @@ mod linux {
 #[test]
 fn process_entry_fails_closed_without_post_hardening_action() {
     let result = harden_process_entry();
-    let called = result.is_ok();
     assert!(matches!(result, Err(TransportError::UnsupportedPlatform)));
-    assert!(!called);
 }

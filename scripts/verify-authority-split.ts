@@ -2847,19 +2847,6 @@ export const visibilityAllowlist: Readonly<Record<string, { from: string; to: st
 
 type AuditAllowance = { before: string; after: string; removed: string[]; added: string[] };
 export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
-  "receiver_fdinfo_rejections_have_production_emitters": {
-    "before": "9eb150114a746b437128390ac691cf4fcf30582cc5f0d583b19f775624459ea6",
-    "after": "3e15aab895b3980b7ea5a5102dba133aae84c37d1b2063b78f327a1ec326b203",
-    "removed": [
-      "let source = include_str!(\"../aimock_v3_authority.rs\");",
-      "let production = source.split(\"\\n#[cfg(test)]\\nmod tests\").next().unwrap();"
-    ],
-    "added": [
-      "let production = include_str!(\"receiver_store.rs\");",
-      "assert_eq!(production.matches(\"fn read_receiver_fdinfo_from(\").count(), 1,",
-      "\"fdinfo audit must see the receiver-store lock observer\");"
-    ]
-  },
   "tests::promotion_ledger_acquisition_root_reader_has_no_path_input_and_fixed_order": {
     "before": "fb625a7f8d3e4bf9d8fb475a1ec515aaa4f14f197ea50b2368ab2c9256eae206",
     "after": "418d7fef75c6403f60faecab2d0d4063c50c456a8683b9acc50aaad9cfb2513b",
@@ -2874,42 +2861,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
     "added": [
       "let production_source = audited_authority_source!(\"fn read_host_promotion_ledger_replays_before_bootstrap()\"; \"../promotion_ledger.rs\");",
       ".and_then(|(_, suffix)| suffix.split_once(\"\\n}\"))"
-    ]
-  },
-  "tests::promotion_ledger_acquisition_rejection_code_emitter_audit_reports_nine_emitters": {
-    "before": "c9f53be163475c9fdb29c419f46843e7caa35b4892f5c04d99c2580f5ce72329",
-    "after": "cfe08d229fc3dd896936bcf28bd788eb2347e7ee8859bae20924d702915fdd32",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"production source precedes tests\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn read_host_promotion_ledger_replays_before_bootstrap()\"; \"../promotion_ledger.rs\");"
-    ]
-  },
-  "tests::host_promotion_ledger_rejection_code_emitter_audit_reports_thirty_three_emitters": {
-    "before": "c61addd0a3bb956da98c93089d51fe0bf4aa6851028287f328cee9193dc18310",
-    "after": "acfab2342bb19306ba81e05e02190b105ec53e366f64b3115a6780944c680726",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"struct AcceptedCarrierEpochProjectionV2 {\")",
-      ".expect(\"ledger verifier precedes the accepted-carrier epoch projection\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn read_host_promotion_ledger_replays_before_bootstrap()\"; \"../promotion_ledger.rs\");"
-    ]
-  },
-  "tests::provisioning_anchor_rejection_code_emitter_audit_reports_thirty_production_emitters": {
-    "before": "228f1f6627f1843516b09269ae5db88a5d86aebb1e156892880e429a37785227",
-    "after": "a4dea7694e2b9ccc30557a86f7236aa6b81e18246de1fc1c8ccde8dc62413399",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\n    #[derive(Clone, Copy, Debug, Eq, PartialEq)]\\n    enum ProvisioningAnchorVerdict\")",
-      ".expect(\"test verdict boundary follows production provisioning-anchor verifier\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn read_local_provisioning_anchor_before_promotion(\"; \"../provisioning.rs\");"
     ]
   },
   "tests::active_campaign_marker_falsification_root_reader_accepts_no_input": {
@@ -2942,121 +2893,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
       "let source = audited_authority_source!(\"fn read_local_active_campaign_marker_before_bootstrap()\"; \"../active_marker.rs\");"
     ]
   },
-  "tests::active_campaign_marker_rejection_code_emitter_audit_reports_sixteen_production_emitters": {
-    "before": "b89a26bff1f20f2cca587f7b481f24d612b335ef848642b3992861c6b4ab48af",
-    "after": "c5c476d0a6043f84ca79ce7141fe60cb20ad8ce75be0788d7a586ee1c5996e9e",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows production active-campaign marker reader\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn read_local_active_campaign_marker_before_bootstrap()\"; \"../active_marker.rs\");"
-    ]
-  },
-  "tests::volume_head_per_arm_isolation_denominators_are_named": {
-    "before": "f3d47f89c69bd928a7dc2608fab57beddadb4614c05e7a1e8f35be85d6556df5",
-    "after": "ce362cb5fa54b0f5683c0f625ffd1b7fabe3d0f3d6204f11260fd63140c538c5",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_volume_heads(\"; \"../volume_heads.rs\", \"volume_heads.rs\");"
-    ]
-  },
-  "tests::volume_head_rejection_code_emitter_audit_reports_thirty_two_emitters": {
-    "before": "ebb840b29d90544610da9821499552c3804790c77e1770ec5b8e64bfe2068ce7",
-    "after": "1d53f49608e6f3ff4e69d241fe4990c27ecca9107514f2e41abeb40b464ccc0f",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\\nenum BootstrapVolumeHeadVectorVerdict\")",
-      ".expect(\"test verdict follows production volume-head verifier\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_volume_heads(\"; \"../volume_heads.rs\");"
-    ]
-  },
-  "tests::ead_rejection_code_emitter_audit_covers_post_append_carriage": {
-    "before": "ce1a15cb538525e4a15d03af9916a9907dec14e072029ec743264f2692b7214b",
-    "after": "a24fabbda4cabafc001e2bac3bc0ac54191b21e8ae6d20d47f637bbd01afc2b3",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests\")",
-      ".expect(\"production/test source boundary\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_ead_frames(\"; \"../ead.rs\");"
-    ]
-  },
-  "tests::ead_enrolled_qualifier_is_prose_variation_for_signature_verification": {
-    "before": "9c80cef5d61c747c4c57e68615b011c92c8731dc91c917d3dfe415a019564c0d",
-    "after": "da44a3497c5dce925d6a7589a8313ae150bdd00c1843389b2a2df85e27dc1e0d",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_ead_frames(\"; \"../ead.rs\");"
-    ]
-  },
-  "tests::ead_rejection_codes_each_have_a_production_emitter": {
-    "before": "c89d2cf277707cfcf3f438402717e7279a8b11b3fa5a10a68410d8abf100637d",
-    "after": "be3152905849971d6c498e46954bacdeac30df065cb50f4fe4bc272c96fe2844",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows production EAD emitters\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_ead_frames(\"; \"../ead.rs\");"
-    ]
-  },
-  "tests::ead_mutation_harness_is_file_based_non_vacuous_and_restores_bytes": {
-    "before": "e0e3b8e638e3dd11aa683eea0f5019db70fc5a02364a51bd153cb92a68eb4143",
-    "after": "596e6830fc6d3d8e217b4bca81376e6b08273003178d31d239288d0ac6e7578a",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_ead_frames(\"; \"../ead.rs\", \"ead.rs\", \"status_carriers.rs\");"
-    ]
-  },
-  "tests::acceptance_artifacts_falsification_matrix_reports_both_directions_as_a_table": {
-    "before": "20755135c435bd81e92257e89b10ac57cf0ea752beb77f1819a01c5581e5d66e",
-    "after": "70743bae6dcbaf891ed4cb392676939ace9c9a169f963688d2751d062cd39a1d",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"struct VerifiedAcceptanceArtifacts {\"; \"../verified_acceptance_artifacts.rs\", \"acceptance.rs\");"
-    ]
-  },
-  "tests::acceptance_artifacts_multi_arm_audit_reports_six_conditions_and_eighteen_arms": {
-    "before": "27d94c834c8bea6dda4ee308520d02d6562d0d7e78dc6a9cf9b455245c45628b",
-    "after": "dfc3798f34d955fef94c1e4410177e1d360875e95ebef0124395eeb558f39f37",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"struct VerifiedAcceptanceArtifacts {\"; \"../verified_acceptance_artifacts.rs\", \"acceptance.rs\");"
-    ]
-  },
-  "tests::acceptance_artifacts_rejection_emitter_audit_reports_twenty_four_production_emitters": {
-    "before": "26ba04dbbb481140f384623d554ed24f10ed09663f759c73e75d6fda7e7446c0",
-    "after": "216c926ef5c1d02048b93683c2a092ad3a772b7789db9675c1b85063ea75d0c0",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows production acceptance verifier\")",
-      ".and_then(|(_, remainder)| remainder.split_once(\"}\\n\\n    #[derive(Debug)]\"))"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"struct VerifiedAcceptanceArtifacts {\"; \"../verified_acceptance_artifacts.rs\");",
-      ".and_then(|(_, remainder)| remainder.split_once(\"}\\n\\n#[derive(Debug)]\"))"
-    ]
-  },
   "tests::acceptance_artifacts_exchange_caller_tripwire_keeps_sole_constructor": {
     "before": "00c3df4bc922abee01bc71d6fd8d60f3d5b134f03b46a2445d9cc936c87e6f3b",
     "after": "ef846d12493923a5b6608f4dfaa19d8493d71eba427c1739fc788cac35b4b54f",
@@ -3070,69 +2906,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
     "added": [
       "let production_source = audited_authority_source!(\"struct VerifiedAcceptanceArtifacts {\"; \"../provisioning.rs\", \"../enrollment.rs\", \"../session_anchor.rs\", \"../promotion_ledger.rs\", \"../host_promotion.rs\", \"../runner_ledger.rs\", \"../admission_stream.rs\", \"../verified_runner_carrier_ref.rs\", \"../verified_admission_record_ref.rs\", \"../verified_pre_marker_authority.rs\", \"../verified_bounded_vectors.rs\", \"../bootstrap_accumulator.rs\", \"../verified_bootstrap_epoch.rs\", \"../active_marker.rs\", \"../manifest_members.rs\", \"../verified_acceptance_artifacts.rs\", \"../trust_roster.rs\", \"../volume_heads.rs\", \"../ead.rs\", \"../status_carriers.rs\", \"../runtime_observations.rs\", \"../branch_witness.rs\", \"../session_hello.rs\", \"../projected_authority_anchors.rs\", \"../receiver_store.rs\", \"../clock.rs\", \"../journals.rs\", \"../filesystem.rs\", \"../recovery.rs\", \"../lifecycle_records.rs\", \"../lifecycle/receiver.rs\", \"../lifecycle/runner_events.rs\", \"../lifecycle/transitions.rs\", \"../lifecycle/current.rs\", \"../lifecycle_evidence.rs\", \"../lifecycle/bun_authority.rs\");",
       "let exchange_source = include_str!(\"../sidecar_bootstrap_exchange.rs\");"
-    ]
-  },
-  "tests::every_manifest_member_rejection_code_has_a_production_emitter": {
-    "before": "c54ca385978650ecec60bf8354b457172fa53c3355bc61bb53ad2d159d6d59f3",
-    "after": "5546b0a3bab05927797078d709622a353eb1133734b0e3f82395a9cd7df16c4e",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_json_manifest_members(\"; \"../manifest_members.rs\", \"manifest.rs\");"
-    ]
-  },
-  "tests::branch_witness_signature_isolation_denominator_names_both_arms": {
-    "before": "574ae3f56e4a8d3850827d808b3cfd316a2dd3763ff4f5c397190b3ebed23fa1",
-    "after": "e77c23a1917d090f867ffbc85a88199d99683aabd12af4c719c8aff3be3824cd",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_branch_witness(\"; \"../branch_witness.rs\", \"branch_witness.rs\");"
-    ]
-  },
-  "tests::branch_witness_per_arm_isolation_denominator_names_two_vectors": {
-    "before": "02db4c7c09bbfd00806532dcdcb6147e6bfae67dfc2b7a8d601ba2689b327b3d",
-    "after": "ea748a58b8303bfb2a59059570cdc437184cbc22f7c6b80f7a7c1e9ac27f1529",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_branch_witness(\"; \"../branch_witness.rs\", \"branch_witness.rs\");"
-    ]
-  },
-  "tests::branch_witness_rejection_code_emitter_audit_reports_twenty_two_emitters": {
-    "before": "aa304a9f23c2cd45c87ece1ce8e3f82e8c807e65a8970df98d95e5037698986e",
-    "after": "3ad4ee03b3ead55d77bf09af6492ab32dce4e01729ee6a3bb428417993011ace",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\\nenum BootstrapBranchWitnessVerdict\")",
-      ".expect(\"branch test verdict follows production verifier\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_branch_witness(\"; \"../branch_witness.rs\");"
-    ]
-  },
-  "tests::sidecar_session_anchor_rejection_code_emitter_audit_is_complete": {
-    "before": "beecb29f038c4bfd9e54d3c6f1ae68292c30398986781fc99dcfde3bc8d5cc19",
-    "after": "38582be36645537115de1345f03fe6463bc5beccc7e9285dcf257ef6a97f94af",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn read_verified_sidecar_signing_key_before_bootstrap(\"; \"../session_anchor.rs\");"
-    ]
-  },
-  "tests::sidecar_signing_key_rejection_code_emitter_audit_is_complete": {
-    "before": "972285696ca48bf1ff4c386f8f9cff42ae0acc18bacd7f104aad399792e41dfc",
-    "after": "2b77b619f4918a7a20706c69af14c0edf1a69517bfc9c5b6ada63e1a7c565241",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn read_verified_sidecar_signing_key_before_bootstrap(\"; \"../session_anchor.rs\");"
     ]
   },
   "tests::sidecar_session_anchor_api_has_no_optional_missing_file_downgrade": {
@@ -3155,103 +2928,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
       "let source = audited_authority_source!(\"fn read_local_provisioning_anchor_before_promotion(\"; \"../provisioning.rs\");"
     ]
   },
-  "tests::pre_marker_authority_rejection_code_emitter_audit_reports_sixty_two_emitters": {
-    "before": "c93b561f631c1ece77369bae4f75b56770dc26fe0bd98d04ba70ca15337f9113",
-    "after": "fe98f691bbfc6831e3b619d3a08a51e166ea2f45812d81294c482704d36d9f79",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests\")",
-      ".expect(\"production authority source precedes tests\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"struct PreMarkerAuthorityBundleV2 {\"; \"../verified_pre_marker_authority.rs\", \"../active_marker.rs\");"
-    ]
-  },
-  "tests::host_promotion_authority_rejection_code_emitter_audit_reports_thirty_nine_emitters": {
-    "before": "2494b231555015ead53ae023941f9ed66784378bacea810841e720f99ececeed",
-    "after": "d531f552ece47d0bca775eb5fe6e98095944c4d677e720d03984a48d892eebe5",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"struct AcceptedCarrierEpochProjectionV2 {\")",
-      ".expect(\"authority verifier precedes the accepted-carrier epoch projection\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_host_promotion_authority(\"; \"../host_promotion.rs\");"
-    ]
-  },
-  "tests::status_carrier_vector_rejection_code_emitter_audit_reports_nineteen_emitters": {
-    "before": "7870ee5013f354cdec0e5ca251ee41c74f1b1a94b8102acb820b5839e595c6cb",
-    "after": "91459be521f7df9a74bb667b01ba6e9ffba7f0bcab5ab7431c80e1f4bc51dbba",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows the status vector verifier\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_status_carriers(\"; \"../status_carriers.rs\");"
-    ]
-  },
-  "tests::roster_carrier_vector_rejection_code_emitter_audit_reports_seven_emitters": {
-    "before": "ffaaed11008f957e2c84ffaac78616d8c5ed89252c677afb7a72779f0716db29",
-    "after": "bcc2c8308649c7a81145575c9816b47505398c6a56ac075ff82d4b41ad2c3d3d",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows the roster vector verifier\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_roster_carriers(\"; \"../trust_roster.rs\");"
-    ]
-  },
-  "tests::trusted_bootstrap_rejection_emitter_audit_reports_sixteen_production_emitters": {
-    "before": "5bdebcfa3ac7bbebdfff5deb1db8614cf7ba4f453d2b87cb62c64ad15c3bdecd",
-    "after": "8a9a718240a14f4e28b984212ccebc3c4afb524d8220a94fc08330a4ae222781",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows production trusted-key verifier\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_roster_carriers(\"; \"../trust_roster.rs\");"
-    ]
-  },
-  "tests::trust_roster_rejection_code_emitter_audit_reports_twenty_seven_production_emitters": {
-    "before": "e4851f10adeb666f8a7ea475e9ff37f983179f13069e3e451daff8fdc05cf251",
-    "after": "dd13b0a89d23adab9520a5d54b12f5400fb46f0a3fae74d51f11ad3044f73098",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\\nenum BootstrapTrustRosterVerdict\")",
-      ".expect(\"test verdict boundary follows production roster verifier\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_roster_carriers(\"; \"../trust_roster.rs\");"
-    ]
-  },
-  "tests::pre_lock_session_hello_rejection_codes_each_have_a_production_emitter": {
-    "before": "56aad3bb9a93aefeb91498894527400ca6a803c3d30e0ff04e720155270d8abc",
-    "after": "928b1ee587bb9acd97633807bd5185133b27f855679462956d00cb0894ad6e5e",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows production hello emitters\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_pre_lock_session_hello(\"; \"../session_hello.rs\");"
-    ]
-  },
-  "tests::pre_lock_session_hello_isolation_matrix_names_2_signature_4_count_and_5_digest_arms": {
-    "before": "5b130e9c1a1eaa42ddf2ee3a5021c19c4cde7816ef530e4a631f31191a406389",
-    "after": "483a8e75360dcae4a3fac16a41d45f3a1a821cb94ff89b4a126fc045c942e6c4",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_pre_lock_session_hello(\"; \"../session_hello.rs\", \"session_hello.rs\");"
-    ]
-  },
   "tests::bootstrap_epoch_semantic_vector_partition_is_exhaustive_and_disjoint": {
     "before": "a4480831513c1ae42479c5f6bfcdddb5629b8e6aa832c7522b1973f3e1af25ac",
     "after": "eaebfd02e850b144e83bc6e610318b32fd6b947cfa703c716dc48990a5a47c51",
@@ -3264,85 +2940,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
     "added": [
       "let production_source = audited_authority_source!(\"struct VerifiedBootstrapEpoch {\"; \"../provisioning.rs\", \"../enrollment.rs\", \"../session_anchor.rs\", \"../promotion_ledger.rs\", \"../host_promotion.rs\", \"../runner_ledger.rs\", \"../admission_stream.rs\", \"../verified_runner_carrier_ref.rs\", \"../verified_admission_record_ref.rs\", \"../verified_pre_marker_authority.rs\", \"../verified_bounded_vectors.rs\", \"../bootstrap_accumulator.rs\", \"../verified_bootstrap_epoch.rs\", \"../active_marker.rs\", \"../manifest_members.rs\", \"../verified_acceptance_artifacts.rs\", \"../trust_roster.rs\", \"../volume_heads.rs\", \"../ead.rs\", \"../status_carriers.rs\", \"../runtime_observations.rs\", \"../branch_witness.rs\", \"../session_hello.rs\", \"../projected_authority_anchors.rs\", \"../receiver_store.rs\", \"../clock.rs\", \"../journals.rs\", \"../filesystem.rs\", \"../recovery.rs\", \"../lifecycle_records.rs\", \"../lifecycle/receiver.rs\", \"../lifecycle/runner_events.rs\", \"../lifecycle/transitions.rs\", \"../lifecycle/current.rs\", \"../lifecycle_evidence.rs\", \"../lifecycle/bun_authority.rs\");",
       "remainder.split_once(\"}\\n\\nimpl VerifiedBootstrapEpoch\")"
-    ]
-  },
-  "tests::status_carrier_per_arm_isolation_denominator_names_four_vectors": {
-    "before": "6b4c05fcbb5fb2bb5685331c6f39f4661b9da9143869d311f314b89800d46ffd",
-    "after": "f39d27c53e5b918ead05da1b296407e9f4581985f4eb32c535608ea21d73e5f1",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_status_carriers(\"; \"../status_carriers.rs\", \"session_hello.rs\");"
-    ]
-  },
-  "tests::runtime_observation_per_arm_isolation_denominator_names_two_vectors": {
-    "before": "693ea8ddb5b4ebad7c20ee132b86ea08e0710dabdd337a0dcb05e1f45f41e7cf",
-    "after": "b58f977698fdc686ffe5e088822bc015169f4b8508fcf8f24f2fcff1cb326d5e",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_bootstrap_runtime_observations(\"; \"../runtime_observations.rs\", \"runtime_observations.rs\");"
-    ]
-  },
-  "tests::runtime_observation_rejection_code_emitter_audit_reports_twenty_one_emitters": {
-    "before": "ee5541a60423d8d307f33971ae307bcf6d8584248304bb1057c1ac8fef58651f",
-    "after": "ce3fb498d52221b15cdebae70d59a5d50a763431ca6ac33918e39799d963e30d",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\n#[derive(Clone, Copy, Debug, Eq, PartialEq)]\\nenum BootstrapRuntimeObservationVerdict\")",
-      ".expect(\"runtime test verdict follows production verifier\")",
-      ".0;"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_bootstrap_runtime_observations(\"; \"../runtime_observations.rs\");"
-    ]
-  },
-  "tests::admission_record_resolver_rejection_arm_denominator_is_six": {
-    "before": "1311b2af6d2ae328871eb6e8a961c80ff7628b771a9edb55a98f43c26852c9b4",
-    "after": "95dd31a79b9533adb71a33edf6f578a1392261cab7fae558b35f41bc4c7bd8d3",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_admission_authority_stream(\"; \"../admission_stream.rs\", \"../verified_admission_record_ref.rs\", \"runner_ledger.rs\");"
-    ]
-  },
-  "tests::admission_record_resolver_rejection_code_emitter_audit_reports_six_emitters": {
-    "before": "f23948dcf86c56e1567d95729725306baa4dcce4d7c583d03b3a7fdf4d4e333d",
-    "after": "7b4adc7399283325f11d1298510fcdea81e53c221c3e72f7c70818091f49a8ae",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"production source precedes tests\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_admission_authority_stream(\"; \"../admission_stream.rs\", \"../verified_admission_record_ref.rs\");"
-    ]
-  },
-  "tests::runner_session_ledger_rejection_code_emitter_audit_reports_fifteen_emitters": {
-    "before": "ca9d37735e3ce5afe85eb53a92ed8bfe683e1b086ef14748f86c0182ab51a930",
-    "after": "ecfafbef5e8464e632d46d4ea19c0c4c8bcd5a81fb7b6e7bda57ffb57fafaec8",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"struct AcceptedCarrierEpochProjectionV2 {\")",
-      ".expect(\"runner-ledger verifier precedes the accepted-carrier epoch projection\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_runner_ledger(\"; \"../runner_ledger.rs\");"
-    ]
-  },
-  "tests::runner_carrier_resolution_rejection_code_emitter_audit_reports_five_emitters": {
-    "before": "1b5e34fde4816a46cf54e73222177156148fe2189c7619f764be58d62baeb107",
-    "after": "397b6e3a5f28fc6867f38c943e55ce13e3805ade005556bee8b9872039f2e3de",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"production source precedes tests\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_runner_ledger(\"; \"../runner_ledger.rs\", \"../verified_runner_carrier_ref.rs\");"
     ]
   },
   "tests::runner_carrier_ref_has_one_constructor_and_one_branch_production_caller": {
@@ -3368,28 +2965,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
       ".matches(\"    Ok(RunnerCarrierRefV2 {\")"
     ]
   },
-  "tests::admission_authority_replay_multi_arm_denominator_is_sixteen": {
-    "before": "5fc61c0c3b5ac9a307672636713482966e099ec9072820ddda3838dbdbe6dbb5",
-    "after": "18ae4264a3303db54d65daf26463f606a4c2da64e2ee58003c5990a94e6b730b",
-    "removed": [
-      "let source = include_str!(\"aimock_v3_authority.rs\");"
-    ],
-    "added": [
-      "let source = audited_authority_source!(\"fn verify_admission_authority_stream(\"; \"../admission_stream.rs\", \"admission_stream.rs\");"
-    ]
-  },
-  "tests::admission_authority_replay_rejection_code_emitter_audit_reports_twenty_two_emitters": {
-    "before": "a95f5c16cd11498c9b98754e06016175698c9dc0a37fd084d69c537d388e7246",
-    "after": "6ecf67e4487cb535bad5c0a36996075adf67e1324381e233847c7042d4e2cca8",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"production source precedes tests\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_admission_authority_stream(\"; \"../admission_stream.rs\");"
-    ]
-  },
   "tests::admission_authority_replay_capability_has_one_constructor_and_is_not_clone": {
     "before": "f6f3fae6f272e4694fee5843d2bcd161d7d32ca9be80898be9a93504d78bb6a2",
     "after": "bd72b12a91cf0527583aff0fd5d92924f6f03d69afc8b16726dd5c958e714cd4",
@@ -3400,18 +2975,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
     ],
     "added": [
       "let production_source = audited_authority_source!(\"struct VerifiedAdmissionAuthorityReplay {\"; \"../provisioning.rs\", \"../enrollment.rs\", \"../session_anchor.rs\", \"../promotion_ledger.rs\", \"../host_promotion.rs\", \"../runner_ledger.rs\", \"../admission_stream.rs\", \"../verified_runner_carrier_ref.rs\", \"../verified_admission_record_ref.rs\", \"../verified_pre_marker_authority.rs\", \"../verified_bounded_vectors.rs\", \"../bootstrap_accumulator.rs\", \"../verified_bootstrap_epoch.rs\", \"../active_marker.rs\", \"../manifest_members.rs\", \"../verified_acceptance_artifacts.rs\", \"../trust_roster.rs\", \"../volume_heads.rs\", \"../ead.rs\", \"../status_carriers.rs\", \"../runtime_observations.rs\", \"../branch_witness.rs\", \"../session_hello.rs\", \"../projected_authority_anchors.rs\", \"../receiver_store.rs\", \"../clock.rs\", \"../journals.rs\", \"../filesystem.rs\", \"../recovery.rs\", \"../lifecycle_records.rs\", \"../lifecycle/receiver.rs\", \"../lifecycle/runner_events.rs\", \"../lifecycle/transitions.rs\", \"../lifecycle/current.rs\", \"../lifecycle_evidence.rs\", \"../lifecycle/bun_authority.rs\");"
-    ]
-  },
-  "tests::admission_record_resolution_rejection_code_emitter_audit_reports_six_emitters": {
-    "before": "78bb4947c4af6089d826c996823d3548e2a299adc259ebaab0795c512f6db332",
-    "after": "7e89d2b01639190ca9b80cba818ded825340fbb3eeb3d38ccdf242ffffd4776e",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".expect(\"test module follows the admission-record resolver\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_admission_authority_stream(\"; \"../admission_stream.rs\", \"../verified_admission_record_ref.rs\");"
     ]
   },
   "tests::receiver_lock_precedes_authority_anchors_and_the_same_guard_survives_bootstrap": {
@@ -3427,74 +2990,6 @@ export const sourceAuditAllowlist: Readonly<Record<string, AuditAllowance>> = {
     "added": [
       "let production = audited_authority_source!(\"impl ReceiverLockGuard {\"; \"../receiver_store.rs\", \"../session_anchor.rs\");",
       "let wiring = include_str!(\"../sidecar_authority.rs\");"
-    ]
-  },
-  "tests::store_replay_head_mint_rejection_codes_have_production_emitters": {
-    "before": "ddbdc4d701fa6b09bf3a51a70b6c8a9157b56d1dfbfa0aff2d553fcf41d96bab",
-    "after": "1d1ab7a8bfa5730aed2cf4958beabf097d28fe8ddcf0300e2bea2fd995051994",
-    "removed": [
-      "let production = include_str!(\"aimock_v3_authority.rs\")",
-      ".split(\"#[cfg(test)]\\nmod tests\")",
-      ".next()",
-      ".unwrap();"
-    ],
-    "added": [
-      "let production = audited_authority_source!(\"fn mint_store_replay_head_receipt(\"; \"../lifecycle/transitions.rs\", \"../lifecycle/runner_events.rs\");"
-    ]
-  },
-  "tests::runner_event_boundary_codes_have_production_emitters": {
-    "before": "493f64408bb4f1bb6027478b6e9961775b1db7ead3b76cbf77fa082d326f80fc",
-    "after": "02c4ecceec815b24bbd87e5120cf9c2ffc8f70cadbfef5fe70fe12f9930dcfa3",
-    "removed": [
-      "include_str!(\"aimock_v3_authority.rs\")",
-      ".split(\"#[cfg(test)]\\nmod tests\")",
-      ".next()",
-      ".unwrap(),",
-      "include_str!(\"aimock_v3_authority/freshness_lease.rs\"),"
-    ],
-    "added": [
-      "&audited_authority_source!(\"fn parse_runner_lifecycle_event(\"; \"../lifecycle/runner_events.rs\", \"../lifecycle/transitions.rs\", \"../lifecycle/bun_authority.rs\"),",
-      "include_str!(\"../freshness_lease.rs\"),"
-    ]
-  },
-  "tests::receiver_key_publication_rejection_codes_have_production_emitters": {
-    "before": "829aa01757e7ef3caab7d7af9897123f2ca04573429b9689465d7261eaee2b50",
-    "after": "ceaad62248f6315117d8bd766f98f33b8ec261d50f049495ed0539c1af9caeef",
-    "removed": [
-      "let production = include_str!(\"aimock_v3_authority.rs\")",
-      ".split(\"#[cfg(test)]\\nmod tests\")",
-      ".next()",
-      ".unwrap();"
-    ],
-    "added": [
-      "let production = audited_authority_source!(\"fn verify_receiver_key_publication(\"; \"../lifecycle/receiver.rs\", \"../lifecycle/transitions.rs\");"
-    ]
-  },
-  "tests::controller_signature_rejection_emitter_audit": {
-    "before": "e7f732f01ed30d2e2261de7a470f89629cdca9a397ad0e1b8dd9c1dd71c7052e",
-    "after": "9e7fc3371ee8909391d88c7bde204f6c56f48f45420f612cef08aed001756c34",
-    "removed": [
-      "let production = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"#[cfg(test)]\\nmod tests {\")",
-      ".split_once(\"    fn controller_signed_action_identity(\")",
-      ".split_once(\"    fn assert_current(\")"
-    ],
-    "added": [
-      "let production = audited_authority_source!(\"fn controller_signed_action_identity(\"; \"../lifecycle/current.rs\");",
-      ".split_once(\"    pub(in crate::aimock_v3_authority) fn controller_signed_action_identity(\")",
-      ".split_once(\"    pub(in crate::aimock_v3_authority) fn assert_current(\")"
-    ]
-  },
-  "tests::enrollment_recipe_rejection_code_emitter_audit_reports_forty_three_production_emitters": {
-    "before": "56ec6227732806d78f024745d8e2e3282e68d0c2189137ac126658b83ef7ec99",
-    "after": "95d4ae25d38545cd292f06002d80d2252fa704571bc535ee46a8180facb59bf1",
-    "removed": [
-      "let production_source = include_str!(\"aimock_v3_authority.rs\")",
-      ".split_once(\"struct AcceptedCarrierEpochProjectionV2 {\")",
-      ".expect(\"recipe verifier precedes the accepted-carrier epoch projection\")"
-    ],
-    "added": [
-      "let production_source = audited_authority_source!(\"fn verify_long_lived_enrollment_recipes(\"; \"../enrollment.rs\");"
     ]
   },
   "tests::bootstrap_epoch_projection_emits_no_rejection_codes": {

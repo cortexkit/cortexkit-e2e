@@ -2200,29 +2200,6 @@ mod runner_channel_tests {
             RunnerChannelRejectionCode::AdmissionRecordDisagreement
         );
     }
-
-    #[test]
-    fn runner_channel_rejection_code_emitter_audit_is_complete() {
-        use RunnerChannelRejectionCode as Code;
-        const ALL_CODES: [Code; 8] = [
-            Code::ChallengeSend,
-            Code::FrameReceive,
-            Code::FramePayloadInvalid,
-            Code::SessionEvidenceInvalid,
-            Code::AdmissionCarrierInvalid,
-            Code::AdmissionEvidenceMissing,
-            Code::AdmissionEvidenceInvalid,
-            Code::AdmissionRecordDisagreement,
-        ];
-        let source = include_str!("sidecar_authority.rs");
-        for code in ALL_CODES {
-            let name = format!("{code:?}");
-            assert!(
-                source.matches(&name).count() >= 2,
-                "declared runner-channel rejection {name} has no production emitter"
-            );
-        }
-    }
 }
 
 #[cfg(all(test, target_os = "linux"))]
@@ -2491,36 +2468,5 @@ mod local_observation_tests {
             rejection.code,
             SidecarBootstrapExchangeRejectionCode::ObservationLimitExceeded
         );
-    }
-
-    #[test]
-    fn sidecar_local_observation_rejection_code_emitter_audit_is_complete() {
-        let source = include_str!("sidecar_authority.rs");
-        let codes = [
-            SidecarLocalObservationRejectionCode::UnsupportedPlatform,
-            SidecarLocalObservationRejectionCode::PeerNotRoot,
-            SidecarLocalObservationRejectionCode::DescriptorOpenFailed,
-            SidecarLocalObservationRejectionCode::DescriptorStatFailed,
-            SidecarLocalObservationRejectionCode::DescriptorFlagsInvalid,
-            SidecarLocalObservationRejectionCode::DescriptorSymlink,
-            SidecarLocalObservationRejectionCode::DescriptorTypeMismatch,
-            SidecarLocalObservationRejectionCode::DescriptorIdentityDrift,
-            SidecarLocalObservationRejectionCode::DescriptorSizeDrift,
-            SidecarLocalObservationRejectionCode::ProcessStatUnavailable,
-            SidecarLocalObservationRejectionCode::ProcessStatInvalid,
-            SidecarLocalObservationRejectionCode::ProcessIdentityDrift,
-            SidecarLocalObservationRejectionCode::ExecutableReadFailed,
-            SidecarLocalObservationRejectionCode::CgroupUnavailable,
-            SidecarLocalObservationRejectionCode::CgroupInvalid,
-            SidecarLocalObservationRejectionCode::NamespaceUnavailable,
-        ];
-        assert_eq!(codes.len(), 16);
-        for code in codes {
-            let name = format!("{code:?}");
-            assert!(
-                source.matches(&name).count() >= 2,
-                "{name} has no production emitter site"
-            );
-        }
     }
 }

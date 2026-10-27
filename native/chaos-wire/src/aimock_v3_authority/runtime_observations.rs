@@ -1,8 +1,6 @@
 use super::*;
 
 impl RuntimeObservationArm {
-    pub(super) const ALL: [Self; 2] = [Self::Runner, Self::Sidecar];
-
     pub(super) fn from_value(value: &Value) -> Option<Self> {
         match value.get("arm").and_then(Value::as_str) {
             Some("Runner") => Some(Self::Runner),

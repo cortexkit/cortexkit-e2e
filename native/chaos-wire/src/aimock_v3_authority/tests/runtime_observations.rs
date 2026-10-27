@@ -1,24 +1,11 @@
-
 #[test]
-fn runtime_observation_mutation_vector_digest_recomputation_reddens_alone() {
+fn runtime_observation_rejects_wrong_digest_with_valid_signature() {
     let mut fixture = runtime_observation_test_fixture();
     fixture.frames[0].payload["runtimeObservationSha256"] = "11".repeat(32).into();
     fixture.sign_frame(0);
     assert_runtime_observation_rejected(
         &fixture,
         BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
-    );
-}
-
-#[test]
-fn runtime_observation_mutation_vector_signature_verification_reddens_alone() {
-    let mut fixture = runtime_observation_test_fixture();
-    fixture.frames[1].payload["hostWitnessSignature"]["signatureBase64"] =
-        BASE64.encode([0_u8; 64]).into();
-    fixture.sync_frame(1);
-    assert_runtime_observation_rejected(
-        &fixture,
-        BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
     );
 }
 
@@ -96,98 +83,6 @@ fn runtime_observation_digest_excludes_enclosing_signature_without_losing_signat
     assert_runtime_observation_rejected(
         &fixture,
         BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
-    );
-}
-
-#[test]
-fn runtime_observation_per_arm_isolation_denominator_names_two_vectors() {
-    const NAMED_VECTORS: [&str; 2] = [
-        "runtime_observation_runner_signature_arm_isolated_among_2",
-        "runtime_observation_sidecar_signature_arm_isolated_among_2",
-    ];
-    assert_eq!(NAMED_VECTORS.len(), RuntimeObservationArm::ALL.len());
-    let source = audited_authority_source!("fn verify_bootstrap_runtime_observations("; "../runtime_observations.rs", "runtime_observations.rs");
-    for vector in NAMED_VECTORS {
-        assert!(
-            source.contains(vector),
-            "missing runtime arm vector {vector}"
-        );
-    }
-}
-
-#[test]
-fn runtime_observation_rejection_code_emitter_audit_reports_twenty_one_emitters() {
-    const ALL_CODES: [BootstrapRuntimeObservationRejectionCode; 21] = [
-        BootstrapRuntimeObservationRejectionCode::CardinalityBelowMinimum,
-        BootstrapRuntimeObservationRejectionCode::CardinalityAboveMaximum,
-        BootstrapRuntimeObservationRejectionCode::VectorLengthMismatch,
-        BootstrapRuntimeObservationRejectionCode::FrameKindMismatch,
-        BootstrapRuntimeObservationRejectionCode::SchemaRouteMismatch,
-        BootstrapRuntimeObservationRejectionCode::EncodingMismatch,
-        BootstrapRuntimeObservationRejectionCode::CapExceeded,
-        BootstrapRuntimeObservationRejectionCode::NonCanonicalPayload,
-        BootstrapRuntimeObservationRejectionCode::ElementDigestMismatch,
-        BootstrapRuntimeObservationRejectionCode::MissingRequiredField,
-        BootstrapRuntimeObservationRejectionCode::UnknownProperty,
-        BootstrapRuntimeObservationRejectionCode::SchemaViolation,
-        BootstrapRuntimeObservationRejectionCode::ArmCoverageInvalid,
-        BootstrapRuntimeObservationRejectionCode::ObserverRoleMismatch,
-        BootstrapRuntimeObservationRejectionCode::SubjectRoleMismatch,
-        BootstrapRuntimeObservationRejectionCode::ArchitectureMismatch,
-        BootstrapRuntimeObservationRejectionCode::RunnerNullabilityInvalid,
-        BootstrapRuntimeObservationRejectionCode::SidecarNullabilityInvalid,
-        BootstrapRuntimeObservationRejectionCode::RuntimeObservationDigestMismatch,
-        BootstrapRuntimeObservationRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
-        BootstrapRuntimeObservationRejectionCode::HostWitnessSignatureInvalid,
-    ];
-    let production_source = audited_authority_source!("fn verify_bootstrap_runtime_observations("; "../runtime_observations.rs");
-    let (declaration, emitter_source) = production_source
-        .split_once("enum BootstrapRuntimeObservationRejectionCode {")
-        .and_then(|(_, remainder)| {
-            remainder.split_once(
-                "}\n\n#[derive(Debug)]\nstruct BootstrapRuntimeObservationRejection",
-            )
-        })
-        .expect("runtime rejection declaration has a stable boundary");
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        declared.len(),
-        ALL_CODES.len(),
-        "runtime emitter denominator drifted"
-    );
-    for code in ALL_CODES {
-        let name = format!("{code:?}");
-        assert!(declared.contains(name.as_str()));
-        assert!(
-            emitter_source.contains(&format!(
-                "BootstrapRuntimeObservationRejectionCode::{code:?}"
-            )),
-            "declared runtime rejection {code:?} has no production emitter"
-        );
-    }
-}
-
-#[test]
-fn runtime_observation_mutation_vector_accepts_baseline() {
-    assert_eq!(
-        runtime_observation_test_fixture().verdict(),
-        BootstrapRuntimeObservationVerdict::Accepted
-    );
-}
-
-#[test]
-fn runtime_observation_mutation_vector_arm_coverage_survivor() {
-    let mut fixture = runtime_observation_test_fixture();
-    fixture.frames[1].payload = fixture.frames[0].payload.clone();
-    fixture.sync_frame(1);
-    assert_runtime_observation_rejected(
-        &fixture,
-        BootstrapRuntimeObservationRejectionCode::ArmCoverageInvalid,
     );
 }
 

@@ -14,9 +14,8 @@ What is here:
 - `verify-authority-reachability-baseline.ts`: compares the authority reachability analysis in
   `scripts/verify-authority-split.ts` with `native/chaos-wire/authority-reachability-baseline.txt`.
   CI runs it in the chaos foundation job.
-- `verify-authority-reachability-controls.ts` and `verify-authority-source-audits.ts`: break a
-  copy of the sources in a scratch checkout and confirm the authority-split checks catch it. The
-  source-audits probe does this only when run with `--self-test`.
+- `verify-authority-reachability-controls.ts`: breaks a copy of the sources in a scratch checkout
+  and confirms the authority-split checks catch it.
 - `verify-authority-test-names.ts`: compares the `chaos-wire` test names, ignored tests included,
   with those at a base commit (`--base=<rev>`).
 - `authority-split-scratch.ts`: the shared helper that builds the scratch checkout for those

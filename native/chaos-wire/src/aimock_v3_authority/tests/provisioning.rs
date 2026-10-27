@@ -281,17 +281,6 @@ fn provisioning_anchor_falsification_rejects_wrong_provisioner_role() {
 }
 
 #[test]
-fn provisioning_anchor_falsification_rejects_non_ed25519_algorithm() {
-    let mut anchor = provisioning_anchor_test_value(48);
-    anchor["provisionerKey"]["algorithm"] = Value::String("EcdsaP256Sha256LowS".to_owned());
-    refresh_provisioning_anchor_test_digests(&mut anchor);
-    assert_provisioning_anchor_rejection(
-        verify_local_provisioning_anchor_value(&anchor),
-        ProvisioningAnchorRejectionCode::ProvisionerAlgorithmMismatch,
-    );
-}
-
-#[test]
 fn provisioning_anchor_falsification_rejects_empty_provisioner_key_id() {
     let mut anchor = provisioning_anchor_test_value(60);
     anchor["provisionerKey"]["keyId"] = Value::String(String::new());

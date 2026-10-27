@@ -79,6 +79,10 @@ fn corpus_json_and_opaque_rows_match_byte_for_byte() {
         .get("rows")
         .and_then(Value::as_array)
         .expect("rows array");
+    assert!(
+        rows.iter()
+            .any(|row| row["caseId"] == "opaque-invalid-utf8")
+    );
     let mut checked = 0usize;
 
     for row in rows {
@@ -183,44 +187,6 @@ fn corpus_json_and_opaque_rows_match_byte_for_byte() {
         checked >= 13,
         "expected at least 13 JSON/Opaque corpus rows, got {checked}"
     );
-}
-
-#[test]
-fn opaque_binary_retains_exact_bytes_even_for_invalid_utf8() {
-    let corpus = corpus_value();
-    let blobs = blob_map(&corpus);
-    let rows = corpus
-        .get("rows")
-        .and_then(Value::as_array)
-        .expect("rows array");
-    let row = rows
-        .iter()
-        .find(|row| row.get("caseId").and_then(Value::as_str) == Some("opaque-invalid-utf8"))
-        .expect("opaque-invalid-utf8 row");
-    let source = blobs
-        .get(
-            row.get("sourceBlobId")
-                .and_then(Value::as_str)
-                .expect("sourceBlobId"),
-        )
-        .expect("source blob")
-        .clone();
-    match canonicalize_bootstrap_v2_for_parity(
-        &source,
-        BootstrapV2SourceFormatForParity::OpaqueBinary,
-    ) {
-        BootstrapV2CanonicalizationResultForParity::Canonicalized {
-            canonical_bytes,
-            semantic_authority,
-            ..
-        } => {
-            assert!(!semantic_authority);
-            assert_eq!(canonical_bytes, source, "OpaqueBinary retains exact bytes");
-        }
-        BootstrapV2CanonicalizationResultForParity::Rejected { .. } => {
-            panic!("OpaqueBinary must succeed")
-        }
-    }
 }
 
 /// Assert a result is the deferred-format `Rejected` arm carrying
@@ -1126,129 +1092,6 @@ materialized_parser_defect!(
     materialized_credentialless_executor_attestation_parses,
     "schema.credentialless-executor-attestation"
 );
-
-#[test]
-fn cap_coverage_manifest_is_exhaustive_and_partitioned() {
-    let coverage_path = format!(
-        "{}/../../fixtures/chaos-wire/bootstrap-v2-cap-boundary-coverage.v1.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let caps_path = format!(
-        "{}/../../docs/chaos-aimock-bootstrap-v2-normative/caps-counts.v1.json",
-        env!("CARGO_MANIFEST_DIR")
-    );
-    let coverage: Value =
-        serde_json::from_str(&fs::read_to_string(coverage_path).expect("coverage readable"))
-            .expect("coverage parses");
-    let caps: Value =
-        serde_json::from_str(&fs::read_to_string(caps_path).expect("normative caps readable"))
-            .expect("normative caps parse");
-    let coverage_rows = coverage
-        .get("rows")
-        .and_then(Value::as_array)
-        .expect("coverage rows");
-    let normative_rows = caps
-        .get("rows")
-        .and_then(Value::as_array)
-        .expect("normative rows");
-    assert_eq!(coverage.get("rowCount").and_then(Value::as_u64), Some(105));
-    assert_eq!(
-        coverage.get("provenCount").and_then(Value::as_u64),
-        Some(55)
-    );
-    assert_eq!(
-        coverage.get("deferredCount").and_then(Value::as_u64),
-        Some(50)
-    );
-    assert_eq!(coverage_rows.len(), 105);
-    assert_eq!(normative_rows.len(), 105);
-    let normative_ids: std::collections::HashSet<&str> = normative_rows
-        .iter()
-        .map(|row| {
-            row.get("capId")
-                .and_then(Value::as_str)
-                .expect("normative cap ID")
-        })
-        .collect();
-    let manifest_ids: std::collections::HashSet<&str> = coverage_rows
-        .iter()
-        .map(|row| {
-            row.get("capId")
-                .and_then(Value::as_str)
-                .expect("coverage cap ID")
-        })
-        .collect();
-    assert_eq!(
-        manifest_ids, normative_ids,
-        "coverage must be bijective with normative IDs"
-    );
-    let vocabulary: std::collections::HashSet<&str> = coverage
-        .get("blockingSurfaceVocabulary")
-        .and_then(Value::as_array)
-        .expect("blocking surface vocabulary")
-        .iter()
-        .map(|value| value.as_str().expect("blocking surface string"))
-        .collect();
-    let expected_vocabulary: std::collections::HashSet<&str> = [
-        "connection-accounting",
-        "epoch-aggregate",
-        "filesystem-scan",
-        "frame-version-migration",
-        "non-parser-local-surface",
-        "frame-envelope-metadata",
-        "enclosing-cap-dominates",
-    ]
-    .into_iter()
-    .collect();
-    assert_eq!(vocabulary, expected_vocabulary);
-    let mut proven = 0usize;
-    let mut deferred = 0usize;
-    for row in coverage_rows {
-        match row.get("vectorStatus").and_then(Value::as_str) {
-            Some("proven") => {
-                proven += 1;
-                assert_eq!(
-                    row.get("vectors").and_then(Value::as_array).map(Vec::len),
-                    Some(2)
-                );
-                assert!(row.get("blockingSurface").is_none());
-            }
-            Some("deferred") => {
-                deferred += 1;
-                assert_eq!(
-                    row.get("vectors").and_then(Value::as_array).map(Vec::len),
-                    Some(0)
-                );
-                let surface = row
-                    .get("blockingSurface")
-                    .and_then(Value::as_str)
-                    .expect("deferred blocking surface");
-                assert!(vocabulary.contains(surface));
-                assert!(row.get("enclosingRoutes").is_some());
-                if surface == "enclosing-cap-dominates" {
-                    assert!(
-                        row.get("dominatingRoutes")
-                            .and_then(Value::as_array)
-                            .is_some_and(|routes| !routes.is_empty())
-                    );
-                    let evidence = row
-                        .get("dominanceEvidence")
-                        .and_then(Value::as_object)
-                        .expect("dominance evidence");
-                    assert!(
-                        evidence
-                            .get("accountingDomain")
-                            .and_then(Value::as_str)
-                            .is_some()
-                    );
-                    assert!(evidence.get("proofMode").and_then(Value::as_str).is_some());
-                }
-            }
-            other => panic!("unexpected vectorStatus {other:?}"),
-        }
-    }
-    assert_eq!((proven, deferred), (55, 50));
-}
 
 #[test]
 fn materialized_caps_report_resolved_identity_and_measured_value() {

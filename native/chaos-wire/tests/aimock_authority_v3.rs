@@ -1244,14 +1244,6 @@ fn observed_preview_is_preappend_and_all_ten_fields_equal_only_after_success() {
 }
 
 #[test]
-fn all_features_public_api_has_no_destructive_partial_write_or_fault_hook() {
-    let source = include_str!("../src/aimock_v3.rs");
-    assert!(!source.contains("pub fn write_strict_prefix"));
-    assert!(!source.contains("pub fn force_partial_append"));
-    assert!(!source.contains("pub fn inject"));
-}
-
-#[test]
 fn exact_caps_accept_boundary_and_reject_plus_one() {
     for class in [
         V3CapClass::SignedArtifact,

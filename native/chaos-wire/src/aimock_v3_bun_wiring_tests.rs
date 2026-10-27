@@ -335,19 +335,6 @@ fn bun_authority_accept_serves_inspect_through_the_bound_socket() {
 }
 
 #[test]
-fn bun_authority_accept_driver_still_reads_the_runner_channel() {
-    let mut wired = WiredDriver::start("runner-close", false);
-    wired.wait_for_factory();
-    let rejection = wired
-        .close_runner_and_join()
-        .expect_err("a closed runner channel ends the driver");
-    assert_eq!(
-        rejection.code,
-        RunnerLifecycleAdmissionRejectionCode::TransportFailure
-    );
-}
-
-#[test]
 fn bun_authority_accept_idle_session_survives_eight_seconds() {
     let wired = WiredDriver::start("idle", false);
     wired.wait_for_factory();
@@ -636,7 +623,11 @@ fn bun_authority_accept_runner_loss_disables_probe_readiness() {
     wired.wait_for_factory();
     let phase = wired.shared.lifecycle_phase.clone();
     assert_eq!(phase.reply_line(), "ready AuthorityReady\n");
-    wired.close_runner_and_join().unwrap_err();
+    let rejection = wired.close_runner_and_join().unwrap_err();
+    assert_eq!(
+        rejection.code,
+        RunnerLifecycleAdmissionRejectionCode::TransportFailure
+    );
     assert!(wired.shared.poisoned.load(AtomicOrdering::Acquire));
     assert_eq!(phase.get(), LifecyclePhase::AuthorityReady);
     assert_eq!(phase.reply_line(), "not-ready AuthorityReady\n");

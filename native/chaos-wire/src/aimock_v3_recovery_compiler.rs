@@ -248,18 +248,11 @@ enum CompilerBlocker {
     },
 }
 
-/// The blocker code vocabulary, TEST-ONLY BY CONSTRUCTION rather than by neglect.
+/// The test-only blocker code vocabulary.
 ///
-/// This looks like a transcription of the match arms in `code()` below, and I deleted it once for
-/// exactly that reason before the build corrected me. It is the opposite: it is the fixed point
-/// that `compiler_blocker_code_emitter_audit_is_complete` compares `code()` against in both
-/// directions, and the same test requires every entry to have a production emitter in this file.
-/// A vocabulary checked against its producer cannot drift from it; a vocabulary with no such check
-/// is the thing worth deleting, and telling them apart requires reading the consumer rather than
-/// the declaration.
-///
-/// `#[cfg(test)]` because its only consumer is that audit. Without the gate a production build
-/// reports it as dead, which is true of that build and misleading about the symbol.
+/// `compiler_blocker_codes_match_representative_variants` compares these expected codes with
+/// one value of every blocker variant. Keeping the expectations separate from `code()` catches
+/// changes to that mapping. Production builds do not need this test expectation.
 #[cfg(test)]
 const COMPILER_BLOCKER_CODES: [&str; 4] = [
     "UnanchoredTestOnly",

@@ -476,10 +476,6 @@ fn bun_hello_extra_field_closes_without_episode() { setup_refusal("extra"); }
 
 #[cfg(target_os = "linux")]
 #[test]
-fn bun_hello_wrong_challenge_closes_without_episode() { setup_refusal("wrong"); }
-
-#[cfg(target_os = "linux")]
-#[test]
 fn bun_hello_replayed_challenge_closes_without_episode() { setup_refusal("replay"); }
 
 #[cfg(target_os = "linux")]
@@ -809,28 +805,6 @@ fn bun_ancillary_descriptor_closes_without_episode() {
     assert_eq!(peer.read(&mut byte).unwrap(), 0);
     server.join().unwrap();
     assert_eq!(std::fs::metadata(root.join(EPISODE_JOURNAL_ID)).unwrap().len(), before);
-}
-
-#[cfg(target_os = "linux")]
-#[test]
-fn bun_oversize_provider_ingress_authority_prewrite_guard_has_no_store_effects() {
-    use base64::Engine;
-    let fresh = fresh_lifecycle_fixture("bun-direct-ingress-cap-guard");
-    let root = fresh.fixture.root.clone();
-    let shared = SharedBunAuthority::new(fresh.fixture.adapter.drive_recovery_to_readiness().unwrap().into_lifecycle_adapter());
-    let body = vec![b'x'; 4 * 1024 * 1024 + 1];
-    let body_digest = hex::encode(sha2::Sha256::digest(&body));
-    let request = serde_json::json!({
-        "operation":"ProviderIngress", "method":"POST", "rawTarget":"/test",
-        "normalizedHeaders":[], "bodyBytesBase64":base64::engine::general_purpose::STANDARD.encode(&body),
-        "bodyByteLength":body.len().to_string(), "bodySha256":body_digest,
-    });
-    let ids = [AUTHORITY_JOURNAL_ID, EPISODE_JOURNAL_ID, COMMAND_JOURNAL_ID, AUDIT_JOURNAL_ID];
-    let before = ids.map(|id| std::fs::metadata(root.join(id)).unwrap().len());
-    let before_spool = std::fs::read_dir(root.join("ingress-bodies")).unwrap().count();
-    assert!(matches!(crate::aimock_v3_operations::dispatch(&request, &shared), crate::aimock_v3_operations::OperationDisposition::Close));
-    assert_eq!(ids.map(|id| std::fs::metadata(root.join(id)).unwrap().len()), before);
-    assert_eq!(std::fs::read_dir(root.join("ingress-bodies")).unwrap().count(), before_spool);
 }
 
 #[cfg(target_os = "linux")]

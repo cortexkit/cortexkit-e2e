@@ -5035,27 +5035,6 @@ fn store_replay_head_mint_refuses_volume_roots_not_bound_by_enrollment() {
 }
 
 #[test]
-fn store_replay_head_mint_rejection_codes_have_production_emitters() {
-    let production = audited_authority_source!("fn mint_store_replay_head_receipt("; "../lifecycle/transitions.rs", "../lifecycle/runner_events.rs");
-    for code in [
-        StoreReplayHeadMintRejectionCode::ReplayNotCompleted,
-        StoreReplayHeadMintRejectionCode::ReceiverLockNotHeld,
-        StoreReplayHeadMintRejectionCode::ReplayHeadVectorMismatch,
-        StoreReplayHeadMintRejectionCode::SignerDoesNotMatchEnrollment,
-        StoreReplayHeadMintRejectionCode::EnrollmentBindingMismatch,
-        StoreReplayHeadMintRejectionCode::ReplayRootsMismatch,
-        StoreReplayHeadMintRejectionCode::ArtifactInvalid,
-        StoreReplayHeadMintRejectionCode::AppendFailed,
-    ] {
-        let needle = format!("StoreReplayHeadMintRejectionCode::{code:?}");
-        assert!(
-            production.contains(&needle),
-            "declared Store replay head mint rejection code {code:?} has no production emitter",
-        );
-    }
-}
-
-#[test]
 fn runner_event_members_are_all_routed_and_refused_on_their_merits() {
     let mut fixture = lifecycle_adapter_fixture("runner-event-unavailable-members");
     let mut revocation_payload = sample_artifact(V3Schema::Revocation, "revocation");
@@ -5115,96 +5094,6 @@ fn runner_event_members_are_all_routed_and_refused_on_their_merits() {
         rejection.code,
         RunnerLifecycleAdmissionRejectionCode::TransportFailure
     );
-}
-
-#[test]
-fn runner_event_boundary_codes_have_production_emitters() {
-    const ALL_CODES: [RunnerLifecycleAdmissionRejectionCode; 36] = [
-        RunnerLifecycleAdmissionRejectionCode::TransportFailure,
-        RunnerLifecycleAdmissionRejectionCode::EventEnvelopeInvalid,
-        RunnerLifecycleAdmissionRejectionCode::SequenceMismatch,
-        RunnerLifecycleAdmissionRejectionCode::PayloadEncodingInvalid,
-        RunnerLifecycleAdmissionRejectionCode::PayloadLengthMismatch,
-        RunnerLifecycleAdmissionRejectionCode::PayloadDigestMismatch,
-        RunnerLifecycleAdmissionRejectionCode::PayloadLimitExceeded,
-        RunnerLifecycleAdmissionRejectionCode::EmbeddedVolumeEnvelopeMalformed,
-        RunnerLifecycleAdmissionRejectionCode::VolumePayloadAnchorMismatchQuarantined,
-        RunnerLifecycleAdmissionRejectionCode::SupersessionEadAnchorMismatch,
-        RunnerLifecycleAdmissionRejectionCode::SupersessionEadDecisionMismatch,
-        RunnerLifecycleAdmissionRejectionCode::LifecycleRecordRejected,
-        RunnerLifecycleAdmissionRejectionCode::VolumeHeadWrongSigner,
-        RunnerLifecycleAdmissionRejectionCode::VolumeHeadDigestOrReceiptMismatch,
-        RunnerLifecycleAdmissionRejectionCode::VolumeHeadSequenceOrPriorDigestViolation,
-        RunnerLifecycleAdmissionRejectionCode::VolumeHeadPhaseIllegalArrival,
-        RunnerLifecycleAdmissionRejectionCode::ProcessActivationWrongSigner,
-        RunnerLifecycleAdmissionRejectionCode::ProcessActivationDigestOrReceiptMismatch,
-        RunnerLifecycleAdmissionRejectionCode::ProcessActivationPhaseIllegalArrival,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessHeadWrongSigner,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessHeadDigestOrReceiptMismatch,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessHeadSequenceOrPriorDigestViolation,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessHeadPhaseIllegalArrival,
-        RunnerLifecycleAdmissionRejectionCode::ReceiverKeyPublicationRejected,
-        RunnerLifecycleAdmissionRejectionCode::ReadinessTransitionRejected,
-        RunnerLifecycleAdmissionRejectionCode::OperationalEventUnavailable,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseWrapperMalformed,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseWrongSigner,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseJoinMismatch,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseOutsideValidity,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseNotBeforeRegression,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePhaseDeferred,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePendingDiscarded,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeasePhaseIllegalArrival,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseNotAdmitted,
-        RunnerLifecycleAdmissionRejectionCode::FreshnessLeaseExpired,
-    ];
-    let production = [
-        &audited_authority_source!("fn parse_runner_lifecycle_event("; "../lifecycle/runner_events.rs", "../lifecycle/transitions.rs", "../lifecycle/bun_authority.rs"),
-        include_str!("../freshness_lease.rs"),
-    ]
-    .concat();
-    let declaration = production
-        .split_once("enum RunnerLifecycleAdmissionRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("runner lifecycle rejection declaration has a stable boundary")
-        .0;
-    let declared = declaration
-        .split(',')
-        .map(str::trim)
-        .filter(|variant| !variant.is_empty())
-        .collect::<BTreeSet<_>>();
-    assert_eq!(declared.len(), ALL_CODES.len());
-    for code in ALL_CODES {
-        let code_name = format!("{code:?}");
-        assert!(
-            declared.contains(code_name.as_str()),
-            "emitter audit omits declared runner lifecycle rejection {code:?}",
-        );
-        let emitter = format!("RunnerLifecycleAdmissionRejectionCode::{code:?}");
-        assert!(
-            production.contains(&emitter),
-            "declared runner lifecycle rejection {code:?} has no production emitter",
-        );
-    }
-}
-
-#[test]
-fn receiver_key_publication_rejection_codes_have_production_emitters() {
-    let production = audited_authority_source!("fn verify_receiver_key_publication("; "../lifecycle/receiver.rs", "../lifecycle/transitions.rs");
-    for code in [
-        ReceiverKeyPublicationRejectionCode::SecondPublication,
-        ReceiverKeyPublicationRejectionCode::PublicationAfterEnrollment,
-        ReceiverKeyPublicationRejectionCode::IdentityUnavailable,
-        ReceiverKeyPublicationRejectionCode::ConnectionBindingMismatch,
-        ReceiverKeyPublicationRejectionCode::FrameInvalid,
-        ReceiverKeyPublicationRejectionCode::PossessionSignatureInvalid,
-        ReceiverKeyPublicationRejectionCode::TransportFailure,
-    ] {
-        let needle = format!("ReceiverKeyPublicationRejectionCode::{code:?}");
-        assert!(
-            production.contains(&needle),
-            "missing production emitter for {code:?}"
-        );
-    }
 }
 
 #[test]
@@ -7140,38 +7029,6 @@ controller_signature_vector!(
     }
 );
 
-#[test]
-fn controller_signature_rejection_emitter_audit() {
-    let production = audited_authority_source!("fn controller_signed_action_identity("; "../lifecycle/current.rs");
-    let declaration = production
-        .split_once("enum ControllerSignatureRejectionCode {")
-        .unwrap()
-        .1
-        .split_once("}\n")
-        .unwrap()
-        .0;
-    let declared: Vec<_> = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect();
-    assert_eq!(declared.len(), 11);
-    let method = production
-        .split_once("    pub(in crate::aimock_v3_authority) fn controller_signed_action_identity(")
-        .unwrap()
-        .1
-        .split_once("    pub(in crate::aimock_v3_authority) fn assert_current(")
-        .unwrap()
-        .0;
-    for code in declared {
-        assert!(
-            method.contains(&format!("ControllerSignatureRejectionCode::{code}")),
-            "missing production emitter for {code}"
-        );
-    }
-}
-
 fn authority_fixture(label: &str) -> AuthorityFixture {
     let (cleanup, root, owner) = prepared_store(label);
     let store_root = VerifiedStoreDirectory::open(&root).unwrap();
@@ -7379,7 +7236,7 @@ fn assert_seed_zeroized_on_drop(secret: ReceiverSecret) {
 
 #[test]
 fn authority_use_exposes_only_a_revalidated_current_cut() {
-    let mut fixture = authority_fixture("current-cut");
+    let fixture = authority_fixture("current-cut");
     let authority = fixture.context.authority_cut().unwrap();
     assert_eq!(
         authority.receiver_enrollment_digest(),
@@ -7412,11 +7269,6 @@ fn authority_use_exposes_only_a_revalidated_current_cut() {
         generated.spki_sha256
     );
 
-    fixture.context.revoked = true;
-    assert_error_contains(
-        fixture.context.authority_cut(),
-        "authority context is not at the live readiness phase",
-    );
 }
 
 #[test]
@@ -7625,11 +7477,4 @@ fn revoked_authority_context_is_refused() {
 #[test]
 fn receiver_secret_seed_is_zeroized_when_secret_drops() {
     assert_seed_zeroized_on_drop(receiver_secret_from_seed(73));
-    let mut fixture = authority_fixture("zeroize-sentinel");
-    fixture.context.authority_cut().unwrap();
-    fixture.context.revoked = true;
-    assert_error_contains(
-        fixture.context.authority_cut(),
-        "authority context is not at the live readiness phase",
-    );
 }

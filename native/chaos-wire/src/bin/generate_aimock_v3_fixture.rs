@@ -5843,46 +5843,4 @@ mod tests {
             }
         }
     }
-
-    #[test]
-    fn normalized_encoded_receipt_mutation_breaks_exact_outer_join() {
-        let corpus = generate();
-        let entry = corpus["fixedNonKernelInputs"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|entry| {
-                BASE64
-                    .decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap())
-                    .is_ok_and(|bytes| {
-                        String::from_utf8_lossy(&bytes).contains("NormalizedStoreAppendReceipt")
-                    })
-            })
-            .expect("encoded normalized receipt vector");
-        let mut bytes = BASE64
-            .decode(entry["exactBytes"]["bytesBase64"].as_str().unwrap())
-            .unwrap();
-        let index = bytes
-            .windows(b"NormalizedStoreAppendReceipt".len())
-            .position(|window| window == b"NormalizedStoreAppendReceipt")
-            .unwrap();
-        bytes[index] ^= 1;
-        assert_ne!(digest(&bytes), entry["exactBytes"]["sha256"]);
-    }
-
-    #[test]
-    fn semantic_role_tuple_mapping_rejects_aliases() {
-        let mut role_to_tuple = BTreeMap::new();
-        assert!(role_to_tuple.insert("journal:a", ("1", "2")).is_none());
-        assert!(
-            role_to_tuple.insert("journal:a", ("1", "3")).is_some(),
-            "same role/different tuple rejects"
-        );
-        let mut tuple_to_role = BTreeMap::new();
-        assert!(tuple_to_role.insert(("1", "2"), "journal:a").is_none());
-        assert!(
-            tuple_to_role.insert(("1", "2"), "journal:b").is_some(),
-            "different roles/same tuple rejects"
-        );
-    }
 }

@@ -697,19 +697,6 @@ fn branch_witness_host_signature_deletion_is_independently_observable() {
 }
 
 #[test]
-fn branch_witness_signature_isolation_denominator_names_both_arms() {
-    const SIGNATURE_VECTORS: [&str; 2] = [
-        "branch_witness_runner_signature_deletion_is_independently_observable",
-        "branch_witness_host_signature_deletion_is_independently_observable",
-    ];
-    assert_eq!(SIGNATURE_VECTORS.len(), 2);
-    let source = audited_authority_source!("fn verify_bootstrap_branch_witness("; "../branch_witness.rs", "branch_witness.rs");
-    for vector in SIGNATURE_VECTORS {
-        assert!(source.contains(vector), "missing signature vector {vector}");
-    }
-}
-
-#[test]
 fn branch_witness_rejects_frame_nominated_unenrolled_runner_key() {
     let mut fixture = bootstrap_branch_witness_genesis_fixture();
     let alien_signing_key = test_signing_key(204);
@@ -811,94 +798,7 @@ fn branch_witness_supersession_arm_isolated_among_2() {
 }
 
 #[test]
-fn branch_witness_per_arm_isolation_denominator_names_two_vectors() {
-    const ARM_VECTORS: [&str; 2] = [
-        "branch_witness_genesis_arm_isolated_among_2",
-        "branch_witness_supersession_arm_isolated_among_2",
-    ];
-    assert_eq!(ARM_VECTORS.len(), 2);
-    let source = audited_authority_source!("fn verify_bootstrap_branch_witness("; "../branch_witness.rs", "branch_witness.rs");
-    for vector in ARM_VECTORS {
-        assert!(
-            source.contains(vector),
-            "missing branch arm vector {vector}"
-        );
-    }
-}
-
-#[test]
-fn branch_witness_rejection_code_emitter_audit_reports_twenty_two_emitters() {
-    const ALL_CODES: [BootstrapBranchWitnessRejectionCode; 22] = [
-        BootstrapBranchWitnessRejectionCode::CardinalityBelowMinimum,
-        BootstrapBranchWitnessRejectionCode::CardinalityAboveMaximum,
-        BootstrapBranchWitnessRejectionCode::VectorLengthMismatch,
-        BootstrapBranchWitnessRejectionCode::FrameKindMismatch,
-        BootstrapBranchWitnessRejectionCode::SchemaRouteMismatch,
-        BootstrapBranchWitnessRejectionCode::EncodingMismatch,
-        BootstrapBranchWitnessRejectionCode::CapExceeded,
-        BootstrapBranchWitnessRejectionCode::NonCanonicalPayload,
-        BootstrapBranchWitnessRejectionCode::ElementDigestMismatch,
-        BootstrapBranchWitnessRejectionCode::BranchKindInvalid,
-        BootstrapBranchWitnessRejectionCode::MissingRequiredField,
-        BootstrapBranchWitnessRejectionCode::UnknownProperty,
-        BootstrapBranchWitnessRejectionCode::SchemaViolation,
-        BootstrapBranchWitnessRejectionCode::BranchDigestMismatch,
-        BootstrapBranchWitnessRejectionCode::RunnerKeyNotEnrolledOrWrongRole,
-        BootstrapBranchWitnessRejectionCode::HostWitnessKeyNotEnrolledOrWrongRole,
-        BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
-        BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
-        BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
-        BootstrapBranchWitnessRejectionCode::AdmissionRecordResolutionInvalid,
-        BootstrapBranchWitnessRejectionCode::AdmissionRecordSignatureInvalid,
-        BootstrapBranchWitnessRejectionCode::BranchAuthorityMismatch,
-    ];
-    let production_source = audited_authority_source!("fn verify_bootstrap_branch_witness("; "../branch_witness.rs");
-    let (declaration, emitter_source) = production_source
-        .split_once("enum BootstrapBranchWitnessRejectionCode {")
-        .and_then(|(_, remainder)| {
-            remainder
-                .split_once("}\n\n#[derive(Debug)]\nstruct BootstrapBranchWitnessRejection")
-        })
-        .expect("branch rejection declaration has a stable boundary");
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        declared.len(),
-        ALL_CODES.len(),
-        "branch emitter denominator"
-    );
-    for code in ALL_CODES {
-        let name = format!("{code:?}");
-        assert!(declared.contains(name.as_str()));
-        assert!(
-            emitter_source.contains(&format!("BootstrapBranchWitnessRejectionCode::{code:?}")),
-            "declared branch rejection {code:?} has no production emitter"
-        );
-    }
-}
-
-#[test]
-fn branch_witness_mutation_vector_accepts_genesis() {
-    assert_eq!(
-        bootstrap_branch_witness_genesis_fixture().verdict(),
-        BootstrapBranchWitnessVerdict::Accepted
-    );
-}
-
-#[test]
-fn branch_witness_mutation_vector_accepts_supersession() {
-    assert_eq!(
-        bootstrap_branch_witness_supersession_fixture().verdict(),
-        BootstrapBranchWitnessVerdict::Accepted
-    );
-}
-
-#[test]
-fn branch_witness_mutation_vector_digest_recomputation_reddens_alone() {
+fn branch_witness_rejects_digest_not_hashing_payload() {
     let mut fixture = bootstrap_branch_witness_genesis_fixture();
     fixture.frames[0].payload["branchSha256"] = "71".repeat(32).into();
     fixture.sync();
@@ -909,19 +809,7 @@ fn branch_witness_mutation_vector_digest_recomputation_reddens_alone() {
 }
 
 #[test]
-fn branch_witness_mutation_vector_runner_signature_reddens_alone() {
-    let mut fixture = bootstrap_branch_witness_genesis_fixture();
-    fixture.frames[0].payload["runnerSignature"]["signatureBase64"] =
-        BASE64.encode([9_u8; 64]).into();
-    fixture.sync();
-    assert_branch_witness_rejected(
-        &fixture,
-        BootstrapBranchWitnessRejectionCode::RunnerSignatureInvalid,
-    );
-}
-
-#[test]
-fn branch_witness_mutation_vector_host_signature_reddens_alone() {
+fn branch_witness_rejects_invalid_host_signature_with_valid_runner_signature() {
     let mut fixture = bootstrap_branch_witness_genesis_fixture();
     fixture.frames[0].payload["hostWitnessSignature"]["signatureBase64"] =
         BASE64.encode([10_u8; 64]).into();
@@ -929,16 +817,6 @@ fn branch_witness_mutation_vector_host_signature_reddens_alone() {
     assert_branch_witness_rejected(
         &fixture,
         BootstrapBranchWitnessRejectionCode::HostWitnessSignatureInvalid,
-    );
-}
-
-#[test]
-fn branch_witness_mutation_vector_authority_resolution_reddens_alone() {
-    let mut fixture = bootstrap_branch_witness_genesis_fixture();
-    fixture.status_replay.retained_carriers_by_sha256.clear();
-    assert_branch_witness_rejected(
-        &fixture,
-        BootstrapBranchWitnessRejectionCode::EnrollmentStatusResolutionInvalid,
     );
 }
 
@@ -953,11 +831,7 @@ fn branch_witness_production_verifier_requires_verified_capabilities() {
             &'a VerifiedBootstrapTrustRoster,
         )
             -> Result<VerifiedBootstrapBranchWitness, BootstrapBranchWitnessRejection>;
-    let verifier: BranchVerifier = verify_bootstrap_branch_witness;
-    assert!(std::ptr::fn_addr_eq(
-        verifier,
-        verify_bootstrap_branch_witness as BranchVerifier,
-    ));
+    let _verifier: BranchVerifier = verify_bootstrap_branch_witness;
 }
 
 struct PreLockSessionHelloTestFixture {

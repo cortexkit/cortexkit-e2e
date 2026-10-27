@@ -11,14 +11,6 @@ pub(super) fn status_carrier_vector_rejection(
 }
 
 impl BootstrapStatusRecipeArm {
-    #[cfg(test)]
-    pub(super) const ALL: [Self; 4] = [
-        Self::TrustStatus,
-        Self::RunnerEnrollment,
-        Self::HostWitnessEnrollment,
-        Self::VerifierEnrollment,
-    ];
-
     pub(super) fn from_route(frame: &AccumulatedBootstrapFrame) -> Option<Self> {
         match (
             frame.registration_id.as_str(),

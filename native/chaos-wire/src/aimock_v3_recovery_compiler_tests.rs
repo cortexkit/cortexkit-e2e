@@ -1225,14 +1225,7 @@ fn blocked_compile_description_carries_every_computed_payload() {
 }
 
 #[test]
-fn compiler_blocker_code_emitter_audit_is_complete() {
-    let source = include_str!("aimock_v3_recovery_compiler.rs");
-    for code in COMPILER_BLOCKER_CODES {
-        assert!(
-            source.contains(&format!("CompilerBlocker::{code}")),
-            "missing production emitter for {code}",
-        );
-    }
+fn compiler_blocker_codes_match_representative_variants() {
     let representatives = [
         CompilerBlocker::UnanchoredTestOnly,
         CompilerBlocker::SealSemanticValidationNotImplemented {

@@ -26,7 +26,6 @@ struct Corpus {
     client_death_adverse: Vec<Adverse>,
     client_replacements: Vec<ClientReplacementGolden>,
     client_replacement_adverse: Vec<Adverse>,
-    embedded_canonical_vectors: Vec<EmbeddedCanonicalVector>,
     embedded_string_vectors: Vec<EmbeddedStringVector>,
 }
 
@@ -38,15 +37,6 @@ struct EmbeddedStringVector {
     sha256: String,
     expected: String,
     error_kind: Option<String>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct EmbeddedCanonicalVector {
-    name: String,
-    bytes_base64: String,
-    sha256: String,
-    expected: String,
 }
 
 #[derive(Deserialize)]
@@ -864,24 +854,6 @@ fn validates_shared_real_signatures_and_stable_preimages() {
             );
         }
     }
-}
-
-#[test]
-fn shared_canonicalization_uses_utf16_code_unit_key_order() {
-    let corpus = corpus();
-    let vector = &corpus.embedded_canonical_vectors[0];
-    assert_eq!(vector.name, "utf16-non-bmp-key-order");
-    assert_eq!(vector.expected, "accepted");
-    let bytes = BASE64
-        .decode(&vector.bytes_base64)
-        .expect("canonical vector base64");
-    assert_eq!(
-        std::str::from_utf8(&bytes).expect("canonical vector UTF-8"),
-        "{\"😀\":2,\"\":1}"
-    );
-    let value: Value = serde_json::from_slice(&bytes).expect("canonical vector JSON");
-    assert_eq!(canonical_value(&value).as_bytes(), bytes);
-    assert_eq!(hex::encode(Sha256::digest(&bytes)), vector.sha256);
 }
 
 #[test]

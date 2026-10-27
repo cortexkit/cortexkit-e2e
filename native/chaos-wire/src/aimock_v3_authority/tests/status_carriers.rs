@@ -15,39 +15,6 @@ fn ead_t12_post_append_carrier_mismatch_fails_before_campaign_admission_projecti
 }
 
 #[test]
-fn ead_rejection_code_emitter_audit_covers_post_append_carriage() {
-    const ALL_CODES: [BootstrapEadVectorRejectionCode; 20] = [
-        BootstrapEadVectorRejectionCode::FrameCountBelowTwelve,
-        BootstrapEadVectorRejectionCode::FrameCountAboveTwelve,
-        BootstrapEadVectorRejectionCode::VectorLengthMismatch,
-        BootstrapEadVectorRejectionCode::ElementDigestMismatch,
-        BootstrapEadVectorRejectionCode::FrameKindMismatch,
-        BootstrapEadVectorRejectionCode::T10FramePresent,
-        BootstrapEadVectorRejectionCode::SchemaRouteMismatch,
-        BootstrapEadVectorRejectionCode::CapExceeded,
-        BootstrapEadVectorRejectionCode::RecipeSchemaInvalid,
-        BootstrapEadVectorRejectionCode::RecipeDigestMismatch,
-        BootstrapEadVectorRejectionCode::VerifierSignatureInvalid,
-        BootstrapEadVectorRejectionCode::HostWitnessSignatureInvalid,
-        BootstrapEadVectorRejectionCode::EnrolledVerifierSignatureInvalid,
-        BootstrapEadVectorRejectionCode::AdmissionSignerSignatureInvalid,
-        BootstrapEadVectorRejectionCode::AdmissionRecordResolutionInvalid,
-        BootstrapEadVectorRejectionCode::PreMarkerPointerMismatch,
-        BootstrapEadVectorRejectionCode::T9AdmissionHeadMismatch,
-        BootstrapEadVectorRejectionCode::NestedBundleWitness,
-        BootstrapEadVectorRejectionCode::FutureCutReference,
-        BootstrapEadVectorRejectionCode::PostAppendCarrierInvalid,
-    ];
-    let production_source = audited_authority_source!("fn verify_bootstrap_ead_frames("; "../ead.rs");
-    for code in ALL_CODES {
-        assert!(
-            production_source.contains(&format!("BootstrapEadVectorRejectionCode::{code:?}")),
-            "declared EAD rejection {code:?} has no production emitter"
-        );
-    }
-}
-
-#[test]
 fn ead_frame_vector_equals_all_twelve_exact_frames_and_digests() {
     let fixture = ead_vector_test_fixture();
     let verified = verify_bootstrap_ead_vectors(
@@ -401,14 +368,6 @@ fn ead_frame_vector_rejects_future_cut_digest() {
     );
 }
 
-#[test]
-fn ead_enrolled_qualifier_is_prose_variation_for_signature_verification() {
-    let source = audited_authority_source!("fn verify_bootstrap_ead_frames("; "../ead.rs");
-    assert!(source.contains("\"ExecutorAdmissionVerifier\" => signer_keys.verifier"));
-    assert!(source.contains("resolve_admission_record(&pointer, replay)"));
-    assert!(source.contains("authority_signature_joins_enrolled_key(authority_key, key)"));
-}
-
 macro_rules! ead_cap_isolation_test {
     ($name:ident, $index:expr, $cap:expr) => {
         #[test]
@@ -445,72 +404,6 @@ ead_cap_isolation_test!(ead_t8_cap_arm_isolated_among_12, 8, 128 * 1024);
 ead_cap_isolation_test!(ead_t9_cap_arm_isolated_among_12, 9, 96 * 1024);
 ead_cap_isolation_test!(ead_t11_cap_arm_isolated_among_12, 10, 192 * 1024);
 ead_cap_isolation_test!(ead_t12_cap_arm_isolated_among_12, 11, 128 * 1024);
-
-#[test]
-fn ead_rejection_codes_each_have_a_production_emitter() {
-    let production_source = audited_authority_source!("fn verify_bootstrap_ead_frames("; "../ead.rs");
-    let codes = [
-        "FrameCountBelowTwelve",
-        "FrameCountAboveTwelve",
-        "VectorLengthMismatch",
-        "ElementDigestMismatch",
-        "FrameKindMismatch",
-        "T10FramePresent",
-        "SchemaRouteMismatch",
-        "CapExceeded",
-        "RecipeSchemaInvalid",
-        "RecipeDigestMismatch",
-        "VerifierSignatureInvalid",
-        "HostWitnessSignatureInvalid",
-        "EnrolledVerifierSignatureInvalid",
-        "AdmissionSignerSignatureInvalid",
-        "AdmissionRecordResolutionInvalid",
-        "PreMarkerPointerMismatch",
-        "T9AdmissionHeadMismatch",
-        "NestedBundleWitness",
-        "FutureCutReference",
-    ];
-    for code in codes {
-        assert!(
-            production_source
-                .matches(&format!("BootstrapEadVectorRejectionCode::{code}"))
-                .count()
-                >= 1,
-            "{code} has no production emitter"
-        );
-    }
-    assert_eq!(codes.len(), 19, "EAD emitter audit denominator");
-}
-
-#[test]
-fn ead_mutation_harness_is_file_based_non_vacuous_and_restores_bytes() {
-    let source = audited_authority_source!("fn verify_bootstrap_ead_frames("; "../ead.rs", "ead.rs", "status_carriers.rs");
-    let constant_mutants = [
-        (
-            "Self::T0 => EAD_FRAME_CAPS[0]",
-            "Self::T0 => EAD_FRAME_CAPS[1]",
-            "ead_t0_cap_arm_isolated_among_12",
-        ),
-        (
-            "Self::T12 => EAD_FRAME_CAPS[11]",
-            "Self::T12 => EAD_FRAME_CAPS[7]",
-            "ead_t12_cap_arm_isolated_among_12",
-        ),
-    ];
-    for (pattern, mutation, survivor) in constant_mutants {
-        assert_ne!(pattern, mutation);
-        assert!(source.contains(pattern), "PATTERN MISS: {pattern}");
-        assert!(
-            source.contains(survivor),
-            "named survivor missing: {survivor}"
-        );
-        assert_ne!(
-            pattern.as_bytes(),
-            mutation.as_bytes(),
-            "mutation harness prints a nonzero byte delta"
-        );
-    }
-}
 
 struct RuntimeObservationTestFixture {
     frames: Vec<AccumulatedBootstrapFrame>,

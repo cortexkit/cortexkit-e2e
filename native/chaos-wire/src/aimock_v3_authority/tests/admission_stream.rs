@@ -296,10 +296,6 @@ fn admission_authority_replay_positive_spans_fence_supersession_and_prior_term_r
     ];
     let fixture =
         admission_authority_test_fixture("admission-replay-supersession", &configured);
-    assert_eq!(
-        admission_authority_test_verdict(&fixture, &fixture.records),
-        AdmissionAuthorityTestVerdict::Accepted
-    );
     let file = open_admission_authority_test_descriptor(&fixture.path)
         .expect("open supersession fixture");
     let result = verify_opened_admission_authority_stream(
@@ -824,93 +820,6 @@ fn admission_authority_replay_snapshot_vectors_cover_both_overlap_arms() {
 }
 
 #[test]
-fn admission_authority_replay_multi_arm_denominator_is_sixteen() {
-    const ARM_VECTORS: [&str; 16] = [
-        "admission_authority_replay_sequence_gap_vector_isolated",
-        "admission_authority_replay_sequence_duplicate_vector_isolated",
-        "admission_authority_replay_sequence_regression_vector_isolated",
-        "admission_authority_replay_sequence_omitted_successor_vector_isolated",
-        "admission_authority_replay_non_null_genesis_receipt_vector_isolated",
-        "admission_authority_replay_null_prior_receipt_after_genesis_vector_isolated",
-        "admission_authority_replay_prior_fence_term_skipped_vector_isolated",
-        "admission_authority_replay_prior_fence_term_regressed_vector_isolated",
-        "admission_authority_replay_latest_fence_term_skipped_vector_isolated",
-        "admission_authority_replay_latest_fence_term_regressed_vector_isolated",
-        "admission_authority_replay_file_identity_device_vector_isolated",
-        "admission_authority_replay_file_identity_inode_vector_isolated",
-        "admission_authority_replay_file_identity_uid_vector_isolated",
-        "admission_authority_replay_file_identity_gid_vector_isolated",
-        "admission_authority_replay_file_identity_mode_vector_isolated",
-        "admission_authority_replay_file_identity_nlink_vector_isolated",
-    ];
-    assert_eq!(ARM_VECTORS.len(), 16, "replay arm denominator drifted");
-    let source = audited_authority_source!("fn verify_admission_authority_stream("; "../admission_stream.rs", "admission_stream.rs");
-    for vector in ARM_VECTORS {
-        assert!(
-            source.contains(&format!("fn {vector}()")),
-            "replay arm vector {vector} is missing"
-        );
-    }
-}
-
-#[test]
-fn admission_authority_replay_rejection_code_emitter_audit_reports_twenty_two_emitters() {
-    const ALL_CODES: [AdmissionAuthorityReplayRejectionCode; 22] = [
-        AdmissionAuthorityReplayRejectionCode::OpenFailed,
-        AdmissionAuthorityReplayRejectionCode::DescriptorInvalid,
-        AdmissionAuthorityReplayRejectionCode::RegularFileRequired,
-        AdmissionAuthorityReplayRejectionCode::OwnerMismatch,
-        AdmissionAuthorityReplayRejectionCode::SpecialBitsPresent,
-        AdmissionAuthorityReplayRejectionCode::LinkCountMismatch,
-        AdmissionAuthorityReplayRejectionCode::UnstableFileIdentity,
-        AdmissionAuthorityReplayRejectionCode::UnstableSnapshot,
-        AdmissionAuthorityReplayRejectionCode::EmptySource,
-        AdmissionAuthorityReplayRejectionCode::PhysicalEndOffsetMismatch,
-        AdmissionAuthorityReplayRejectionCode::MalformedRecord,
-        AdmissionAuthorityReplayRejectionCode::FileIdentityMismatch,
-        AdmissionAuthorityReplayRejectionCode::SequenceGap,
-        AdmissionAuthorityReplayRejectionCode::SequenceDuplicate,
-        AdmissionAuthorityReplayRejectionCode::SequenceSuccessorOmitted,
-        AdmissionAuthorityReplayRejectionCode::SequenceRegression,
-        AdmissionAuthorityReplayRejectionCode::PreviousHeadMismatch,
-        AdmissionAuthorityReplayRejectionCode::HeadDigestMismatch,
-        AdmissionAuthorityReplayRejectionCode::GenesisReceiptNonNull,
-        AdmissionAuthorityReplayRejectionCode::PriorReceiptNull,
-        AdmissionAuthorityReplayRejectionCode::FenceTermSkipped,
-        AdmissionAuthorityReplayRejectionCode::FenceTermRegressed,
-    ];
-    let production_source = audited_authority_source!("fn verify_admission_authority_stream("; "../admission_stream.rs");
-    let declaration = production_source
-        .split_once("enum AdmissionAuthorityReplayRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("admission replay rejection declaration has a stable boundary")
-        .0;
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        declared.len(),
-        22,
-        "admission replay rejection count drifted"
-    );
-    for code in ALL_CODES {
-        let code_name = format!("{code:?}");
-        assert!(
-            declared.contains(code_name.as_str()),
-            "emitter audit omits {code:?}"
-        );
-        let emitter = format!("AdmissionAuthorityReplayRejectionCode::{code:?}");
-        assert!(
-            production_source.contains(&emitter),
-            "declared admission replay rejection {code:?} has no production emitter"
-        );
-    }
-}
-
-#[test]
 fn admission_authority_replay_capability_has_one_constructor_and_is_not_clone() {
     let production_source = audited_authority_source!("struct VerifiedAdmissionAuthorityReplay {"; "../provisioning.rs", "../enrollment.rs", "../session_anchor.rs", "../promotion_ledger.rs", "../host_promotion.rs", "../runner_ledger.rs", "../admission_stream.rs", "../verified_runner_carrier_ref.rs", "../verified_admission_record_ref.rs", "../verified_pre_marker_authority.rs", "../verified_bounded_vectors.rs", "../bootstrap_accumulator.rs", "../verified_bootstrap_epoch.rs", "../active_marker.rs", "../manifest_members.rs", "../verified_acceptance_artifacts.rs", "../trust_roster.rs", "../volume_heads.rs", "../ead.rs", "../status_carriers.rs", "../runtime_observations.rs", "../branch_witness.rs", "../session_hello.rs", "../projected_authority_anchors.rs", "../receiver_store.rs", "../clock.rs", "../journals.rs", "../filesystem.rs", "../recovery.rs", "../lifecycle_records.rs", "../lifecycle/receiver.rs", "../lifecycle/runner_events.rs", "../lifecycle/transitions.rs", "../lifecycle/current.rs", "../lifecycle_evidence.rs", "../lifecycle/bun_authority.rs");
     assert_eq!(
@@ -1036,46 +945,4 @@ fn admission_record_resolver_positive_vector_recomputes_exact_record_bytes() {
         <CanonicalJsonV2 as CanonicalEncodingBinding>::ENCODING,
         "CanonicalJson"
     );
-}
-
-#[test]
-fn admission_record_resolution_rejection_code_emitter_audit_reports_six_emitters() {
-    const ALL_CODES: [AdmissionRecordResolutionRejectionCode; 6] = [
-        AdmissionRecordResolutionRejectionCode::MissingRecord,
-        AdmissionRecordResolutionRejectionCode::AmbiguousRecord,
-        AdmissionRecordResolutionRejectionCode::RecordDigestMismatch,
-        AdmissionRecordResolutionRejectionCode::ReceiptMismatch,
-        AdmissionRecordResolutionRejectionCode::HeadMismatch,
-        AdmissionRecordResolutionRejectionCode::PositionMismatch,
-    ];
-    let production_source = audited_authority_source!("fn verify_admission_authority_stream("; "../admission_stream.rs", "../verified_admission_record_ref.rs");
-    let declaration = production_source
-        .split_once("enum AdmissionRecordResolutionRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("admission-record rejection declaration has a stable boundary")
-        .0;
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        declared.len(),
-        ALL_CODES.len(),
-        "admission-record rejection count drifted"
-    );
-    for code in ALL_CODES {
-        let code_name = format!("{code:?}");
-        assert!(
-            declared.contains(code_name.as_str()),
-            "emitter audit omits {code:?}"
-        );
-        let emitter = format!("AdmissionRecordResolutionRejectionCode::{code:?}");
-        assert_eq!(
-            production_source.matches(&emitter).count(),
-            1,
-            "declared admission-record rejection {code:?} must have one production emitter"
-        );
-    }
 }

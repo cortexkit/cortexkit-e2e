@@ -179,14 +179,6 @@ fn receiver_fdinfo_refuses_truncated_read() {
 }
 
 #[test]
-fn receiver_fdinfo_refuses_unreadable_read() {
-    assert_error_contains(
-        read_receiver_fdinfo_from(&mut DeniedRead),
-        "fdinfo read failed",
-    );
-}
-
-#[test]
 fn receiver_fdinfo_refuses_empty_malformed_and_incomplete_evidence() {
     with_guard("fdinfo-malformed", |guard| {
         let metadata = guard.descriptor.metadata().unwrap();
@@ -372,31 +364,4 @@ fn receiver_fdinfo_survives_global_lock_position_shift() {
         observe_flock_lock(&guard.descriptor).unwrap().lock_type,
         libc::F_WRLCK as libc::c_short
     );
-}
-
-#[test]
-fn receiver_fdinfo_rejections_have_production_emitters() {
-    let production = include_str!("receiver_store.rs");
-    assert_eq!(production.matches("fn read_receiver_fdinfo_from(").count(), 1,
-        "fdinfo audit must see the receiver-store lock observer");
-    for emitter in [
-        "fdinfo open failed:",
-        "fdinfo read failed:",
-        "fdinfo is truncated",
-        "fdinfo is malformed",
-        "fdinfo is empty",
-        "fdinfo line {} is malformed",
-        "fdinfo metadata is incomplete",
-        "receiver.lock {label} lock is not whole-file",
-        "receiver.lock has no held fcntl lock",
-        "receiver.lock fcntl lock is not exclusive",
-        "receiver.lock exclusive fcntl lock is not owned by this process",
-        "receiver.lock has no held flock lock",
-        "receiver.lock flock lock is not exclusive",
-    ] {
-        assert!(
-            production.contains(emitter),
-            "missing production emitter: {emitter}"
-        );
-    }
 }

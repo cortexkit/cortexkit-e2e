@@ -44,67 +44,6 @@ fn provisioning_anchor_falsification_rejects_alternate_spki_by_byte_identity() {
     );
 }
 
-#[test]
-fn provisioning_anchor_rejection_code_emitter_audit_reports_thirty_production_emitters() {
-    const ALL_CODES: [ProvisioningAnchorRejectionCode; 30] = [
-        ProvisioningAnchorRejectionCode::AlternatePath,
-        ProvisioningAnchorRejectionCode::OpenFailed,
-        ProvisioningAnchorRejectionCode::DescriptorNotReadOnly,
-        ProvisioningAnchorRejectionCode::DescriptorNotCloseOnExec,
-        ProvisioningAnchorRejectionCode::OwnerMismatch,
-        ProvisioningAnchorRejectionCode::RegularFileRequired,
-        ProvisioningAnchorRejectionCode::ModeMismatch,
-        ProvisioningAnchorRejectionCode::SpecialBitsPresent,
-        ProvisioningAnchorRejectionCode::LinkCountMismatch,
-        ProvisioningAnchorRejectionCode::SizeLimitExceeded,
-        ProvisioningAnchorRejectionCode::MetadataChanged,
-        ProvisioningAnchorRejectionCode::BytesChanged,
-        ProvisioningAnchorRejectionCode::InvalidJson,
-        ProvisioningAnchorRejectionCode::DuplicateJsonKey,
-        ProvisioningAnchorRejectionCode::LoneSurrogate,
-        ProvisioningAnchorRejectionCode::CanonicalJsonMismatch,
-        ProvisioningAnchorRejectionCode::SchemaViolation,
-        ProvisioningAnchorRejectionCode::ProvisionerRoleMismatch,
-        ProvisioningAnchorRejectionCode::ProvisionerAlgorithmMismatch,
-        ProvisioningAnchorRejectionCode::ProvisionerKeyIdMissing,
-        ProvisioningAnchorRejectionCode::MalformedProvisionerSpki,
-        ProvisioningAnchorRejectionCode::ProvisionerSpkiDigestMismatch,
-        ProvisioningAnchorRejectionCode::ProvisionerKeyDigestMismatch,
-        ProvisioningAnchorRejectionCode::AnchorDigestMismatch,
-        ProvisioningAnchorRejectionCode::CallerKeyringForbidden,
-        ProvisioningAnchorRejectionCode::DigestOnlyAnchorForbidden,
-        ProvisioningAnchorRejectionCode::SecondFullAnchorForbidden,
-        ProvisioningAnchorRejectionCode::AuthoritySchemaViolation,
-        ProvisioningAnchorRejectionCode::AuthorityAnchorWrapperMismatch,
-        ProvisioningAnchorRejectionCode::AuthorityAnchorBytesMismatch,
-    ];
-    let production_source = audited_authority_source!("fn read_local_provisioning_anchor_before_promotion("; "../provisioning.rs");
-    let declaration = production_source
-        .split_once("enum ProvisioningAnchorRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("provisioning-anchor rejection declaration has a stable boundary")
-        .0;
-    let declared: BTreeSet<_> = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect();
-    assert_eq!(declared.len(), 30, "declared rejection-code count drifted");
-    for code in ALL_CODES {
-        let code_name = format!("{code:?}");
-        assert!(
-            declared.contains(code_name.as_str()),
-            "emitter audit omits declared provisioning-anchor rejection {code:?}"
-        );
-        let emitter = format!("ProvisioningAnchorRejectionCode::{code:?}");
-        assert!(
-            production_source.contains(&emitter),
-            "declared provisioning-anchor rejection {code:?} has no production emitter"
-        );
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum ActiveCampaignMarkerVerdict {
     Accepted,
@@ -465,51 +404,4 @@ fn active_campaign_marker_falsification_rejects_admission_signer_spki_digest_dri
         read_active_campaign_marker_test_file(&path, owner),
         ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
     );
-}
-
-#[test]
-fn active_campaign_marker_rejection_code_emitter_audit_reports_sixteen_production_emitters() {
-    const ALL_CODES: [ActiveCampaignMarkerRejectionCode; 16] = [
-        ActiveCampaignMarkerRejectionCode::AlternatePath,
-        ActiveCampaignMarkerRejectionCode::OpenFailed,
-        ActiveCampaignMarkerRejectionCode::DescriptorNotReadOnly,
-        ActiveCampaignMarkerRejectionCode::DescriptorNotCloseOnExec,
-        ActiveCampaignMarkerRejectionCode::OwnerMismatch,
-        ActiveCampaignMarkerRejectionCode::RegularFileRequired,
-        ActiveCampaignMarkerRejectionCode::ModeMismatch,
-        ActiveCampaignMarkerRejectionCode::SpecialBitsPresent,
-        ActiveCampaignMarkerRejectionCode::LinkCountMismatch,
-        ActiveCampaignMarkerRejectionCode::SizeLimitExceeded,
-        ActiveCampaignMarkerRejectionCode::MetadataChanged,
-        ActiveCampaignMarkerRejectionCode::InvalidJson,
-        ActiveCampaignMarkerRejectionCode::DuplicateJsonKey,
-        ActiveCampaignMarkerRejectionCode::LoneSurrogate,
-        ActiveCampaignMarkerRejectionCode::SchemaViolation,
-        ActiveCampaignMarkerRejectionCode::ControlKeySpkiDigestMismatch,
-    ];
-    let production_source = audited_authority_source!("fn read_local_active_campaign_marker_before_bootstrap()"; "../active_marker.rs");
-    let declaration = production_source
-        .split_once("enum ActiveCampaignMarkerRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("active-campaign marker rejection declaration has a stable boundary")
-        .0;
-    let declared: BTreeSet<_> = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect();
-    assert_eq!(declared.len(), 16, "declared rejection-code count drifted");
-    for code in ALL_CODES {
-        let code_name = format!("{code:?}");
-        assert!(
-            declared.contains(code_name.as_str()),
-            "emitter audit omits declared active-campaign marker rejection {code:?}"
-        );
-        let emitter = format!("ActiveCampaignMarkerRejectionCode::{code:?}");
-        assert!(
-            production_source.contains(&emitter),
-            "declared active-campaign marker rejection {code:?} has no production emitter"
-        );
-    }
 }

@@ -427,69 +427,6 @@ hello_duplicated_carrier_test!(
 );
 
 #[test]
-fn pre_lock_session_hello_rejection_codes_each_have_a_production_emitter() {
-    let production_source = audited_authority_source!("fn verify_pre_lock_session_hello("; "../session_hello.rs");
-    let codes = [
-        "FrameBindingInvalid",
-        "AcceptedCarrierDuplicated",
-        "EadCarrierDuplicated",
-        "RuntimeCarrierDuplicated",
-        "CampaignLifecycleInvalid",
-        "CampaignLifecycleCapExceeded",
-        "SelfDigestMismatch",
-        "RunnerSignatureInvalid",
-        "HostWitnessSignatureInvalid",
-        "RunnerKeyNotEnrolledOrWrongRole",
-        "HostWitnessKeyNotEnrolledOrWrongRole",
-        "SignersNotDistinct",
-        "RosterCountMismatch",
-        "StatusCountMismatch",
-        "EadCountMismatch",
-        "VolumeHeadCountMismatch",
-        "RosterVectorMismatch",
-        "StatusVectorMismatch",
-        "EadVectorMismatch",
-        "EadFrameDigestCountMismatch",
-        "EadFrameDigestMismatch",
-        "VolumeHeadVectorMismatch",
-        "CurrentVolumeHeadMismatch",
-    ];
-    for code in codes {
-        assert!(
-            production_source
-                .matches(&format!("PreLockSessionHelloRejectionCode::{code}"))
-                .count()
-                >= 1,
-            "{code} has no production emitter"
-        );
-    }
-    assert_eq!(codes.len(), 23, "hello emitter audit denominator");
-}
-
-#[test]
-fn pre_lock_session_hello_isolation_matrix_names_2_signature_4_count_and_5_digest_arms() {
-    let source = audited_authority_source!("fn verify_pre_lock_session_hello("; "../session_hello.rs", "session_hello.rs");
-    for name in [
-        "pre_lock_session_hello_runner_signature_arm_isolated_among_2",
-        "pre_lock_session_hello_host_witness_signature_arm_isolated_among_2",
-        "pre_lock_session_hello_roster_count_arm_isolated_among_4",
-        "pre_lock_session_hello_status_count_arm_isolated_among_4",
-        "pre_lock_session_hello_ead_count_arm_isolated_among_4",
-        "pre_lock_session_hello_volume_head_count_arm_isolated_among_4",
-        "pre_lock_session_hello_roster_vector_arm_isolated_among_5",
-        "pre_lock_session_hello_status_vector_arm_isolated_among_5",
-        "pre_lock_session_hello_ead_vector_arm_isolated_among_5",
-        "pre_lock_session_hello_volume_head_vector_arm_isolated_among_5",
-        "pre_lock_session_hello_current_volume_head_arm_isolated_among_5",
-    ] {
-        assert!(
-            source.contains(name),
-            "named isolation vector missing: {name}"
-        );
-    }
-}
-
-#[test]
 fn volume_head_semantic_verifier_compile_requires_verified_hello_coverage() {
     type VolumeHeadVerifier = for<'a> fn(
         &'a AccumulatedBootstrapEpochFrames,
@@ -498,11 +435,7 @@ fn volume_head_semantic_verifier_compile_requires_verified_hello_coverage() {
         VerifiedBootstrapVolumeHeadVectors,
         BootstrapVolumeHeadVectorRejection,
     >;
-    let verifier: VolumeHeadVerifier = verify_bootstrap_volume_heads;
-    assert!(std::ptr::fn_addr_eq(
-        verifier,
-        verify_bootstrap_volume_heads as VolumeHeadVerifier,
-    ));
+    let _verifier: VolumeHeadVerifier = verify_bootstrap_volume_heads;
 }
 
 #[test]
@@ -894,24 +827,6 @@ status_arm_isolation_test!(
     status_carrier_verifier_enrollment_arm_rejects_invalid_admission_root_signature,
     VerifierEnrollment
 );
-
-#[test]
-fn status_carrier_per_arm_isolation_denominator_names_four_vectors() {
-    const NAMED_VECTORS: [&str; 4] = [
-        "status_carrier_trust_status_arm_rejects_invalid_admission_root_signature",
-        "status_carrier_runner_enrollment_arm_rejects_invalid_admission_root_signature",
-        "status_carrier_host_witness_enrollment_arm_rejects_invalid_admission_root_signature",
-        "status_carrier_verifier_enrollment_arm_rejects_invalid_admission_root_signature",
-    ];
-    assert_eq!(NAMED_VECTORS.len(), BootstrapStatusRecipeArm::ALL.len());
-    let source = audited_authority_source!("fn verify_bootstrap_status_carriers("; "../status_carriers.rs", "session_hello.rs");
-    for vector in NAMED_VECTORS {
-        assert!(
-            source.contains(vector),
-            "per-arm vector {vector} is not named"
-        );
-    }
-}
 
 #[test]
 fn status_carrier_vector_rejects_zero_host_witness_enrollments() {

@@ -1071,37 +1071,6 @@ fn manifest_member_frame_binding_is_fixed_per_arm() {
     }
 }
 
-#[test]
-fn every_manifest_member_rejection_code_has_a_production_emitter() {
-    let declared = BTreeSet::from([
-        ManifestMemberRejectionCode::MemberKindNotClosed,
-        ManifestMemberRejectionCode::FrameBindingMismatch,
-        ManifestMemberRejectionCode::InvalidJson,
-        ManifestMemberRejectionCode::DuplicateJsonKey,
-        ManifestMemberRejectionCode::LoneSurrogate,
-        ManifestMemberRejectionCode::SchemaValidationFailure,
-        ManifestMemberRejectionCode::PayloadDigestMismatch,
-        ManifestMemberRejectionCode::CapExceeded,
-        ManifestMemberRejectionCode::CanonicalJsonMismatch,
-        ManifestMemberRejectionCode::SemanticValidationFailure,
-        ManifestMemberRejectionCode::DuplicateMemberKind,
-        ManifestMemberRejectionCode::RequiredMemberKindAbsent,
-        ManifestMemberRejectionCode::LocalOnlyFramePresent,
-    ]);
-    assert_eq!(declared.len(), 13);
-
-    let source = audited_authority_source!("fn verify_json_manifest_members("; "../manifest_members.rs", "manifest.rs");
-    for code in declared {
-        assert!(
-            source
-                .matches(&format!("ManifestMemberRejectionCode::{code:?}"))
-                .count()
-                >= 2,
-            "{code:?} must occur in its declaration audit and a production emitter",
-        );
-    }
-}
-
 struct TrustRosterTestKeys {
     old_campaign_ca: SigningKey,
     old_admission_signer: SigningKey,

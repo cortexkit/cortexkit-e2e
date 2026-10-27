@@ -417,60 +417,6 @@ fn bootstrap_exchange_response_cap_constants_keep_their_derived_boundaries() {
 }
 
 #[test]
-fn sidecar_bootstrap_exchange_rejection_code_emitter_audit_is_complete() {
-    use sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode as Code;
-    const ALL_CODES: [Code; 25] = [
-        Code::EntropyShort,
-        Code::EntropyInterrupted,
-        Code::EntropyFailed,
-        Code::EntropyAllZero,
-        Code::ClockUnavailable,
-        Code::ObservationUnavailable,
-        Code::ObservationLimitExceeded,
-        Code::ObservationSchemaViolation,
-        Code::GeneratedChallengeLimitExceeded,
-        Code::OutboundChallengeLimitExceeded,
-        Code::V1ProtocolRejected,
-        Code::InvalidChallengeFrame,
-        Code::ChallengeExpired,
-        Code::AcceptanceResponseLimitExceeded,
-        Code::RefusalResponseLimitExceeded,
-        Code::ResponseChallengeMismatch,
-        Code::ResponseObservationMismatch,
-        Code::ResponseTimeMismatch,
-        Code::RunnerLedgerRejected,
-        Code::AdmissionStreamRejected,
-        Code::CarrierShapeRejected,
-        Code::CarrierResolutionRejected,
-        Code::CarrierNotLatest,
-        Code::PostAppendCarrierRejected,
-        Code::AcceptanceArtifactsRejected,
-    ];
-    let production_source = include_str!("../sidecar_bootstrap_exchange.rs");
-    let declaration = production_source
-        .split_once("pub(super) enum SidecarBootstrapExchangeRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("exchange rejection declaration boundary")
-        .0;
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(declared.len(), ALL_CODES.len());
-    for code in ALL_CODES {
-        let name = format!("{code:?}");
-        assert!(declared.contains(name.as_str()), "audit omits {code:?}");
-        assert!(
-            production_source
-                .contains(&format!("SidecarBootstrapExchangeRejectionCode::{code:?}")),
-            "declared exchange rejection {code:?} has no production emitter",
-        );
-    }
-}
-
-#[test]
 fn bootstrap_exchange_rejects_expired_response() {
     let fixture = acceptance_artifacts_test_acceptance_fixture("bootstrap-exchange-expired");
     let challenge_value =
@@ -577,59 +523,30 @@ fn bootstrap_exchange_rejects_response_with_other_sidecar_observation() {
 }
 
 #[test]
-fn bootstrap_exchange_session_acceptance_post_append_carrier_mismatch_fails_before_projection()
-{
-    let expected = b"{\"accepted\":true}\n";
-    let mut carrier = json!({
-        "schemaVersion": "chaos.canonical-bytes/v2",
-        "schemaId": "chaos.runner-durable-record/v2",
-        "encoding": "CanonicalJson",
-        "bytesBase64": BASE64.encode(expected),
-        "byteLength": expected.len(),
-        "sha256": digest(expected),
-    });
-    let wrong = b"{\"accepted\":false}\n";
-    carrier["bytesBase64"] = Value::String(BASE64.encode(wrong));
-    carrier["byteLength"] = Value::from(wrong.len());
-    carrier["sha256"] = Value::String(digest(wrong));
-    assert_eq!(
-        sidecar_bootstrap_exchange::verify_post_append_carrier(
-            &carrier,
-            "chaos.runner-durable-record/v2",
-            expected,
-        )
-        .expect_err("acceptance append evidence must match replay")
-        .code,
-        sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
-    );
-}
-
-#[test]
-fn bootstrap_exchange_session_refusal_post_append_carrier_mismatch_fails_before_terminal_result()
- {
-    let expected = b"{\"refused\":true}\n";
-    let mut carrier = json!({
-        "schemaVersion": "chaos.canonical-bytes/v2",
-        "schemaId": "chaos.runner-durable-record/v2",
-        "encoding": "CanonicalJson",
-        "bytesBase64": BASE64.encode(expected),
-        "byteLength": expected.len(),
-        "sha256": digest(expected),
-    });
-    let wrong = b"{\"refused\":false}\n";
-    carrier["bytesBase64"] = Value::String(BASE64.encode(wrong));
-    carrier["byteLength"] = Value::from(wrong.len());
-    carrier["sha256"] = Value::String(digest(wrong));
-    assert_eq!(
-        sidecar_bootstrap_exchange::verify_post_append_carrier(
-            &carrier,
-            "chaos.runner-durable-record/v2",
-            expected,
-        )
-        .expect_err("refusal append evidence must match before closure")
-        .code,
-        sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
-    );
+fn bootstrap_exchange_post_append_carrier_mismatch_rejects_acceptance_and_refusal() {
+    for (expected, wrong) in [
+        (&b"{\"accepted\":true}\n"[..], &b"{\"accepted\":false}\n"[..]),
+        (&b"{\"refused\":true}\n"[..], &b"{\"refused\":false}\n"[..]),
+    ] {
+        let carrier = json!({
+            "schemaVersion": "chaos.canonical-bytes/v2",
+            "schemaId": "chaos.runner-durable-record/v2",
+            "encoding": "CanonicalJson",
+            "bytesBase64": BASE64.encode(wrong),
+            "byteLength": wrong.len(),
+            "sha256": digest(wrong),
+        });
+        assert_eq!(
+            sidecar_bootstrap_exchange::verify_post_append_carrier(
+                &carrier,
+                "chaos.runner-durable-record/v2",
+                expected,
+            )
+            .expect_err("append evidence must match replay")
+            .code,
+            sidecar_bootstrap_exchange::SidecarBootstrapExchangeRejectionCode::PostAppendCarrierRejected,
+        );
+    }
 }
 
 #[test]

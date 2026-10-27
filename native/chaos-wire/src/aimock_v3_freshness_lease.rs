@@ -136,14 +136,9 @@ mod tests {
 
     #[test]
     fn corpus_delivery_returns_exact_freshness_lease_token() {
-        assert_token(&delivery_from("real-signature-freshness-lease-delivery"));
-    }
-
-    #[test]
-    fn corpus_admitted_payload_returns_exact_freshness_lease_token() {
         let [delivery, admitted] = deliveries();
         assert_eq!(delivery, admitted);
-        assert_token(&admitted);
+        assert_token(&delivery);
     }
 
     #[test]

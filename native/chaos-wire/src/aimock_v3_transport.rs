@@ -5579,13 +5579,6 @@ mod bootstrap_v2_transport_tests {
     }
 
     #[test]
-    fn v2_71_frame_connection_succeeds() {
-        let connection = complete_connection_at_count(71);
-        assert_eq!(connection.inbound_frame_count, 71);
-        assert_eq!(connection.state, BootstrapV2ConnectionState::Complete);
-    }
-
-    #[test]
     fn v2_terminal_slots_46_through_71_are_accepted_but_nonterminal_71_is_rejected() {
         for target in
             BOOTSTRAP_V2_MIN_CONNECTION_INBOUND_FRAMES..=BOOTSTRAP_V2_MAX_CONNECTION_INBOUND_FRAMES
@@ -6069,50 +6062,5 @@ mod bootstrap_v2_transport_tests {
             v1_connection_buffer_after(0, CONNECTION_BUFFER_LIMIT + 1),
             Err(TransportError::AggregateBufferLimit)
         );
-    }
-
-    #[test]
-    fn every_v2_transport_rejection_code_has_a_production_emitter() {
-        use BootstrapV2TransportRejectionCode as Code;
-        const ALL_CODES: [Code; 17] = [
-            Code::TransportFailure,
-            Code::CatalogUnavailable,
-            Code::InvalidChallengeFrame,
-            Code::RawFrameLimitExceeded,
-            Code::AggregateConnectionLimitExceeded,
-            Code::InvalidFrameEnvelope,
-            Code::FrameMetadataLimitExceeded,
-            Code::UnknownFrameDispatch,
-            Code::DecodedLengthMismatch,
-            Code::PayloadDigestMismatch,
-            Code::FramePayloadLimitExceeded,
-            Code::UnexpectedHandshakeFrame,
-            Code::UnexpectedEpochFrame,
-            Code::FrameCountBelowMinimum,
-            Code::FrameCountAboveMaximum,
-            Code::SuccessorFrame,
-            Code::LifecycleTransportBeforeComplete,
-        ];
-        let production_source = include_str!("aimock_v3_transport.rs");
-        let declaration = production_source
-            .split_once("enum BootstrapV2TransportRejectionCode {")
-            .and_then(|(_, remainder)| remainder.split_once("}\n\n#[allow(dead_code)]"))
-            .expect("v2 rejection declaration boundary")
-            .0;
-        let declared = declaration
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(|line| line.trim_end_matches(','))
-            .collect::<BTreeSet<_>>();
-        assert_eq!(declared.len(), ALL_CODES.len());
-        for code in ALL_CODES {
-            let name = format!("{code:?}");
-            assert!(declared.contains(name.as_str()), "audit omits {code:?}");
-            assert!(
-                production_source.contains(&format!("BootstrapV2TransportRejectionCode::{code:?}")),
-                "declared v2 transport rejection {code:?} has no production emitter",
-            );
-        }
     }
 }

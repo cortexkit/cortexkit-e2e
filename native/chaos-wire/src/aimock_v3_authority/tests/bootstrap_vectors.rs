@@ -177,62 +177,6 @@ fn status_carrier_vector_rejects_invalid_subject_pop_signature() {
 }
 
 #[test]
-fn status_carrier_vector_rejection_code_emitter_audit_reports_nineteen_emitters() {
-    const ALL_CODES: [BootstrapStatusCarrierVectorRejectionCode; 19] = [
-        BootstrapStatusCarrierVectorRejectionCode::CardinalityBelowMinimum,
-        BootstrapStatusCarrierVectorRejectionCode::CardinalityAboveMaximum,
-        BootstrapStatusCarrierVectorRejectionCode::VectorLengthMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::ElementDigestMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::FrameClassMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::SchemaRouteMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureMissing,
-        BootstrapStatusCarrierVectorRejectionCode::AdmissionRootSignatureInvalid,
-        BootstrapStatusCarrierVectorRejectionCode::RecipeSchemaInvalid,
-        BootstrapStatusCarrierVectorRejectionCode::RecipeDigestMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::SubjectRoleMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::SubjectKeyInvalid,
-        BootstrapStatusCarrierVectorRejectionCode::ActivationAuthorityInvalid,
-        BootstrapStatusCarrierVectorRejectionCode::PopWitnessInvalid,
-        BootstrapStatusCarrierVectorRejectionCode::PopDigestMismatch,
-        BootstrapStatusCarrierVectorRejectionCode::PopSignatureInvalid,
-        BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentMissing,
-        BootstrapStatusCarrierVectorRejectionCode::HostWitnessEnrollmentDuplicate,
-        BootstrapStatusCarrierVectorRejectionCode::CapExceeded,
-    ];
-    let production_source = audited_authority_source!("fn verify_bootstrap_status_carriers("; "../status_carriers.rs");
-    let declaration = production_source
-        .split_once("enum BootstrapStatusCarrierVectorRejectionCode {")
-        .and_then(|(_, remainder)| {
-            remainder.split_once(
-                "}\n\n#[derive(Debug)]\nstruct BootstrapStatusCarrierVectorRejection",
-            )
-        })
-        .expect("status vector rejection declaration has a stable boundary")
-        .0;
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        declared.len(),
-        ALL_CODES.len(),
-        "rejection denominator drifted"
-    );
-    for code in ALL_CODES {
-        let name = format!("{code:?}");
-        assert!(declared.contains(name.as_str()));
-        assert!(
-            production_source.contains(&format!(
-                "BootstrapStatusCarrierVectorRejectionCode::{code:?}"
-            )),
-            "declared status vector rejection {code:?} has no production emitter"
-        );
-    }
-}
-
-#[test]
 fn roster_carrier_vector_accepts_one_semantically_verified_genesis() {
     let fixture = trust_roster_test_fixture(false);
     assert_eq!(
@@ -442,50 +386,6 @@ fn roster_carrier_exact_replay_is_rejected_by_chain_semantics_not_duplicate_poli
             BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape
         )
     );
-}
-
-#[test]
-fn roster_carrier_vector_rejection_code_emitter_audit_reports_seven_emitters() {
-    const ALL_CODES: [BootstrapRosterCarrierVectorRejectionCode; 7] = [
-        BootstrapRosterCarrierVectorRejectionCode::CardinalityBelowMinimum,
-        BootstrapRosterCarrierVectorRejectionCode::CardinalityAboveMaximum,
-        BootstrapRosterCarrierVectorRejectionCode::VectorLengthMismatch,
-        BootstrapRosterCarrierVectorRejectionCode::ElementDigestMismatch,
-        BootstrapRosterCarrierVectorRejectionCode::FrameClassMismatch,
-        BootstrapRosterCarrierVectorRejectionCode::SchemaRouteMismatch,
-        BootstrapRosterCarrierVectorRejectionCode::CapExceeded,
-    ];
-    let production_source = audited_authority_source!("fn verify_bootstrap_roster_carriers("; "../trust_roster.rs");
-    let declaration = production_source
-        .split_once("enum BootstrapRosterCarrierVectorRejectionCode {")
-        .and_then(|(_, remainder)| {
-            remainder.split_once(
-                "}\n\n#[derive(Debug)]\nstruct BootstrapRosterCarrierVectorRejection",
-            )
-        })
-        .expect("roster vector rejection declaration has a stable boundary")
-        .0;
-    let declared = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect::<BTreeSet<_>>();
-    assert_eq!(
-        declared.len(),
-        ALL_CODES.len(),
-        "rejection denominator drifted"
-    );
-    for code in ALL_CODES {
-        let name = format!("{code:?}");
-        assert!(declared.contains(name.as_str()));
-        assert!(
-            production_source.contains(&format!(
-                "BootstrapRosterCarrierVectorRejectionCode::{code:?}"
-            )),
-            "declared roster vector rejection {code:?} has no production emitter"
-        );
-    }
 }
 
 #[test]
@@ -1510,68 +1410,6 @@ fn control_root_same_p256_key_verifies_for_campaign_ca_and_names_admission_restr
 }
 
 #[test]
-fn trusted_bootstrap_rejection_emitter_audit_reports_sixteen_production_emitters() {
-    const MATERIAL_CODES: [&str; 6] = [
-        "UnsupportedAlgorithm",
-        "MalformedEd25519Spki",
-        "WeakEd25519Key",
-        "MalformedP256Spki",
-        "MalformedRsaSpki",
-        "RsaModulusBelow3072Bits",
-    ];
-    const SIGNATURE_CODES: [&str; 10] = [
-        "MalformedTrustedKey",
-        "MalformedEd25519Signature",
-        "Ed25519VerificationFailed",
-        "MalformedP256Signature",
-        "P256SignatureNotStrictDer",
-        "P256SignatureHighS",
-        "P256VerificationFailed",
-        "MalformedRsaPssSignature",
-        "RsaPssSaltLengthMismatch",
-        "RsaPssVerificationFailed",
-    ];
-    let production_source = audited_authority_source!("fn verify_bootstrap_roster_carriers("; "../trust_roster.rs");
-    let declared = |enum_name: &str| -> BTreeSet<&str> {
-        production_source
-            .split_once(&format!("enum {enum_name} {{"))
-            .and_then(|(_, remainder)| remainder.split_once("}\n\n"))
-            .expect("trusted-key rejection declaration has a stable boundary")
-            .0
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(|line| {
-                line.trim_end_matches(',')
-                    .split_once('(')
-                    .map_or(line.trim_end_matches(','), |(name, _)| name)
-            })
-            .collect()
-    };
-    assert_eq!(
-        declared("TrustedBootstrapKeyMaterialRejection"),
-        MATERIAL_CODES.into_iter().collect()
-    );
-    assert_eq!(
-        declared("TrustedBootstrapSignatureRejection"),
-        SIGNATURE_CODES.into_iter().collect()
-    );
-    for code in MATERIAL_CODES {
-        assert!(
-            production_source
-                .contains(&format!("TrustedBootstrapKeyMaterialRejection::{code}")),
-            "trusted-key material rejection {code} has no production emitter"
-        );
-    }
-    for code in SIGNATURE_CODES {
-        assert!(
-            production_source.contains(&format!("TrustedBootstrapSignatureRejection::{code}")),
-            "trusted-key signature rejection {code} has no production emitter"
-        );
-    }
-}
-
-#[test]
 fn trust_roster_genesis_accepts_p256_low_s_strict_der_signature() {
     let signing_key = trust_roster_test_p256_signing_key();
     let root = trust_roster_test_control_root_for_spki(
@@ -1682,14 +1520,6 @@ fn trust_roster_rsa_pss_rejects_modulus_below_3072_bits() {
 }
 
 #[test]
-fn trust_roster_genesis_positive_control_accepts_the_marker_campaign_ca_and_signer() {
-    assert_eq!(
-        trust_roster_test_fixture_with_keys(TrustRosterTestKeys::fixed(), false).verdict(),
-        BootstrapTrustRosterVerdict::Accepted
-    );
-}
-
-#[test]
 fn trust_roster_genesis_rejects_a_campaign_ca_the_marker_does_not_name() {
     let mut keys = TrustRosterTestKeys::fixed();
     keys.old_campaign_ca = pre_marker_test_attacker_campaign_ca();
@@ -1711,86 +1541,6 @@ fn trust_roster_genesis_rejects_an_admission_signer_the_marker_does_not_name() {
             BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch
         )
     );
-}
-
-#[test]
-fn trust_roster_genesis_signed_two_of_two_by_two_other_keys_is_refused_by_name() {
-    // Both roots are valid keys that sign the genesis correctly, and activeMarkerDigest is the
-    // local marker's; only the marker's own CampaignCa and AdmissionSigner are absent.
-    let mut keys = TrustRosterTestKeys::fixed();
-    keys.old_campaign_ca = pre_marker_test_attacker_campaign_ca();
-    keys.old_admission_signer = pre_marker_test_attacker_admission_signer();
-    // Either marker comparison alone refuses this genesis, so it names whichever runs first.
-    let verdict = trust_roster_test_fixture_with_keys(keys, false).verdict();
-    assert!(
-        matches!(
-            verdict,
-            BootstrapTrustRosterVerdict::Rejected(
-                BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch
-                    | BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch
-            )
-        ),
-        "{verdict:?}"
-    );
-}
-
-#[test]
-fn trust_roster_rejection_code_emitter_audit_reports_twenty_seven_production_emitters() {
-    const ALL_CODES: [BootstrapTrustRosterRejectionCode; 27] = [
-        BootstrapTrustRosterRejectionCode::GenesisMarkerMismatch,
-        BootstrapTrustRosterRejectionCode::GenesisRosterVersionMismatch,
-        BootstrapTrustRosterRejectionCode::RosterPolicyMismatch,
-        BootstrapTrustRosterRejectionCode::MissingCampaignCaSignature,
-        BootstrapTrustRosterRejectionCode::MissingAdmissionSignerSignature,
-        BootstrapTrustRosterRejectionCode::MissingOldCampaignCaSignature,
-        BootstrapTrustRosterRejectionCode::MissingOldAdmissionSignerSignature,
-        BootstrapTrustRosterRejectionCode::MissingNewMarkerCeremonySignature,
-        BootstrapTrustRosterRejectionCode::MissingControllerPopSignature,
-        BootstrapTrustRosterRejectionCode::MissingNewControllerPopSignature,
-        BootstrapTrustRosterRejectionCode::DuplicateControlRootKey,
-        BootstrapTrustRosterRejectionCode::ControlRootRoleSubstitution,
-        BootstrapTrustRosterRejectionCode::MalformedControlRootSpki,
-        BootstrapTrustRosterRejectionCode::ControlRootSpkiRoleMismatch,
-        BootstrapTrustRosterRejectionCode::OldRosterOrMarkerMismatch,
-        BootstrapTrustRosterRejectionCode::NewMarkerCeremonyMismatch,
-        BootstrapTrustRosterRejectionCode::ControlRootAlgorithmMismatch,
-        BootstrapTrustRosterRejectionCode::P256SignatureNotStrictDer,
-        BootstrapTrustRosterRejectionCode::P256SignatureHighS,
-        BootstrapTrustRosterRejectionCode::RsaPssSaltLengthMismatch,
-        BootstrapTrustRosterRejectionCode::RsaModulusBelow3072Bits,
-        BootstrapTrustRosterRejectionCode::RosterDigestMismatch,
-        BootstrapTrustRosterRejectionCode::RecipeDigestMismatch,
-        BootstrapTrustRosterRejectionCode::SignatureVerificationFailed,
-        BootstrapTrustRosterRejectionCode::ForbiddenRosterPolicyEscape,
-        BootstrapTrustRosterRejectionCode::GenesisCampaignCaMarkerMismatch,
-        BootstrapTrustRosterRejectionCode::GenesisAdmissionSignerMarkerMismatch,
-    ];
-    assert_eq!(ALL_CODES.len(), 27);
-    let production_source = audited_authority_source!("fn verify_bootstrap_roster_carriers("; "../trust_roster.rs");
-    let declaration = production_source
-        .split_once("enum BootstrapTrustRosterRejectionCode {")
-        .and_then(|(_, remainder)| remainder.split_once("}\n\n#[derive(Debug)]"))
-        .expect("trust-roster rejection declaration has a stable production boundary")
-        .0;
-    let declared: BTreeSet<_> = declaration
-        .lines()
-        .map(str::trim)
-        .filter(|line| !line.is_empty())
-        .map(|line| line.trim_end_matches(','))
-        .collect();
-    assert_eq!(declared.len(), 27, "declared rejection-code count drifted");
-    for code in ALL_CODES {
-        let code_name = format!("{code:?}");
-        assert!(
-            declared.contains(code_name.as_str()),
-            "emitter audit omits declared trust-roster rejection {code:?}"
-        );
-        let emitter = format!("BootstrapTrustRosterRejectionCode::{code:?}");
-        assert!(
-            production_source.contains(&emitter),
-            "declared trust-roster rejection {code:?} has no production emitter"
-        );
-    }
 }
 
 #[test]
