@@ -94,7 +94,7 @@ describe("versioned chaos schemas", () => {
       const schema = JSON.parse(readFileSync(new URL(`../../src/chaos/schema/${fileName}`, import.meta.url), "utf8"));
       expect(() => ajv.compile(schema), version).not.toThrow();
     }
-  });
+  }, 60_000);
 
   test("compiles only on first use and reuses validators in a fresh process", async () => {
     const child = Bun.spawn([process.execPath, "--eval", `

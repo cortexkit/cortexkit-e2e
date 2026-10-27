@@ -4,18 +4,19 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { aftBin, binExists, subcCoreBin } from "../src/bin.js";
+import { aftBin, subcCoreBin } from "../src/bin.js";
 import { killRigProcesses, processIsAlive, processStartTime, reapOrphanedRigs, Rig, type RigOwnerRecord } from "../src/rig.js";
+import { requiredBinsAvailable } from "./helpers/required-bins.js";
 import { announceSignallingSkip, SIGNALLING_SUITES_ALLOWED } from "./helpers/signalling-suites.js";
 
 const SUBC_CORE = subcCoreBin();
 const AFT = aftBin();
-const available = binExists(SUBC_CORE) && binExists(AFT);
+const available = requiredBinsAvailable(
+  "rig orphan reaper",
+  [["ck-subc", SUBC_CORE], ["AFT", AFT]],
+  "Build the subc and AFT sibling binaries before running the signalling suites.",
+);
 const OWNER_FIXTURE = join(import.meta.dir, "fixtures", "orphan-rig-owner.ts");
-
-if (!available && process.env.CKE2E_REQUIRE_BINS === "1") {
-  throw new Error(`rig orphan reaper test requires ck-subc (${SUBC_CORE}) and AFT (${AFT})`);
-}
 
 function processExists(pid: number): boolean {
   try {

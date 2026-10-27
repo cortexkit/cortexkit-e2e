@@ -353,7 +353,10 @@ test("the foundation job runs cargo test over every test population", () => {
   // Deliberately --workspace and NOT --all-targets. See the comment on
   // rustFoundationCommands: --all-targets silently excludes doc-tests, of which
   // this workspace has 4.
-  expect(cargoTest).toMatchObject({ run: "cargo test --locked --workspace --profile full-suite" });
+  expect(cargoTest).toMatchObject({ run:
+    "cargo test --locked --workspace --profile full-suite\n" +
+    "cargo test --locked -p chaos-wire --features aimock-v3-transport-test-helper --test aimock_v3_transport\n",
+  });
   const clippy = steps.find((step) => step.name === "Lint Rust wire crate");
   expect(clippy).toMatchObject({ run: "cargo clippy --locked --workspace --all-targets -- -D warnings" });
 });
@@ -968,7 +971,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(sharedRunnerSource).toContain('stdin: "inherit"');
   expect(sharedRunnerSource).toContain('stdout: "inherit"');
   expect(sharedRunnerSource).toContain('stderr: "inherit"');
-  expect(sharedRunnerSource).toContain("env: process.env");
+  expect(sharedRunnerSource).toContain("...process.env");
   expect(sharedRunnerSource).toContain("await runOneFile(file)");
   expect(sharedRunnerSource).not.toContain("--timeout");
 
@@ -1030,7 +1033,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(injectionGuardTest).toContain('describe.if(process.platform === "linux")');
 });
 
-// The foundation tsconfig is an explicit file list, and the root tsconfig that covers
+// The foundation tsconfig has narrower includes than the root tsconfig that covers
 // scripts/ wholesale only runs in the cross-module job -- which needs ten sibling checkouts
 // and is not dispatched for foundation-only work. So a probe absent from this list is
 // typechecked by NOTHING that a foundation merge runs, and two shipped with type errors

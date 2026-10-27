@@ -57,6 +57,7 @@ async function main(): Promise<void> {
   if (process.argv.slice(2).length !== 0) throw new Error("The foundation runner does not accept command-line arguments");
   validateInventory();
   validateInventoryCoversDirectory();
+  // The shared runner requires binaries and Docker while CI is off.
   await runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test");
 }
 

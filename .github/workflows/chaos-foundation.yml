@@ -131,7 +131,9 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
 
       - name: Test Rust wire crate
-        run: cargo test --locked --workspace --profile full-suite
+        run: |
+          cargo test --locked --workspace --profile full-suite
+          cargo test --locked -p chaos-wire --features aimock-v3-transport-test-helper --test aimock_v3_transport
 
       # Runs here rather than inside the Bun gate because the probe shells to `cargo check`, and
       # a cold check can't finish inside a Bun per-test budget. As a workflow step it has no such

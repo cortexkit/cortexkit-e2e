@@ -4,17 +4,18 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { aftBin, binExists, subcCoreBin } from "../src/bin.js";
+import { aftBin, subcCoreBin } from "../src/bin.js";
 import { killRigProcesses, Rig } from "../src/rig.js";
+import { requiredBinsAvailable } from "./helpers/required-bins.js";
 import { announceSignallingSkip, SIGNALLING_SUITES_ALLOWED } from "./helpers/signalling-suites.js";
 
 const SUBC_CORE = subcCoreBin();
 const AFT = aftBin();
-const available = binExists(SUBC_CORE) && binExists(AFT);
-
-if (!available && process.env.CKE2E_REQUIRE_BINS === "1") {
-  throw new Error(`rig teardown test requires ck-subc (${SUBC_CORE}) and AFT (${AFT})`);
-}
+const available = requiredBinsAvailable(
+  "rig teardown",
+  [["ck-subc", SUBC_CORE], ["AFT", AFT]],
+  "Build the subc and AFT sibling binaries before running the signalling suites.",
+);
 
 function processExists(pid: number): boolean {
   try {

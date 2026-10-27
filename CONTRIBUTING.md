@@ -1,7 +1,8 @@
 # Contributing
 
-This repository lands changes by direct push to `master`, and a push to `master` runs every gate
-below. A change is ready to push when it passes them locally.
+This repository lands changes by direct push to `master`. CI is currently disabled, so the
+canonical runners below are the gates; a change is ready to push when its checks pass locally
+or on the Linux build server.
 
 ## 1. Gates
 
@@ -21,8 +22,12 @@ cargo test -p chaos-wire
 | The bootstrap-v2 normative set, a generator input, or a lockfile (section 2.1) | `bun scripts/verify-chaos-aimock-bootstrap-v2-normative-inputs.ts` and `bun scripts/generate-chaos-aimock-bootstrap-v2-schemas.ts --check` |
 | `src/`, `tests/` outside `tests/chaos/`, or the harness | the cross-module suite: `CKE2E_REQUIRE_BINS=1 bun run test` (needs the sibling binaries; see [docs/cross-module-suite.md](docs/cross-module-suite.md)) |
 
-`bun run test:chaos:foundation` runs the whole foundation gate in one command: the foundation Bun
-suite and every cargo step CI runs.
+`bun run test:chaos:foundation` runs the foundation Bun suite and the main cargo checks. Also run
+the feature-gated transport security tests as part of the foundation gate:
+
+```sh
+cargo test --locked -p chaos-wire --features aimock-v3-transport-test-helper --test aimock_v3_transport
+```
 
 A worker agent working on one task runs less than this; see section 2.4. The full set above runs
 once per batch of merged work.
@@ -42,9 +47,26 @@ cargo metadata --locked --format-version 1 > /dev/null
 cargo fmt --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --profile full-suite
+cargo test --locked -p chaos-wire --features aimock-v3-transport-test-helper --test aimock_v3_transport
 bun scripts/probes/verify-authority-reachability-baseline.ts
 cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test-threads=1   # Linux, as root: these tests switch user IDs
 ```
+
+The 51 ignored root-only listener tests need the compiled Bun listener and privileged fixed
+paths. Run the following **on the Linux build server** (`runon: "linux,4c"`), from the checkout,
+when explicitly scheduling that gate; ordinary filtered worker checks do not run it:
+
+```sh
+umask 077
+sudo install -d -m 0755 /etc/cortexkit /run/cortexkit
+sudo env "PATH=$PATH" bun build --compile --target=bun-linux-x64 \
+  src/chaos/aimock/production/listener/main.ts --outfile /usr/local/bin/chaos-aimock-listener
+sudo env "PATH=$PATH" "CARGO_HOME=${CARGO_HOME:-$HOME/.cargo}" "RUSTUP_HOME=${RUSTUP_HOME:-$HOME/.rustup}" \
+  cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test-threads=1
+```
+
+The unfiltered ignored-test command also includes the secure socket/probe tests that switch
+user IDs. They share the listener harness's root requirement and must run serially.
 
 **E2E** (`.github/workflows/e2e.yml`; on push to `master`, pull requests and nightly). It checks out
 every sibling at its default branch, builds them with `--locked`, then runs:

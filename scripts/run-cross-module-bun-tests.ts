@@ -59,6 +59,7 @@ async function main(): Promise<void> {
   const { files } = partitionDiscovered(all);
   if (files.length === 0) throw new Error("Cross-module runner discovered no test files");
   assertNoUndiscoverableSuites(all, files);
+  // The shared runner requires binaries and Docker while CI is off.
   await runBunTestFilesInSeparateProcesses(files, "Cross-module Bun test");
 }
 

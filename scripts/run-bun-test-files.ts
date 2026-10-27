@@ -42,7 +42,14 @@ export async function reconcileActiveChild(): Promise<void> {
 async function runOneFile(file: string): Promise<number> {
   if (interruptedSignal !== undefined) throw new Error(`Test runner interrupted by ${interruptedSignal}`);
   const child = Bun.spawn([process.execPath, "test", "--max-concurrency", "1", file], {
-    env: process.env,
+    // CI is disabled, so the canonical runners are the gate: missing prerequisites must
+    // fail rather than silently omit suites. Explicit caller values still take precedence.
+    // Both gates also run on macOS; only the Linux workflow requires Linux-specific tests.
+    env: {
+      CKE2E_REQUIRE_BINS: "1",
+      CKE2E_REQUIRE_DOCKER: "1",
+      ...process.env,
+    },
     stdin: "inherit",
     stdout: "inherit",
     stderr: "inherit",

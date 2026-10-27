@@ -94,6 +94,39 @@ test("a run of only passing files resolves", async () => {
   expect(existsSync(marker), "the passing file did not actually execute").toBe(true);
 });
 
+test("canonical runner children require prerequisites by default and preserve caller overrides", async () => {
+  const root = fixtureRoot();
+  const keys = ["CKE2E_REQUIRE_BINS", "CKE2E_REQUIRE_DOCKER", "CKE2E_CHAOS_FOUNDATION_LINUX"] as const;
+  const previous = keys.map((key) => process.env[key]);
+  const child = join(root, "environment.test.ts");
+  try {
+    for (const key of keys) delete process.env[key];
+    writeFileSync(child, `import { test, expect } from "bun:test";
+      test("required defaults", () => {
+        expect(process.env.CKE2E_REQUIRE_BINS).toBe("1");
+        expect(process.env.CKE2E_REQUIRE_DOCKER).toBe("1");
+        expect(process.env.CKE2E_CHAOS_FOUNDATION_LINUX).toBeUndefined();
+      });`);
+    await runBunTestFilesInSeparateProcesses([child], "defaults");
+    process.env.CKE2E_REQUIRE_BINS = "";
+    process.env.CKE2E_REQUIRE_DOCKER = "0";
+    process.env.CKE2E_CHAOS_FOUNDATION_LINUX = "optional";
+    writeFileSync(child, `import { test, expect } from "bun:test";
+      test("caller overrides", () => {
+        expect(process.env.CKE2E_REQUIRE_BINS).toBe("");
+        expect(process.env.CKE2E_REQUIRE_DOCKER).toBe("0");
+        expect(process.env.CKE2E_CHAOS_FOUNDATION_LINUX).toBe("optional");
+      });`);
+    await runBunTestFilesInSeparateProcesses([child], "overrides");
+  } finally {
+    keys.forEach((key, index) => {
+      const value = previous[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+  }
+});
+
 test("the run stops at the first failure instead of continuing through the list", async () => {
   const root = fixtureRoot();
   const failing = writeFailingFile(root, "bad");
