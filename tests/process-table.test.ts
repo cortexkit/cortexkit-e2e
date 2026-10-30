@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 
 import { cachedLibrary, confirmNativeProcess, confirmProcess, nativeStartTime, readNativeProcessSnapshot, readNativeProcessTable } from "../src/process-table.js";
 
@@ -146,6 +146,22 @@ test("library cache refuses changed bytes before dlopen without recompiling", ()
     writeFileSync(path, "tampered-library");
     expect(() => cachedLibrary(root, "source", "compiler", build)).toThrow("digest mismatch");
     expect(compiles).toBe(1);
+  } finally { rmSync(root, { recursive: true, force: true }); }
+});
+
+// macOS's periodic /tmp cleanup deleted the digest file from a live cache entry, and every
+// later run then failed on the missing file. A partly deleted entry must be rebuilt.
+test("library cache rebuilds an entry that lost its digest or library file", () => {
+  const root = mkdtempSync(join(tmpdir(), "cke2e-reader-cache-"));
+  let compiles = 0;
+  const build = (_source: string, output: string) => { compiles++; writeFileSync(output, "test-library"); };
+  try {
+    const path = cachedLibrary(root, "source", "compiler", build);
+    rmSync(join(dirname(path), "sha256"));
+    expect(readFileSync(cachedLibrary(root, "source", "compiler", build), "utf8")).toBe("test-library");
+    rmSync(path);
+    expect(readFileSync(cachedLibrary(root, "source", "compiler", build), "utf8")).toBe("test-library");
+    expect(compiles).toBe(3);
   } finally { rmSync(root, { recursive: true, force: true }); }
 });
 

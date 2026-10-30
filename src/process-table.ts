@@ -81,7 +81,14 @@ export function cachedLibrary(
   mkdirSync(parent, { recursive: true, mode: 0o700 });
   const destination = join(parent, key);
   const lock = `${destination}.lock`;
-  if (!existsSync(destination)) {
+  const library = join(destination, "reader.dylib");
+  const digest = join(destination, "sha256");
+  // An entry can lose files after it was published: macOS's periodic cleanup deletes
+  // files under /tmp that nobody has accessed for about three days, and it took the
+  // digest file from a live entry on 2026-10-30. A missing file is rebuilt; a symlink
+  // or a digest that doesn't match still fails closed below.
+  const incomplete = () => !existsSync(library) || !existsSync(digest);
+  if (!existsSync(destination) || incomplete()) {
     // Serialize cold-cache compiles. A stale lock fails closed after a bounded
     // wait; never delete a lock that may belong to another compiler process.
     const deadline = Date.now() + 30_000;
@@ -94,6 +101,9 @@ export function cachedLibrary(
     }
     let staging: string | undefined;
     try {
+      if (existsSync(destination) && incomplete() && !lstatSync(destination).isSymbolicLink()) {
+        rmSync(destination, { recursive: true, force: true });
+      }
       if (!existsSync(destination)) {
         staging = mkdtempSync(join(parent, ".staging-"));
         const source = join(staging, "reader.c");
@@ -109,8 +119,6 @@ export function cachedLibrary(
       rmSync(lock, { recursive: true });
     }
   }
-  const library = join(destination, "reader.dylib");
-  const digest = join(destination, "sha256");
   if (lstatSync(destination).isSymbolicLink() || !lstatSync(library).isFile() || lstatSync(library).isSymbolicLink() || !lstatSync(digest).isFile() || lstatSync(digest).isSymbolicLink()) {
     throw new Error("process table: compiler cache contains a symlink or non-file");
   }
