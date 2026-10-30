@@ -274,13 +274,15 @@ done
 (
   start=$SECONDS
   # A job "refused before start" (runner_full, broker unreachable) never ran, so retrying
-  # it is safe. Try 16 cores, then 8 if the 16-core slots stay full. If every try is
-  # refused, report NOT-RUN, not FAIL: no Rust check ran, and none failed.
+  # it is safe, up to three tries. The job asks for 8 cores, about what a full workspace
+  # build and test keeps busy: a job holds every core it asks for for its whole run, so
+  # a bigger request only makes other jobs wait. If every try is refused, report
+  # NOT-RUN, not FAIL: no Rust check ran, and none failed.
   rc=200
-  for vcpus in 16 16 8; do
+  for attempt in 1 2 3; do
     : > "$remote_log"
     set +e
-    ck motor run --platform linux --vcpus "$vcpus" --timeout 7200 --cwd "$root" "${remote_options[@]}" -- bash scripts/gate.sh --remote-linux 2>&1 | tee -a "$remote_log"
+    ck motor run --platform linux --vcpus 8 --timeout 7200 --cwd "$root" "${remote_options[@]}" -- bash scripts/gate.sh --remote-linux 2>&1 | tee -a "$remote_log"
     rc=${PIPESTATUS[0]}
     set -e
     if [ "$rc" -ne 200 ] || ! grep -q 'refused before start' "$remote_log"; then break; fi

@@ -194,7 +194,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
   expect(fastFailure.commands).not.toContain("foundation-tsc");
   const outside = runGate([], "12");
   expect(outside.code).toBe(1);
-  expect(outside.commands.some((command) => command.startsWith("ck motor run --platform linux --vcpus 16"))).toBe(true);
+  expect(outside.commands.some((command) => command.startsWith("ck motor run --platform linux --vcpus"))).toBe(true);
   expect(outside.commands).not.toContain("bun run test");
   expect(outside.commands).not.toContain("bun scripts/run-chaos-foundation-bun-tests.ts");
   expect(outside.output).toContain("gate-result\tremote-probe\tPASS\t1s");
