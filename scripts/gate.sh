@@ -273,11 +273,24 @@ for name in SUBC_CORE_BIN AFT_BIN BROCA_MODULE_BIN BROCA_SESSION_BIN CK_BIN CKE2
 done
 (
   start=$SECONDS
-  set +e
-  ck motor run --platform linux --vcpus 16 --timeout 7200 --cwd "$root" "${remote_options[@]}" -- bash scripts/gate.sh --remote-linux 2>&1 | tee "$remote_log"
-  rc=${PIPESTATUS[0]}
-  set -e
-  printf 'remote-linux-job\t%s\t%s\n' "$([ "$rc" -eq 0 ] && echo PASS || echo "FAIL($rc)")" "$((SECONDS - start))" >> "$scratch/job.results"
+  # A job "refused before start" (runner_full, broker unreachable) never ran, so retrying
+  # it is safe. Try 16 cores, then 8 if the 16-core slots stay full. If every try is
+  # refused, report NOT-RUN, not FAIL: no Rust check ran, and none failed.
+  rc=200
+  for vcpus in 16 16 8; do
+    : > "$remote_log"
+    set +e
+    ck motor run --platform linux --vcpus "$vcpus" --timeout 7200 --cwd "$root" "${remote_options[@]}" -- bash scripts/gate.sh --remote-linux 2>&1 | tee -a "$remote_log"
+    rc=${PIPESTATUS[0]}
+    set -e
+    if [ "$rc" -ne 200 ] || ! grep -q 'refused before start' "$remote_log"; then break; fi
+    sleep 30
+  done
+  if [ "$rc" -eq 0 ]; then status=PASS
+  elif [ "$rc" -eq 200 ]; then status="NOT-RUN(refused before start)"
+  else status="FAIL($rc)"
+  fi
+  printf 'remote-linux-job\t%s\t%s\n' "$status" "$((SECONDS - start))" >> "$scratch/job.results"
   exit "$rc"
 ) &
 remote_pid=$!
