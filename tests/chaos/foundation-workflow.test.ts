@@ -33,6 +33,180 @@ function workflow(path: string): Record<string, unknown> {
   return record(parseYaml(readFileSync(path, "utf8")), path);
 }
 
+test("local gate commands stay in parity with every workflow check step", () => {
+  const gate = readFileSync("scripts/gate.sh", "utf8");
+  const checks = new Map<string, string>();
+  for (const match of gate.matchAll(/^check (?:fast|local|rust|linux) (\S+) \S+ <<'CHECK'\n([\s\S]*?)\nCHECK$/gm)) {
+    const id = match[1]!;
+    expect(checks.has(id), `duplicate gate check ${id}`).toBe(false);
+    checks.set(id, match[2]!);
+  }
+  expect(checks.size).toBeGreaterThan(0);
+
+  const stepChecks: Record<string, string[]> = {
+    "e2e/ship-gate/Verify full history for F0 source pins": ["history"],
+    "e2e/ship-gate/Typecheck the full source set": ["typecheck"],
+    "e2e/ship-gate/Cross-module E2E suite": ["cross-module"],
+    "e2e/ship-gate/Local C03 chaos conformance": ["c03"],
+    "e2e/synapse-fixture-cache-hit/Re-provision restored read-only fixtures": ["fixture-cache"],
+    "chaos-foundation/validation/Refuse tracked files under .cortexkit": ["tracked-agent-files"],
+    "chaos-foundation/validation/Run canonical foundation gate": [
+      "foundation-typecheck", "foundation-bun", "cargo-metadata", "cargo-format", "clippy", "chaos-wire", "corpus",
+    ],
+    "chaos-foundation/validation/Download and verify pinned k3s": ["k3s-pin"],
+    "chaos-foundation/validation/Verify bootstrap-v2 runtime invariants": ["bootstrap-invariants"],
+    "chaos-foundation/validation/Verify locked Rust dependency graph": ["cargo-metadata"],
+    "chaos-foundation/validation/Check Rust formatting": ["cargo-format"],
+    "chaos-foundation/validation/Lint Rust wire crate": ["clippy"],
+    "chaos-foundation/validation/Test Rust wire crate": ["chaos-wire", "transport-helper"],
+    "chaos-foundation/validation/Verify authority reachability baseline": ["reachability"],
+    "chaos-foundation/validation/Run real-listener harness as root": ["listener-root"],
+  };
+  // These steps provision inputs or publish diagnostics; none is a test invocation.
+  // Keep the names explicit so a new run step cannot silently become "setup".
+  const setupSteps = new Set([
+    "e2e/ship-gate/Prepare chaos specimen",
+    "e2e/ship-gate/Provision SHA-verified Synapse fixtures",
+    "e2e/ship-gate/Acquire reviewed AFT v0.47.0 binary",
+    "e2e/ship-gate/Install dependencies",
+    "e2e/nightly-alarm/File an issue naming the run",
+    "e2e/nightly-close/Close the matching open nightly issue",
+    "chaos-foundation/validation/Install secret-free locked dependencies",
+    "chaos-foundation/validation/Expose only foundation dependencies",
+    "chaos-foundation/validation/Detect platform pin changes",
+  ]);
+  const uncovered = new Set<string>();
+  for (const match of gate.matchAll(/^uncovered (\S+) (\S+) '([^']+)' '[^']+'$/gm)) {
+    uncovered.add(`${match[1]}/${match[2]}/${match[3]}`);
+  }
+  expect(uncovered.size, "the gate must print its known CI-only coverage limits").toBeGreaterThan(0);
+  const normalize = (command: string) => command.split("\n")
+    .map((line) => line.trim()).filter((line) => line && !line.startsWith("#")).join("\n");
+  const scripts = record(JSON.parse(readFileSync("package.json", "utf8")).scripts, "package scripts");
+  const seenSteps = new Set<string>();
+  const seenChecks = new Set<string>();
+  // The override is only for exercising the contract against a scratch workflow copy.
+  const directory = process.env.CKE2E_GATE_WORKFLOW_DIR ?? ".github/workflows";
+  for (const file of ["e2e", "chaos-foundation"]) {
+    const jobs = record(workflow(join(directory, `${file}.yml`)).jobs, `${file} jobs`);
+    for (const [jobName, rawJob] of Object.entries(jobs)) {
+      const job = record(rawJob, jobName);
+      if (!Array.isArray(job.steps)) continue;
+      for (const rawStep of job.steps) {
+        const step = record(rawStep, "workflow step");
+        const key = `${file}/${jobName}/${step.name}`;
+        if (step.run === undefined) {
+          expect(String(step.uses), `unclassified action ${key}`).toMatch(
+            /^(?:actions\/(?:checkout|cache(?:\/(?:restore|save))?|upload-artifact|create-github-app-token)@|dtolnay\/rust-toolchain@|\.\/(?:cortexkit-e2e\/)?\.github\/actions\/setup-reviewed-bun$)/,
+          );
+          continue;
+        }
+        seenSteps.add(key);
+        if (setupSteps.has(key) || uncovered.has(key)) continue;
+        const ids = stepChecks[key];
+        expect(ids, `workflow check is missing from gate: ${key}`).toBeDefined();
+        if (!ids) continue;
+        let expected = String(step.run);
+        if (key === "chaos-foundation/validation/Run canonical foundation gate") {
+          expected = expected.replace("bun run test:chaos:foundation", String(scripts["test:chaos:foundation"]).split(" && ").join("\n"));
+        }
+        // The verifier's output path is local scratch instead of the hosted runner's /tmp.
+        if (key === "chaos-foundation/validation/Download and verify pinned k3s") {
+          expected = expected.replace("/tmp/k3s-verified", "target/scratch/k3s-verified");
+        }
+        const actual = ids.map((id) => {
+          seenChecks.add(id);
+          expect(checks.has(id), `gate check body is missing: ${id}`).toBe(true);
+          return checks.get(id) ?? "";
+        }).join("\n");
+        expect(normalize(actual), `command text differs for ${key}`).toBe(normalize(expected));
+      }
+    }
+  }
+  // CI's cross-module runner discovers these files. The gate additionally runs them
+  // on Linux because their signalling cases are deliberately disabled on macOS.
+  expect(checks.get("rig-signalling")).toBe(
+    "CKE2E_REQUIRE_BINS=1 bun test tests/rig-teardown.test.ts tests/rig-orphan-reaper.test.ts",
+  );
+  expect(String(scripts.test)).toBe("bun scripts/run-cross-module-bun-tests.ts");
+  seenChecks.add("rig-signalling");
+  expect([...checks.keys()].sort(), "gate has checks that no workflow runs").toEqual([...seenChecks].sort());
+  expect([...seenSteps].sort(), "workflow steps were removed without updating gate coverage").toEqual(
+    [...Object.keys(stepChecks), ...setupSteps, ...uncovered].sort(),
+  );
+
+  // Exercise orchestration with inert commands: no suites, network, or daemon are
+  // started by this fixture. A rendezvous detects accidentally serialized suites.
+  mkdirSync("target/scratch", { recursive: true });
+  const root = mkdtempSync(resolve("target/scratch/gate-contract-"));
+  roots.push(root);
+  for (const directory of ["scripts", "bin", "node_modules/.bin", ".github/chaos-foundation/node_modules/.bin"]) {
+    mkdirSync(join(root, directory), { recursive: true });
+  }
+  writeFileSync(join(root, "scripts/gate.sh"), gate);
+  const stub = (path: string, body: string) => writeFileSync(join(root, path), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
+  stub("bin/git", `case "$*" in
+    'rev-parse --is-shallow-repository') echo false ;;
+    'rev-parse HEAD') echo aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ;;
+  esac`);
+  stub("bin/date", 'read -r hour < "$GATE_TEST_CLOCK"; echo "$hour"');
+  stub("bin/cargo", 'echo "cargo $*" >> "$GATE_TEST_LOG"');
+  stub("bin/bun", `echo "bun $*" >> "$GATE_TEST_LOG"
+    if [ "$*" = 'run test' ] || [ "$*" = 'scripts/run-chaos-foundation-bun-tests.ts' ]; then
+      test "$CKE2E_REQUIRE_BINS" = 1
+      test "$CKE2E_REQUIRE_DOCKER" = 1
+    fi
+    if [ "$*" = 'scripts/run-chaos-foundation-bun-tests.ts' ]; then touch "$GATE_TEST_RENDEZVOUS"; fi
+    if [ "$*" = 'run test' ] && [ "\${GATE_TEST_PARALLEL:-0}" = 1 ]; then
+      for attempt in {1..100}; do
+        if [ -f "$GATE_TEST_RENDEZVOUS" ]; then exit 0; fi
+        sleep 0.01
+      done
+      echo 'foundation suite was not started alongside cross-module' >&2
+      exit 19
+    fi`);
+  stub("bin/ck", `echo "ck $*" >> "$GATE_TEST_LOG"
+    printf 'gate-result\\tremote-probe\\tPASS\\t1s\\n'
+    exit "\${GATE_TEST_REMOTE_RC:-0}"`);
+  stub("node_modules/.bin/tsc", 'echo root-tsc >> "$GATE_TEST_LOG"; exit "${GATE_TEST_TSC_RC:-0}"');
+  stub(".github/chaos-foundation/node_modules/.bin/tsc", 'echo foundation-tsc >> "$GATE_TEST_LOG"');
+  const runGate = (args: string[], hour: string, overrides: Record<string, string> = {}) => {
+    const log = join(root, "commands.log");
+    const clock = join(root, "clock");
+    const rendezvous = join(root, "foundation.started");
+    rmSync(rendezvous, { force: true });
+    writeFileSync(log, "");
+    writeFileSync(clock, `${hour}\n`);
+    const result = Bun.spawnSync(["bash", "scripts/gate.sh", ...args], {
+      cwd: root,
+      env: {
+        ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, GATE_TEST_LOG: log, GATE_TEST_CLOCK: clock,
+        GATE_TEST_RENDEZVOUS: rendezvous, GATE_TEST_PARALLEL: "0",
+        CKE2E_GATE_ANY_HOUR: "0", GATE_TEST_REMOTE_RC: "0", GATE_TEST_TSC_RC: "0",
+        ...overrides,
+      },
+    });
+    return { code: result.exitCode, output: result.stdout.toString() + result.stderr.toString(), commands: readFileSync(log, "utf8").trim().split("\n") };
+  };
+  const fastFailure = runGate(["--phase-1"], "02", { GATE_TEST_TSC_RC: "17" });
+  expect(fastFailure.code).toBe(17);
+  expect(fastFailure.output).toContain("FAIL typecheck (exit 17)");
+  expect(fastFailure.commands).not.toContain("foundation-tsc");
+  const outside = runGate([], "12");
+  expect(outside.code).toBe(1);
+  expect(outside.commands.some((command) => command.startsWith("ck motor run --platform linux --vcpus 16"))).toBe(true);
+  expect(outside.commands).not.toContain("bun run test");
+  expect(outside.commands).not.toContain("bun scripts/run-chaos-foundation-bun-tests.ts");
+  expect(outside.output).toContain("gate-result\tremote-probe\tPASS\t1s");
+  const override = runGate([], "12", { CKE2E_GATE_ANY_HOUR: "1", GATE_TEST_PARALLEL: "1" });
+  expect(override.code).toBe(0);
+  expect(override.commands).toContain("bun run test");
+  expect(override.commands).toContain("bun scripts/run-chaos-foundation-bun-tests.ts");
+  const remoteFailure = runGate([], "02", { GATE_TEST_REMOTE_RC: "25" });
+  expect(remoteFailure.code).toBe(1);
+  expect(remoteFailure.output).toContain("remote-linux-job\tFAIL(25)");
+});
+
 function privateSourceAccessAllowed(eventName: string, privileged: boolean): boolean {
   return eventName === "workflow_dispatch" && privileged === true;
 }
