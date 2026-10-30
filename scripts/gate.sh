@@ -18,6 +18,7 @@ remote_log="$scratch/remote.log"
 touch "$results" "$remote_log"
 failed=0
 export GITHUB_SHA="${GITHUB_SHA:-$(git rev-parse HEAD)}"
+export GATE_SCRATCH="$scratch"
 
 summary() {
   local rc=$?
@@ -53,6 +54,11 @@ skip_reason() {
     c03)
       if [ -n "${SUBC_CORE_BIN:-}" ] && [ -x "$SUBC_CORE_BIN" ] && [ -n "${AFT_BIN:-}" ] && [ -x "$AFT_BIN" ] && [ -n "${BROCA_MODULE_BIN:-}" ] && [ -x "$BROCA_MODULE_BIN" ] && [ -n "${BROCA_SESSION_BIN:-}" ] && [ -x "$BROCA_SESSION_BIN" ]; then return 1; fi
       echo "C03 needs Linux subc, Broca module/session and AFT binaries, absent from an e2e-only snapshot" ;;
+    k3s)
+      if [ "${CKE2E_GATE_K3S:-0}" = 1 ]; then return 1; fi
+      if ! git cat-file -e origin/master^{commit} 2>/dev/null; then return 1; fi
+      if ! git diff --quiet origin/master HEAD -- chaos/platform-versions.yaml src/chaos/schema/platform-dependencies.v1.schema.json; then return 1; fi
+      echo "platform pins unchanged since origin/master, as in CI; CKE2E_GATE_K3S=1 forces it" ;;
     cache)
       if [ "${CACHE_HIT:-}" = true ] && [ -d "${CKE2E_ARTIFACT_CACHE:-}/synapse" ]; then return 1; fi
       echo "GitHub's restored Synapse cache is unavailable; set CACHE_HIT=true only for an actual restored cache" ;;
@@ -128,8 +134,13 @@ CHECK
 check fast cargo-format always <<'CHECK'
 cargo fmt --check
 CHECK
-check fast k3s-pin always <<'CHECK'
-bun scripts/verify-k3s-binary.ts --network --output target/scratch/k3s-verified
+# CI downloads and verifies k3s only when the platform pins moved (chaos-foundation.yml's
+# platform-change step) or on a manual dispatch. The download takes over a minute, so the
+# gate uses the same rule against origin/master, and forces it with CKE2E_GATE_K3S=1. An
+# unknown base verifies rather than skips, as CI does. The output goes in this run's own
+# scratch folder, because the verifier refuses to overwrite an existing file.
+check fast k3s-pin k3s <<'CHECK'
+bun scripts/verify-k3s-binary.ts --network --output "$GATE_SCRATCH/k3s-verified"
 CHECK
 check local cross-module always <<'CHECK'
 bun run test

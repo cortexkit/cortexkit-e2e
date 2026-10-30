@@ -112,7 +112,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
         }
         // The verifier's output path is local scratch instead of the hosted runner's /tmp.
         if (key === "chaos-foundation/validation/Download and verify pinned k3s") {
-          expected = expected.replace("/tmp/k3s-verified", "target/scratch/k3s-verified");
+          expected = expected.replace("/tmp/k3s-verified", '"$GATE_SCRATCH/k3s-verified"');
         }
         const actual = ids.map((id) => {
           seenChecks.add(id);
