@@ -17,6 +17,17 @@ interface LocalC03TemplateOptions {
 }
 
 const eq = (path: string, value: unknown) => ({ path, op: "eq" as const, value });
+
+/**
+ * The anchored pattern a read result must match: the file content exactly, optionally
+ * followed by the health status bar AFT appends after a blank line (v0.63.4 does:
+ * "\n\n[AFT E? W? | D? U0 C0 | T0]"). Its counts vary run to run, so it can't be part of an
+ * exact match, but nothing else may follow the content.
+ */
+export function toolTextPattern(expectedContent: string): string {
+  const escaped = expectedContent.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  return `^${escaped}(?:\\n\\[AFT [^\\]\\n]*\\])?$`;
+}
 const gte = (path: string, value: number) => ({ path, op: "gte" as const, value });
 const predicate = (...all: ReturnType<typeof eq>[]): RecordPredicate => ({ all });
 
@@ -301,7 +312,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("kind", "ObserverEvent"),
       eq("event.event", "tool_result"),
       eq("event.is_error", false),
-      eq("event.text", options.expectedToolText),
+      { path: "event.text", op: "matches", value: toolTextPattern(options.expectedToolText) },
     ], { checkerId: "BYT", reusable: true }),
     assertion("observer-run-finished", "observer", [
       eq("kind", "ObserverEvent"),
