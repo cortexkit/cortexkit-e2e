@@ -5,7 +5,7 @@
   "designContentCommit": "a00428d697c093e5c8deb61fb4aa2d1dec5e4f74",
   "authorizationCommit": "3cd333305918da3cffb5def7e10ea9756b589f72",
   "cargoLockSha256": "96a194dc7cc6ce00efb6730f7efba5a85bcc744e326724ad99c7ad899c5af995",
-  "bunLockSha256": "61095b782478e06e96db665a0c8efcc3279048e96715b9e6efd83a8ba2e25942",
+  "bunLockSha256": "d6d0da32ae3aa730fe33fc24f0f7a01ebc0c44d50d5fb7e9395dfe48ab8efb6e",
   "rawHashAlgorithm": "SHA-256 over exact repository file bytes",
   "semanticHashAlgorithm": "SHA-256 over RFC 8785 JSON Canonicalization Scheme bytes of the parsed JSON value",
   "selfExclusionRule": "normative-index.v1.json, README.md, and the schema-definition, action-kind, and graph-quotient amendments are not members of appendices and are not included in this hash inventory",
