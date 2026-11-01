@@ -439,7 +439,9 @@ jobs:
       # No suite drives ck-mc at the moment. Broca removed its prompt-transform route
       # (broca 3553f824, v0.3.190), which the old transform-spine suite exercised, and the
       # replacement step-transform path isn't live yet. The build stays so a break on
-      # magic-context master still reaches this gate.
+      # magic-context master still reaches this gate. This is master, not a reviewed pin, so the
+      # check is only that the built binary runs and names itself ck-mc; its version moves with
+      # every Magic Context release (0.1.0 was pinned here until 0.49 broke this step).
       - name: Build Magic Context module
         id: build-magic-context
         continue-on-error: true
@@ -447,7 +449,7 @@ jobs:
         run: |
           cargo build --locked --release -p mc-module --bin ck-mc
           mc_version="$(target/release/ck-mc --version)"
-          test "$mc_version" = "ck-mc 0.1.0"
+          case "$mc_version" in "ck-mc "*) ;; *) echo "unexpected ck-mc --version: $mc_version"; exit 1 ;; esac
 
       # THIS STEP DOES TWO JOBS AND ONLY THE FIRST IS OBVIOUS. Do not simplify it away.
       #
