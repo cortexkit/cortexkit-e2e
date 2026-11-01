@@ -158,28 +158,38 @@ export function planRigKill(input: KillPlanInput): KillPlan {
   if (pids.length > maxProcesses) {
     throw new KillRefused(`${pids.length} processes exceed the bound of ${maxProcesses}`, provenRows);
   }
-  const disagreeing = pids
-    .map((pid) => byPid.get(pid)!)
-    .filter((row) => {
-      let facts: ProcessFacts | undefined;
-      try {
-        facts = input.confirm(row.pid);
-      } catch {
-        return true;
-      }
-      return (
-        facts === undefined ||
-        facts.pid !== row.pid ||
-        facts.ppid !== row.ppid ||
-        facts.pgid !== row.pgid ||
-        facts.uid !== row.uid ||
-        facts.startedAt !== row.startedAt ||
-        !row.executablePath ||
-        facts.executablePath !== row.executablePath
-      );
-    });
+  // Each disagreement is described field by field, so a refusal on a machine nobody can
+  // inspect afterwards (a CI runner) still says which fact differed and how.
+  const disagreeing: ProcessRow[] = [];
+  const differences: string[] = [];
+  for (const row of pids.map((pid) => byPid.get(pid)!)) {
+    let facts: ProcessFacts | undefined;
+    try {
+      facts = input.confirm(row.pid);
+    } catch (error) {
+      disagreeing.push(row);
+      differences.push(`${row.pid}: confirm threw ${(error as Error).message}`);
+      continue;
+    }
+    if (facts === undefined) {
+      disagreeing.push(row);
+      differences.push(`${row.pid}: gone or unreadable on the second read`);
+      continue;
+    }
+    const fields = (["pid", "ppid", "pgid", "uid", "startedAt", "executablePath"] as const)
+      .filter((field) => facts[field] !== row[field])
+      .map((field) => `${field} ${JSON.stringify(row[field])} vs ${JSON.stringify(facts[field])}`);
+    if (!row.executablePath) fields.push("table has no executable path");
+    if (fields.length > 0) {
+      disagreeing.push(row);
+      differences.push(`${row.pid}: ${fields.join(", ")}`);
+    }
+  }
   if (disagreeing.length > 0) {
-    throw new KillRefused("a separate read of these processes disagrees with the table", disagreeing);
+    throw new KillRefused(
+      `a separate read of these processes disagrees with the table (table vs second read: ${differences.join("; ")})`,
+      disagreeing,
+    );
   }
   return { groups, pids };
 }
