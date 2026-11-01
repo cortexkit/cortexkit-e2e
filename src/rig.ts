@@ -17,7 +17,7 @@ import { fileURLToPath } from "node:url";
 import { type RouteScope, SubcClient } from "@cortexkit/subc-client";
 
 import { subcCoreBin } from "./bin.js";
-import { planRigKill } from "./kill-guard.js";
+import { planRigKill, proveRigProcesses } from "./kill-guard.js";
 import { confirmProcess, nativeStartTime, readNativeProcessTable as readProcessTable } from "./process-table.js";
 import { prepareRigScope, RIG_SCOPE_OWNER_ID } from "./rig-scope-owner.js";
 
@@ -49,6 +49,14 @@ export interface ProcessIdentity {
   pid: number;
   /** `ps -o lstart=` output, compared as an exact string. */
   startTime: string;
+}
+
+/** A process proven to be a rig's before its daemon was asked to shut down. */
+interface ProvenProcess extends ProcessIdentity {
+  pgid: number;
+  args: string;
+  /** The command line of the process that leads its group (its module), for leak reports. */
+  groupLeaderArgs: string;
 }
 
 /**
@@ -744,7 +752,13 @@ export class Rig {
 
   private async terminateProcessTree(timeoutMs = 5_000, gracefulMs = 35_000): Promise<void> {
     const pid = this.child.pid;
-    if (pid !== undefined && this.processGroupId !== undefined) await this.stopDaemonGracefully(gracefulMs);
+    // Proved before the shutdown, while every module's children still have their parent; the
+    // survivors become the guard's roots afterwards (see recordProvenProcesses).
+    let proven: ProvenProcess[] = [];
+    if (pid !== undefined && this.processGroupId !== undefined) {
+      proven = this.recordProvenProcesses(pid);
+      await this.stopDaemonGracefully(gracefulMs);
+    }
     const deadline = Date.now() + timeoutMs;
     if (pid === undefined) {
       await this.waitWithinDeadline(this.processClosed, deadline, "ck-subc spawn failure did not close");
@@ -754,16 +768,24 @@ export class Rig {
     // Since subconscious 4bc1d17e every supervised module leads its OWN process group, so
     // killing the daemon's group no longer reaches modules. Most exit on their own when the
     // daemon's connection closes, but a module (or a child it spawned) that ignores that EOF
-    // would outlive the rig. So: freeze the daemon so it cannot spawn or restart a module,
-    // record the process groups its children lead, then kill the daemon's group and every
-    // module group together, and wait until all of them are gone.
-    // The kill goes through killRigProcesses, which proves every process in every group is
-    // this rig's before signalling anything. The daemon is the root: it's our own child, and
-    // until we reap it (exitCode and signalCode both null) its pid can't have been reused.
+    // would outlive the rig. So after the daemon's own shutdown, whatever is left is killed
+    // through killRigProcesses, which freezes the groups, proves every process in every group
+    // is this rig's and only then signals. Its roots are the processes proven before the
+    // shutdown that are still running with the same start time.
     if (this.processGroupId !== undefined) {
-      const roots: ProcessIdentity[] = [];
-      const startTime = this.child.exitCode === null && this.child.signalCode === null ? processStartTime(pid) : undefined;
-      if (startTime !== undefined) roots.push({ pid, startTime });
+      // processIsAlive re-reads each recorded pid's start time now; a mismatch or an
+      // unreadable start time drops it. Nothing proven after the shutdown joins this set.
+      const survivors = proven.filter((process) => processIsAlive(process));
+      for (const leak of survivors.filter((process) => process.pid !== pid)) {
+        // A module child that outlives the daemon's EOF is a leak in that module: production
+        // the daemon's Linux control groups (cgroups) clean it up, but nothing does on macOS.
+        // Name it for its owner.
+        console.warn(
+          `cke2e: rig ${this.dir}: pid ${leak.pid} outlived the daemon's shutdown and will be killed; ` +
+            `its group ${leak.pgid} is led by: ${leak.groupLeaderArgs || "(gone)"}; argv: ${leak.args}`,
+        );
+      }
+      const roots: ProcessIdentity[] = survivors.map(({ pid, startTime }) => ({ pid, startTime }));
       try {
         await killRigProcesses({ dirs: [this.dir], roots }, Math.max(0, deadline - Date.now()));
       } catch (error) {
@@ -788,6 +810,41 @@ export class Rig {
    * an unreaped child's pid can't have been reused. Whatever is still running afterwards is a
    * real leftover, and the kill guard decides it exactly as before.
    */
+  /**
+   * Which processes the kill guard's own rules (proveRigProcesses) tie to this rig right now,
+   * each recorded with a fresh per-pid start time. This runs before the daemon's shutdown
+   * because once a module exits, its children are reparented and the guard's child-of-a-proven-
+   * parent rule can no longer prove them. It sends no signal. If the proof itself fails, it
+   * records nothing, and the guard later decides on the table it reads then.
+   */
+  private recordProvenProcesses(daemonPid: number): ProvenProcess[] {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return [];
+    try {
+      const daemonStart = processStartTime(daemonPid);
+      if (daemonStart === undefined) return [];
+      const rows = readProcessTable();
+      const proven = proveRigProcesses({
+        rows,
+        roots: [daemonPid],
+        rigDirs: rigDirSpellings(this.dir),
+        ownPid: process.pid,
+        ownPpid: process.ppid,
+        ownUid: process.getuid?.() ?? -1,
+      });
+      const byPid = new Map(rows.map((row) => [row.pid, row]));
+      const recorded: ProvenProcess[] = [];
+      for (const provenPid of proven) {
+        const row = byPid.get(provenPid)!;
+        const startTime = provenPid === daemonPid ? daemonStart : processStartTime(provenPid);
+        if (startTime === undefined) continue;
+        recorded.push({ pid: provenPid, startTime, pgid: row.pgid, args: row.args, groupLeaderArgs: byPid.get(row.pgid)?.args ?? "" });
+      }
+      return recorded;
+    } catch {
+      return [];
+    }
+  }
+
   private async stopDaemonGracefully(timeoutMs: number): Promise<void> {
     if (this.child.exitCode !== null || this.child.signalCode !== null) return;
     this.child.kill("SIGTERM");

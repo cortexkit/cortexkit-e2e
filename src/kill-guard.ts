@@ -102,6 +102,22 @@ export function commandLineMentions(args: string, dir: string): boolean {
 export function planRigKill(input: KillPlanInput): KillPlan {
   const maxProcesses = input.maxProcesses ?? DEFAULT_MAX_PROCESSES;
   const byPid = new Map(input.rows.map((row) => [row.pid, row]));
+  const own = byPid.get(input.ownPid)!;
+  const proven = proveRigProcesses(input);
+  if (proven.size === 0) return { groups: [], pids: [] };
+  return planProven(input, byPid, own, proven, maxProcesses);
+}
+
+/**
+ * The proof half of planRigKill on its own (rules 1 to 3 in its comment: a root, a process
+ * whose command line names a rig directory, or a same-group child of either that started no
+ * earlier): which processes in `rows` are the rig's. It sends
+ * no signal and checks nothing beyond those rules. The rig uses it before asking its daemon to
+ * shut down, while each module's children still have their parent, and records the result
+ * by pid and start time; planRigKill then decides any survivor exactly as before.
+ */
+export function proveRigProcesses(input: Pick<KillPlanInput, "rows" | "roots" | "rigDirs" | "ownPid" | "ownPpid" | "ownUid">): Set<number> {
+  const byPid = new Map(input.rows.map((row) => [row.pid, row]));
 
   const own = byPid.get(input.ownPid);
   if (!own || own.ppid !== input.ownPpid || own.uid !== input.ownUid) {
@@ -137,8 +153,16 @@ export function planRigKill(input: KillPlanInput): KillPlan {
       }
     }
   }
-  if (proven.size === 0) return { groups: [], pids: [] };
+  return proven;
+}
 
+function planProven(
+  input: KillPlanInput,
+  byPid: Map<number, ProcessRow>,
+  own: ProcessRow,
+  proven: Set<number>,
+  maxProcesses: number,
+): KillPlan {
   const provenRows = [...proven].map((pid) => byPid.get(pid)!);
   const foreign = provenRows.filter((row) => row.uid !== input.ownUid);
   if (foreign.length > 0) throw new KillRefused("processes owned by another user", foreign);
