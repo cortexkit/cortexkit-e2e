@@ -139,5 +139,9 @@ gated(() => {
         ...survivors.map(({ client }) => () => client.close()),
       ]);
     }
-  }, 30_000);
+    // Measured on a 2-vCPU GitHub runner (run 41323707506): the first route open waits about
+    // 5 s for fusiform, and each of the 24 catalog.get calls returns the full openai catalog
+    // in 1.0 to 1.4 s, about 34 s of real work. The old 30 s limit cut it off mid-round. 90 s
+    // leaves room for a slower runner; a genuine hang still fails, and the step log names it.
+  }, 90_000);
 });
