@@ -65,29 +65,38 @@ gated(() => {
   });
 
   test("existing routes on three surviving clients serve real calls after a fourth client is SIGKILLed", async () => {
+    // This test has timed out on CI runners with nothing saying where it stopped (Bun abandons
+    // a timed-out test without an error). Each step logs as it starts, so the last line names
+    // the step that hung.
+    const step = (name: string) => console.error(`module-client-failure: ${name}`);
     const started = rig!;
     const survivors: Array<{ client: SubcClient; routes: Array<Awaited<ReturnType<SubcClient["routeOpen"]>>> }> = [];
     let victim: ReturnType<typeof Bun.spawn> | undefined;
     try {
       for (let c = 0; c < 3; c++) {
+        step(`connect survivor ${c}`);
         const client = await SubcClient.connect({ connectionFile: started.connectionFile });
         const routes: Array<Awaited<ReturnType<SubcClient["routeOpen"]>>> = [];
         survivors.push({ client, routes });
         for (let r = 0; r < 2; r++) {
+          step(`open route ${c}-${r}`);
           routes.push(await client.routeOpen({ kind: "tool_provider", module_id: "fusiform" }, {
             project_root: started.dir, harness: "runner", session: `survivor-${c}-${r}`,
           }));
         }
       }
       async function readCatalogs(): Promise<void> {
-        for (const { client, routes } of survivors) {
-          for (const route of routes) {
+        for (const [c, { client, routes }] of survivors.entries()) {
+          for (const [r, route] of routes.entries()) {
+            step(`  catalog.get on route ${c}-${r}`);
             const result = await client.request(route, { name: "catalog.get", arguments: { provider_id: "openai" } }, { timeoutMs: 5_000 }) as { models: Record<string, unknown> };
             expect(Object.keys(result.models).length, "real catalog.get on an existing survivor route must return models").toBeGreaterThan(0);
           }
         }
       }
+      step("read catalogs before the kill");
       await readCatalogs();
+      step("spawn the victim client");
       victim = Bun.spawn([process.execPath, "--eval", victimProgram], {
         cwd: process.cwd(), env: { ...process.env, FAILURE_CONNECTION: started.connectionFile, FAILURE_ROOT: started.dir },
         stdout: "pipe", stderr: "pipe",
@@ -109,6 +118,7 @@ gated(() => {
         }
       }
       reader.releaseLock();
+      step("kill the victim");
       victim.kill("SIGKILL");
       await victim.exited;
       expect(victim.signalCode).toBe("SIGKILL");
@@ -118,9 +128,11 @@ gated(() => {
       // not an external acknowledgement of the daemon's internal closing state.
       await Bun.sleep(1_000);
       for (let round = 0; round < 3; round++) {
+        step(`read catalogs after the kill, round ${round}`);
         await readCatalogs();
         await Bun.sleep(100);
       }
+      step("done");
     } finally {
       await settleCleanup([
         async () => { if (victim) { victim.kill("SIGKILL"); await victim.exited; } },
