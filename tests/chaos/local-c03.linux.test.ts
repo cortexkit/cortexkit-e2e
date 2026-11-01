@@ -250,7 +250,14 @@ function recordRuntimeArtifact(
   });
 }
 
-async function startObserver(connectionFile: string, projectRoot: string, session: string, afterWalSeq: string): Promise<ObserverHandle> {
+/**
+ * `fromCursor` is a `<wal_seq>:<sub_index>` token of the session observer (the `broca-session`
+ * CLI this function spawns), and the watch resumes strictly
+ * after that unit. One WAL record can project to several units, so a cursor can't be derived
+ * from a record's seq: a crash seal at seq N is `N:0` (its error) then `N:1` (run_finished).
+ * Use a cursor the observer itself printed.
+ */
+async function startObserver(connectionFile: string, projectRoot: string, session: string, fromCursor: string): Promise<ObserverHandle> {
   const env = stripSupervisedIdentity({ ...process.env });
   const child = spawn(
     runner.sessionBin,
@@ -270,7 +277,7 @@ async function startObserver(connectionFile: string, projectRoot: string, sessio
       "30000",
       runner.observeVerb,
       "--from-cursor",
-      `${afterWalSeq}:0`,
+      fromCursor,
       "--until-runs",
       "1",
     ],
@@ -778,9 +785,21 @@ describe.if(available)("local Linux chaos spike C03", () => {
         requestPath: freshRequests[1]!.path,
         requestDigest: freshRequests[1]!.sha256,
       });
-      // Resume after the Interrupted event's WAL cursor: replaying from the start
-      // would stop the observer at the old run's seal before the fresh run finishes.
-      observer = await startObserver(rig.connectionFile, projectRoot, session, String(settledWal.lastSeq));
+      // Resume after the old run's seal: replaying from the start would stop the observer at
+      // that seal before the fresh run finishes. The cursor comes from a first observer that
+      // replays up to the seal and prints where it stopped, since a crash seal spans two
+      // units of one WAL record and only the session observer knows how many.
+      const sealObserver = await startObserver(rig.connectionFile, projectRoot, session, "0:0");
+      registerKnownProcess(knownProcesses, allHandles, "seal-observer", sealObserver.handle);
+      const sealed = await sealObserver.result;
+      if (sealed.exitCode !== 0) throw new Error(`seal observer failed code=${sealed.exitCode}: ${sealed.stderr}`);
+      const sealFinishes = sealed.events.filter((event) => event.event === "run_finished");
+      if (sealFinishes.length !== 1 || sealFinishes[0]!.run_id !== runId || sealFinishes[0]!.reason !== "Interrupted") {
+        throw new Error(`seal observer did not stop at the interrupted run: ${sealed.stdout}`);
+      }
+      const sealCursor = sealed.events.findLast((event) => typeof event.cursor === "string")?.cursor;
+      if (typeof sealCursor !== "string") throw new Error(`seal observer printed no cursor: ${sealed.stdout}`);
+      observer = await startObserver(rig.connectionFile, projectRoot, session, sealCursor);
       registerKnownProcess(knownProcesses, allHandles, "observer", observer.handle);
       mock.release(actionId, 1);
       const observed = await observer.result;
