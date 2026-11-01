@@ -324,10 +324,14 @@ jobs:
         run: cargo build --locked -p subc-core -p subc-mcp --bins
 
       # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
+      # Line tables only: a full-debug ck-broca grew past the C03 preflight's 512 MiB binary
+      # cap (run 41300731047). Backtraces keep file and line; nothing here needs a debugger.
       - name: Build Broca binaries
         id: build-broca
         continue-on-error: true
         working-directory: broca
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: cargo build --locked -p broca-run -p broca-module-serve --bins
 
       - name: Build engram
