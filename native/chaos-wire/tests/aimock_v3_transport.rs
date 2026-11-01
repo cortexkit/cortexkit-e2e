@@ -16,7 +16,7 @@ mod linux {
 
     #[test]
     fn inherited_memfd_and_socketpair_reject_before_secret_callback() {
-        let _guard = exec_lock().lock().expect("exec test lock");
+        let _guard = exec_lock();
         let sentinel = temporary_path("inherited-sentinel");
         let mut secret = memfd("chaos-transport-secret");
         secret
@@ -27,9 +27,13 @@ mod linux {
         clear_cloexec(left.as_raw_fd());
         clear_cloexec(right.as_raw_fd());
 
-        let output = helper_command("inherited", &sentinel)
-            .output()
-            .expect("run inherited descriptor helper");
+        let output = helper_command(
+            "inherited",
+            &sentinel,
+            &[secret.as_raw_fd(), left.as_raw_fd(), right.as_raw_fd()],
+        )
+        .output()
+        .expect("run inherited descriptor helper");
         assert!(
             output.status.success(),
             "{}",
@@ -44,9 +48,9 @@ mod linux {
 
     #[test]
     fn multithreaded_entry_rejects_before_secret_callback() {
-        let _guard = exec_lock().lock().expect("exec test lock");
+        let _guard = exec_lock();
         let sentinel = temporary_path("multithread-sentinel");
-        let output = helper_command("multithread", &sentinel)
+        let output = helper_command("multithread", &sentinel, &[])
             .output()
             .expect("run multithread helper");
         assert!(
@@ -62,9 +66,9 @@ mod linux {
 
     #[test]
     fn process_hardening_sets_dumpability_core_limit_and_permanent_gate() {
-        let _guard = exec_lock().lock().expect("exec test lock");
+        let _guard = exec_lock();
         let sentinel = temporary_path("clean-sentinel");
-        let output = helper_command("clean", &sentinel)
+        let output = helper_command("clean", &sentinel, &[])
             .output()
             .expect("run clean hardening helper");
         assert!(
@@ -82,7 +86,7 @@ mod linux {
 
     #[test]
     fn diagnostics_reject_regular_stdout_and_socket_stdin() {
-        let _guard = exec_lock().lock().expect("exec test lock");
+        let _guard = exec_lock();
         let sentinel = temporary_path("diagnostic-sentinel");
         let stdout_path = temporary_path("diagnostic-stdout");
         let stdout = OpenOptions::new()
@@ -90,30 +94,49 @@ mod linux {
             .write(true)
             .open(&stdout_path)
             .expect("regular stdout");
-        let status = helper_command("diagnostic", &sentinel)
+        let output = helper_command("diagnostic", &sentinel, &[])
             .stdout(Stdio::from(stdout))
-            .status()
+            .output()
             .expect("run regular stdout helper");
-        assert!(status.success());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!sentinel.exists());
         std::fs::remove_file(stdout_path).expect("remove stdout file");
 
         let (socket_stdin, _peer) =
             std::os::unix::net::UnixStream::pair().expect("stdin socketpair");
-        let status = helper_command("diagnostic", &sentinel)
+        let output = helper_command("diagnostic", &sentinel, &[])
             .stdin(Stdio::from(OwnedFd::from(socket_stdin)))
-            .status()
+            .output()
             .expect("run socket stdin helper");
-        assert!(status.success());
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
         assert!(!sentinel.exists());
     }
 
-    fn exec_lock() -> &'static Mutex<()> {
+    // Serializes the helper runs, since several of them change descriptors this process
+    // shares with its children. A test that fails while holding the lock poisons it; taking
+    // the guard anyway keeps one failure from hiding the other tests' own results.
+    fn exec_lock() -> std::sync::MutexGuard<'static, ()> {
         static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
         LOCK.get_or_init(|| Mutex::new(()))
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    fn helper_command(mode: &str, sentinel: &std::path::Path) -> Command {
+    // Starts the helper with exactly the descriptors the test means it to inherit: stdio plus
+    // `keep`. The production entry check refuses any other inherited descriptor, and a test
+    // runner may leave some of its own open without close-on-exec (GitHub's hosted runner
+    // does), which made the accepting and diagnostic cases fail for the wrong reason. So the
+    // child closes everything else above stderr before exec.
+    fn helper_command(mode: &str, sentinel: &std::path::Path, keep: &[i32]) -> Command {
+        use std::os::unix::process::CommandExt;
         let mut command = Command::new(env!("CARGO_BIN_EXE_aimock_v3_transport_process_helper"));
         command
             .env(HELPER_MODE, mode)
@@ -121,6 +144,25 @@ mod linux {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        let mut keep = keep.to_vec();
+        keep.sort_unstable();
+        // Only close_range runs after fork, which is async-signal-safe; the list is built here.
+        unsafe {
+            command.pre_exec(move || {
+                let mut next: u32 = 3;
+                for &fd in &keep {
+                    let fd = fd as u32;
+                    if fd > next && libc::close_range(next, fd - 1, 0) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    next = next.max(fd + 1);
+                }
+                if libc::close_range(next, u32::MAX, 0) != 0 {
+                    return Err(std::io::Error::last_os_error());
+                }
+                Ok(())
+            });
+        }
         command
     }
 
