@@ -83,7 +83,9 @@ describe.if(available)("AFT config trust: per-tier file, harness-independent", (
         harness,
         session: `${harness}-${root.slice(-6)}`,
       }, { scope: rig.scope });
-      const res = await client.request(ch, { name: "outline", arguments: { target: privateUrl } });
+      // AFT refuses a tool call on a scoped route unless it names its catalog preset. "head"
+      // is what AFT gives an unscoped call by default, so the trust results stay comparable.
+      const res = await client.request(ch, { name: "outline", arguments: { target: privateUrl }, preset: "head" });
       return JSON.stringify(res).includes(PRIVATE_MARKER);
     } finally {
       await settleCleanup([() => client?.close(), () => rig?.stop()]);

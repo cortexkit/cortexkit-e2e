@@ -106,6 +106,11 @@ async function waitForAft(client: SubcClient, timeoutMs: number): Promise<Manife
   throw new Error("aft never registered a tool_provider role");
 }
 
+// AFT refuses a tool call on a scoped route unless it names its catalog preset, because a
+// scoped session normally has a plan that names one. "head" is the preset AFT gives an unscoped
+// call by default, so naming it keeps these calls on the behaviour they had before scopes.
+const TOOL_PRESET = "head";
+
 describe.if(available)("real AFT #294 contract through subc", () => {
   let rig: Rig;
   let client: SubcClient;
@@ -177,7 +182,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
         { project_root: bindRoot, harness: "runner", session: "scope-precedence" },
         { scope: rig.scope },
       );
-      const result = JSON.stringify(await client.request(route, { name: "read", arguments: { path } }));
+      const result = JSON.stringify(await client.request(route, { name: "read", arguments: { path }, preset: TOOL_PRESET }));
       expect(result).toContain("scope-workdir-content");
       expect(result).not.toContain("bind-folder-decoy");
     } finally {
@@ -211,6 +216,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     const result = await client.request(routeChannel, {
       name: "read",
       arguments: { path: file },
+      preset: TOOL_PRESET,
     });
     // AFT took the agent-facing `path`, read the file, and returned the content
     // somewhere in the rendered result.
@@ -224,6 +230,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     const result = await client.request(routeChannel, {
       name: "edit",
       arguments: { path: file, oldString: "BEFORE", newString: "AFTER" },
+      preset: TOOL_PRESET,
     });
     expect(JSON.stringify(result)).not.toContain('"isError":true');
     // The mutation actually landed on disk.

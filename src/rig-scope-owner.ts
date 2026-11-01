@@ -1,4 +1,11 @@
-// The daemon, not the test client's unsupervised connection, must own rig scopes.
+// A rig's own scope owner. Since subc-protocol 0.34, a route's project folder comes only from
+// the session scope it is opened under, and test rigs run without core, which owns scopes in
+// production. Only a supervised module can own a scope (a test client's plain connection can't),
+// so the rig launches this script as a reserved module. It syncs one scope whose workdir is the
+// rig's folder. The scope lists the test client's connection as a carrier, a principal allowed
+// to open routes under someone else's scope. Because every unsupervised local process has that
+// same principal, the scope also requires a random 32-byte proof, which only the test process
+// holds (Rig.scope).
 import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 
