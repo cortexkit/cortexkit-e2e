@@ -423,7 +423,8 @@ jobs:
         run: cargo build --locked -p fed-module --bins
 
       # credentials-module builds ck-claustrum (supervised vault) and ck-auth (admin CLI).
-      # The contract suite drives ck-claustrum only.
+      # The contract suite drives ck-claustrum; the Astrocyte progress suite also runs
+      # ck-auth to seed its rig's isolated vault.
       - name: Build claustrum
         id: build-claustrum
         continue-on-error: true
@@ -582,6 +583,7 @@ jobs:
           PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus
           CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
+          CK_AUTH_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-auth
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session

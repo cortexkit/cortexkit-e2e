@@ -828,6 +828,8 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     "cargo build --locked -p credentials-module --bins",
   );
   expect(String(suiteEnv.CLAUSTRUM_BIN)).toContain("ck-claustrum");
+  // The Astrocyte progress suite seeds its vault with ck-auth from the same build.
+  expect(String(suiteEnv.CK_AUTH_BIN)).toBe("${{ github.workspace }}/claustrum/target/debug/ck-auth");
 
   const basalBuild = record(steps.find((step) => step.name === "Build basal module and worker"), "basal build step");
   expect(basalBuild.run).toBe(
