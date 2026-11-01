@@ -742,8 +742,9 @@ export class Rig {
     if (options.removeFiles !== false && existsSync(this.dir)) this.removeFiles();
   }
 
-  private async terminateProcessTree(timeoutMs = 5_000): Promise<void> {
+  private async terminateProcessTree(timeoutMs = 5_000, gracefulMs = 35_000): Promise<void> {
     const pid = this.child.pid;
+    if (pid !== undefined && this.processGroupId !== undefined) await this.stopDaemonGracefully(gracefulMs);
     const deadline = Date.now() + timeoutMs;
     if (pid === undefined) {
       await this.waitWithinDeadline(this.processClosed, deadline, "ck-subc spawn failure did not close");
@@ -774,6 +775,26 @@ export class Rig {
 
     await this.waitWithinDeadline(this.processClosed, deadline, `ck-subc ${pid} did not exit`);
     await this.waitWithinDeadline(this.stderrClosed, deadline, `ck-subc ${pid} stderr did not close`);
+  }
+
+  /**
+   * Ask the daemon to shut down before anything is killed. On SIGTERM it drains, closes every
+   * module connection, gives each module up to 25 s to exit, then signals the module's pid
+   * itself. Most modules exit on that close, so the kill guard afterwards finds nothing.
+   * This matters for modules the guard can't verify: claustrum makes itself non-dumpable on
+   * Linux, so its exe can't be read and the guard (rightly) refuses to signal it.
+   * One SIGTERM only: a second skips the daemon's drain straight to SIGKILL. The signal goes
+   * through our own ChildProcess handle, so it reaches only the daemon this rig spawned, and
+   * an unreaped child's pid can't have been reused. Whatever is still running afterwards is a
+   * real leftover, and the kill guard decides it exactly as before.
+   */
+  private async stopDaemonGracefully(timeoutMs: number): Promise<void> {
+    if (this.child.exitCode !== null || this.child.signalCode !== null) return;
+    this.child.kill("SIGTERM");
+    await Promise.race([
+      this.processClosed,
+      new Promise<void>((resolve) => setTimeout(resolve, timeoutMs).unref()),
+    ]);
   }
 
   /** Every process group torn down with this rig: the daemon's first, then each module's. */
