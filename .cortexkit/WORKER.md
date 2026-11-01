@@ -5,7 +5,10 @@
   suites or repeat a passing run. The head (the coordinating repository agent) runs the full
   gate once per batch from its session: worker sandboxes cannot reach the daemon connection
   file used by `ck motor run`.
-- Build and test on the Linux build server (`runon: "linux,16c"` for whole suites). Phase 1
+- Build and run your filtered tests on the Linux build server (`runon: "linux"`, or
+  `"linux,4c"` for a cargo build). Never run a whole package or crate suite, and never wait
+  on a remote job in a loop: a filtered run that takes over about 15 minutes is too broad.
+  If a failure looks unrelated, rerun that one test by name on the base commit. Phase 1
   runs locally. Heavy local work is allowed only 01:00–08:00 Europe/Madrid; the gate enforces
   this for local suites unless the operator sets `CKE2E_GATE_ANY_HOUR=1`.
 - For a bug fix, add one regression test and show once that it fails without the fix. Do not
