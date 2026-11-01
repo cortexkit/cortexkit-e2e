@@ -116,7 +116,11 @@ describe.if(available)("real AFT #294 contract through subc", () => {
 
   beforeAll(async () => {
     projectRoot = mkdtempSync(join(tmpdir(), "cke2e-proj-"));
-    rig = await Rig.start({ tag: "aft-contract", modules: [{ moduleId: "aft", program: AFT_BIN }] });
+    rig = await Rig.start({
+      tag: "aft-contract",
+      modules: [{ moduleId: "aft", program: AFT_BIN }],
+      scopeOwner: { workdir: projectRoot, targets: ["aft"] },
+    });
     client = await SubcClient.connect({ connectionFile: rig.connectionFile });
     tools = await waitForAft(client, 10_000);
     // One bind per session, reused across tool calls — how a real consumer works
@@ -127,8 +131,9 @@ describe.if(available)("real AFT #294 contract through subc", () => {
       client,
       { kind: "tool_provider", module_id: "aft" },
       { project_root: projectRoot, harness: "runner", session: "contract" },
+      { scope: rig.scope },
     );
-  }, 30_000);
+  }, 120_000);
 
   afterAll(async () => {
     await settleCleanup([() => client?.close(), () => rig?.stop()]);
@@ -156,6 +161,46 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     const readSchema = byName.get("read")!.schema as { properties: Record<string, unknown>; required?: string[] };
     expect(readSchema.properties.path).toBeDefined();
     expect(readSchema.required).toEqual(["path"]);
+  });
+
+  test("scope workdir wins over a conflicting bind folder for relative reads", async () => {
+    const bindRoot = mkdtempSync(join(tmpdir(), "cke2e-bind-decoy-"));
+    const path = "scope-source.txt";
+    writeFileSync(join(projectRoot, path), "scope-workdir-content\n");
+    writeFileSync(join(bindRoot, path), "bind-folder-decoy\n");
+    let route: RouteHandle | undefined;
+    try {
+      // Both folders contain the same relative path. Reading the scope's content
+      // proves that the scope's workdir, not the legacy bind folder, chose the root.
+      route = await routeOpenWithRetry(client,
+        { kind: "tool_provider", module_id: "aft" },
+        { project_root: bindRoot, harness: "runner", session: "scope-precedence" },
+        { scope: rig.scope },
+      );
+      const result = JSON.stringify(await client.request(route, { name: "read", arguments: { path } }));
+      expect(result).toContain("scope-workdir-content");
+      expect(result).not.toContain("bind-folder-decoy");
+    } finally {
+      if (route) await client.closeRoute(route);
+      rmSync(bindRoot, { recursive: true, force: true });
+    }
+  }, 90_000);
+
+  test("a direct carrier cannot open the scope without its private proof", async () => {
+    const { bindProof: _proof, ...scope } = rig.scope;
+    await expect(client.routeOpen(
+      { kind: "tool_provider", module_id: "aft" },
+      { project_root: projectRoot, harness: "runner", session: "missing-proof" },
+      { scope },
+    )).rejects.toMatchObject({ code: "scope_bind_proof_required" });
+  });
+
+  test("a direct carrier cannot open the scope with a different proof", async () => {
+    await expect(client.routeOpen(
+      { kind: "tool_provider", module_id: "aft" },
+      { project_root: projectRoot, harness: "runner", session: "wrong-proof" },
+      { scope: { ...rig.scope, bindProof: Buffer.alloc(32).toString("base64url") } },
+    )).rejects.toMatchObject({ code: "scope_bind_proof_mismatch" });
   });
 
   test("read (Pure): the agent-facing path argument reads the file and returns its content", async () => {

@@ -12,12 +12,14 @@ import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
-import { SubcClient } from "@cortexkit/subc-client";
+import { type RouteScope, SubcClient } from "@cortexkit/subc-client";
 
 import { subcCoreBin } from "./bin.js";
 import { planRigKill } from "./kill-guard.js";
 import { confirmProcess, nativeStartTime, readNativeProcessTable as readProcessTable } from "./process-table.js";
+import { prepareRigScope, RIG_SCOPE_OWNER_ID } from "./rig-scope-owner.js";
 
 export { subcCoreBin } from "./bin.js";
 export { KillRefused } from "./kill-guard.js";
@@ -336,6 +338,12 @@ export interface RigPaths {
 export interface RigOptions {
   tag: string;
   modules: ModuleSpec[];
+  /** A reserved owner gives direct test clients proof-protected, target-limited access. */
+  scopeOwner?: {
+    /** Defaults to the rig directory; fixture projects may supply their own folder. */
+    workdir?: string;
+    targets: string[];
+  };
   /** Fixed port, or 0 to let the OS pick (default 0 for test isolation). */
   port?: number;
   /** Keep the isolated rig directory when startup fails so a conformance specimen can capture it. */
@@ -413,9 +421,16 @@ export class Rig {
     private readonly stderrClosed: Promise<void>,
     private readonly processClosed: Promise<void>,
     readonly processGroupId?: number,
+    private readonly scopeSelector?: RouteScope,
   ) {}
 
   private stopPromise?: Promise<void>;
+
+  /** Keep the proof in the test process, not in module args, env, or daemon config. */
+  get scope(): RouteScope {
+    if (!this.scopeSelector) throw new Error("Rig.start requires scopeOwner to expose a scope");
+    return this.scopeSelector;
+  }
 
   /**
    * Path to the user-tier CortexKit AFT config AFT actually reads
@@ -464,6 +479,10 @@ export class Rig {
         throw new Error(`module '${m.moduleId}' binary missing: ${m.program}`);
       }
     }
+    if (opts.scopeOwner && (opts.modules.some((m) => m.moduleId === RIG_SCOPE_OWNER_ID) ||
+        opts.scopeOwner.targets.length === 0 || opts.scopeOwner.targets.some((target) => !target.trim()))) {
+      throw new Error("scopeOwner requires nonempty targets and an unused reserved owner module id");
+    }
 
     // Before adding a daemon, kill those left behind by test processes that died without
     // stopping their rigs; nothing else ever would.
@@ -488,8 +507,31 @@ export class Rig {
     writeFileSync(ownerPath, JSON.stringify(ownerRecord, null, 2));
 
     const paths: RigPaths = { configHome, runtimeDir, dataHome, cacheHome, home };
+    // "subc-connection.json" is COPIED from the daemon rather than read from it: the rig must know
+    // where to wait BEFORE the daemon exists, so there is nothing to ask. Re-derived 2026-09-07
+    // against subc-core bootstrap.rs:38 and bin/ck.rs:41, which both declare CONNECTION_FILE_NAME
+    // with this exact value. Re-derive it if daemon startup begins failing at waitForConnectionFile:
+    // a rename surfaces as "daemon exited before publishing connection file", which reads as a
+    // daemon startup fault rather than as this constant having gone stale. The directory is NOT
+    // borrowed -- the rig sets XDG_RUNTIME_DIR itself, so only the filename is a copied fact.
+    const connectionFile = join(runtimeDir, "subc-connection.json");
+    const scopeReadyFile = join(dir, "scope-ready.json");
+    let scopeSelector: RouteScope | undefined;
+    const moduleSpecs = [...opts.modules];
+    if (opts.scopeOwner) {
+      const prepared = prepareRigScope(opts.scopeOwner.workdir ?? dir, opts.scopeOwner.targets, connectionFile, scopeReadyFile);
+      scopeSelector = prepared.selector;
+      const scopeConfigFile = join(dir, "scope-owner.json");
+      writeFileSync(scopeConfigFile, JSON.stringify(prepared.config), { mode: 0o600 });
+      moduleSpecs.push({
+        moduleId: RIG_SCOPE_OWNER_ID,
+        program: process.execPath,
+        args: [fileURLToPath(new URL("./rig-scope-owner.ts", import.meta.url)), scopeConfigFile],
+        reserved: true,
+      });
+    }
     const modules: Record<string, unknown> = {};
-    for (const m of opts.modules) {
+    for (const m of moduleSpecs) {
       modules[m.moduleId] = {
         program: m.program,
         args: m.args ?? [],
@@ -515,14 +557,6 @@ export class Rig {
       JSON.stringify({ version: 1, storage: { backend: "sqlite" }, modules }, null, 2),
     );
 
-    // "subc-connection.json" is COPIED from the daemon rather than read from it: the rig must know
-    // where to wait BEFORE the daemon exists, so there is nothing to ask. Re-derived 2026-09-07
-    // against subc-core bootstrap.rs:38 and bin/ck.rs:41, which both declare CONNECTION_FILE_NAME
-    // with this exact value. Re-derive it if daemon startup begins failing at waitForConnectionFile:
-    // a rename surfaces as "daemon exited before publishing connection file", which reads as a
-    // daemon startup fault rather than as this constant having gone stale. The directory is NOT
-    // borrowed -- the rig sets XDG_RUNTIME_DIR itself, so only the filename is a copied fact.
-    const connectionFile = join(runtimeDir, "subc-connection.json");
     try {
       await opts.beforeStart?.({ configHome, runtimeDir, dataHome, cacheHome, home, connectionFile });
     } catch (error) {
@@ -593,6 +627,7 @@ export class Rig {
       stderrClosed,
       processClosed,
       child.pid,
+      scopeSelector,
     );
     try {
       // Inside this try so a failure to record still stops the daemon it just spawned.
@@ -615,9 +650,10 @@ export class Rig {
       // a race CI's parallel load makes near-certain. This makes the rig's contract
       // "configured modules are catalog-live when start() resolves".
       await rig.waitForModulesLive(
-        opts.modules.map((m) => m.moduleId),
+        moduleSpecs.map((m) => m.moduleId),
         20_000,
       );
+      if (scopeSelector) await rig.waitForScopeOwner(scopeReadyFile, 20_000);
     } catch (err) {
       const startupError = err instanceof Error ? err : new Error(String(err));
       let cleanupError: Error | undefined;
@@ -652,6 +688,17 @@ export class Rig {
       await new Promise((r) => setTimeout(r, 25));
     }
     throw new Error("daemon never published its connection file within timeout");
+  }
+
+  private async waitForScopeOwner(readyFile: string, timeoutMs: number): Promise<void> {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      if (this.childErrorRef.value) throw this.childErrorRef.value;
+      if (this.child.exitCode !== null) throw new Error("daemon exited before rig scope sync completed");
+      if (existsSync(readyFile)) return;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+    throw new Error(`rig scope owner did not sync within ${timeoutMs}ms`);
   }
 
   /**

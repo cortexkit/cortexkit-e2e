@@ -17,6 +17,7 @@
 import {
   type BindIdentity,
   isRetryableRouteOpenCode,
+  type RouteOpenOptions,
   type RouteTarget,
   SubcClient,
   SubcError,
@@ -26,16 +27,17 @@ export async function routeOpenWithRetry(
   client: SubcClient,
   target: RouteTarget,
   identity: BindIdentity,
-  opts: { deadlineMs?: number; delayMs?: number } = {},
+  opts: RouteOpenOptions & { deadlineMs?: number; delayMs?: number } = {},
 ): Promise<Awaited<ReturnType<SubcClient["routeOpen"]>>> {
   // A cold module's warm-up (index build, model load) can take tens of seconds on a
   // loaded machine. The deadline bounds that; a refusal that is not transient fails
   // at once.
   const deadline = Date.now() + (opts.deadlineMs ?? 60_000);
   const delayMs = opts.delayMs ?? 400;
+  const { deadlineMs: _deadlineMs, delayMs: _delayMs, ...routeOptions } = opts;
   for (;;) {
     try {
-      return await client.routeOpen(target, identity);
+      return await client.routeOpen(target, identity, routeOptions);
     } catch (err) {
       if (!(err instanceof SubcError) || !isRetryableRouteOpenCode(err.code)) throw err;
       if (Date.now() + delayMs >= deadline) throw err;

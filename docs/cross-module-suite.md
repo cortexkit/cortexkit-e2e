@@ -21,11 +21,26 @@ lives here.
   injects `SUBC_MODULE_ID`, exactly as production does. Tests start a rig with `Rig.start`.
 - AFT, the agents' file and shell tool provider, runs as a supervised module
   (`tests/aft-contract.test.ts`).
+- Direct AFT tests opt into `Rig.start({ ..., scopeOwner: { workdir, targets: ["aft"] } })`.
+  The rig launches a reserved Bun module that syncs one scope and stays connected.
+  `rig.scope` is the route-open selector, including a private 32-byte bind proof;
+  only its SHA-256 hash reaches the owner's configuration. The Direct carrier is
+  limited to AFT. Startup waits for scope sync, not just catalog registration.
+  The scope's workdir supplies the project folder; the legacy `project_root` is
+  still sent for compatibility. A relative-read test deliberately sends a different
+  bind folder to prove that the scope, rather than that field, chooses the root.
 - The consumer in the agentic-loop test is Broca's `broca-run` binary, pointed at the daemon with
   `--subc` (`tests/m2-agentic-loop.test.ts`). The ship gate runs Broca as a supervised module
   (`ck-broca`) driven by two or more session clients over the wire
   (`tests/module-ship-gate.test.ts`). In both, the model's tool calls reach real AFT through the
   daemon.
+- Broca-driven `m2-agentic-loop`, `module-ship-gate`, `astrocyte-progress`, and
+  `tests/chaos/local-c03.linux.test.ts` still use unscoped folders. Broca's scoped sends must
+  come from the owner itself and carry a fetch plan for obtaining the session's
+  tool-provider routes; a Direct carrier is not
+  sufficient, and `broca-run` does not yet open scoped sessions. The scope owner
+  is a separate provider so owner-originated routes and sends can be added without
+  changing the Direct test-client identity.
 - Every other sibling module has a contract test named `tests/<module>-contract.test.ts` covering
   what the module owes the daemon: spawn, registration identity and its management surface.
 - Basal runs as the reserved `basal` module (`tests/basal-contract.test.ts`), proving registration,
