@@ -856,7 +856,11 @@ describe.if(available)("local Linux chaos spike C03", () => {
       const toolResults = observed.events.filter((event) => event.event === "tool_result");
       expect(toolResults).toHaveLength(1);
       expect(toolResults[0]).toMatchObject({ is_error: false });
-      expect(toolResults[0]?.text).toBe(`1: ${nonce}\n`);
+      // AFT may append its health status bar after a blank line (v0.63.4 does:
+      // "\n\n[AFT E? W? | D? U0 C0 | T0]"). Strip exactly that block; the file content itself
+      // must still match byte for byte.
+      const toolText = String(toolResults[0]?.text ?? "").replace(/\n\n\[AFT [^\]\n]*\]$/, "\n");
+      expect(toolText).toBe(`1: ${nonce}\n`);
       expect(observed.events.filter((event) => event.event === "run_finished")).toHaveLength(1);
       expect(mock.state(actionId, 0)).toMatchObject({ state: "Abandoned" });
       expect(mock.state(actionId, 1)).toMatchObject({ state: "DeliveryComplete" });
