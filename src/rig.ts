@@ -777,9 +777,9 @@ export class Rig {
       // unreadable start time drops it. Nothing proven after the shutdown joins this set.
       const survivors = proven.filter((process) => processIsAlive(process));
       for (const leak of survivors.filter((process) => process.pid !== pid)) {
-        // A module child that outlives the daemon's EOF is a leak in that module: production
-        // the daemon's Linux control groups (cgroups) clean it up, but nothing does on macOS.
-        // Name it for its owner.
+        // A module child that outlives the daemon's EOF is a leak in that module. In production
+        // on Linux the daemon's control groups (cgroups) clean it up, but nothing does on
+        // macOS, so name it for its owner.
         console.warn(
           `cke2e: rig ${this.dir}: pid ${leak.pid} outlived the daemon's shutdown and will be killed; ` +
             `its group ${leak.pgid} is led by: ${leak.groupLeaderArgs || "(gone)"}; argv: ${leak.args}`,
