@@ -61,7 +61,10 @@ function fixture(binary = Buffer.from("#!/bin/sh\nfor key in LD_LIBRARY_PATH DYL
     schemaVersion: "chaos.aft-release-pin/v1",
     tag: "v0.47.0",
     tagRef: { ref: "refs/tags/v0.47.0", objectType: "commit", commitSha: original.tagRef.commitSha },
-    workflowRun: { ...original.workflowRun, headBranch: "v0.47.0" },
+    // v1 allows only a run's first attempt and exactly the seven canonical assets; the live v2 pin
+    // may carry a later attempt and the release's extra assets, so drop both here.
+    workflowRun: { ...original.workflowRun, headBranch: "v0.47.0", runAttempt: 1 },
+    assets: structuredClone(original.assets.slice(0, 7)),
     probe: { ...original.probe, stdout: "aft 0.47.0\n" },
   };
   pin.assets = pin.assets.map((asset) => asset.name === binaryAsset.name

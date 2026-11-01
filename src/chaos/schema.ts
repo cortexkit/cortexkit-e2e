@@ -95,7 +95,10 @@ interface AftReleasePinFields {
   repository: "cortexkit/aft";
   tag: string;
   release: { id: number; createdAt: string; publishedAt: string; immutable: boolean; draft: false; prerelease: false };
-  workflowRun: { id: number; event: "push"; headBranch: string; headSha: string; runAttempt: 1; workflowId: number; path: ".github/workflows/release.yml"; status: "completed"; conclusion: "success" };
+  // v1 required attempt 1. v2 records whichever attempt succeeded (AFT's v0.63.4 release ran on
+  // its second), and acquisition still refuses unless GitHub reports that exact attempt, so a
+  // later re-run fails closed.
+  workflowRun: { id: number; event: "push"; headBranch: string; headSha: string; runAttempt: number; workflowId: number; path: ".github/workflows/release.yml"; status: "completed"; conclusion: "success" };
   assets: AftReleaseAssetPin[];
   checksumAssetName: "checksums.sha256";
   platforms: Record<"darwin-arm64" | "darwin-x64" | "linux-arm64" | "linux-x64" | "win32-arm64" | "win32-x64", { assetName: string; assetId: number }>;
@@ -943,7 +946,11 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     assertUniqueField(assets, "name", "reviewed AFT release asset names");
     const assetIds = assets.map((asset) => asset.id);
     if (new Set(assetIds).size !== assetIds.length) throw new Error("reviewed AFT release asset IDs must be unique");
-    if (canonicalAuthorityJson(assets.map((asset) => asset.name)) !== canonicalAuthorityJson(AFT_ASSET_NAMES)) {
+    // v1 pins exactly the canonical set. v2 pins every asset the release has, because acquisition
+    // refuses a release whose asset list differs from the pin and newer AFT releases publish more
+    // than the binaries (debug symbols, ck-aft zips). The canonical set still comes first, in order.
+    const canonicalNames = version === "chaos.aft-release-pin/v2" ? assets.slice(0, AFT_ASSET_NAMES.length) : assets;
+    if (canonicalAuthorityJson(canonicalNames.map((asset) => asset.name)) !== canonicalAuthorityJson(AFT_ASSET_NAMES)) {
       throw new Error("reviewed AFT release assets must exactly cover the canonical platform asset set");
     }
     const assetByName = new Map(assets.map((asset) => [String(asset.name), asset]));

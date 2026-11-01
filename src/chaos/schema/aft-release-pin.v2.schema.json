@@ -48,7 +48,7 @@
         "event": { "const": "push" },
         "headBranch": { "type": "string", "minLength": 1 },
         "headSha": { "type": "string", "pattern": "^[a-f0-9]{40}$" },
-        "runAttempt": { "const": 1 },
+        "runAttempt": { "type": "integer", "minimum": 1, "maximum": 100 },
         "workflowId": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 },
         "path": { "const": ".github/workflows/release.yml" },
         "status": { "const": "completed" },
@@ -56,7 +56,7 @@
       }
     },
     "assets": {
-      "type": "array", "minItems": 7, "maxItems": 7,
+      "type": "array", "minItems": 7, "maxItems": 64,
       "items": {
         "type": "object", "additionalProperties": false, "required": ["name", "id", "size", "sha256", "apiUrl"],
         "properties": {
