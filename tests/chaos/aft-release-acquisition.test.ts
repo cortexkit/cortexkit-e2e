@@ -55,13 +55,36 @@ function fixture(binary = Buffer.from("#!/bin/sh\nfor key in LD_LIBRARY_PATH DYL
   const binaryAsset = original.assets.find((asset) => asset.id === platform.assetId)!;
   const checksum = Buffer.from(`${sha256(binary)}  ${binaryAsset.name}\n`);
   const checksumAsset = original.assets.find((asset) => asset.name === "checksums.sha256")!;
-  const pin = structuredClone(original);
+  // Keep the lightweight v1 coverage independent of the live release pin's tag form and version.
+  const pin: AftReleasePin = {
+    ...structuredClone(original),
+    schemaVersion: "chaos.aft-release-pin/v1",
+    tag: "v0.47.0",
+    tagRef: { ref: "refs/tags/v0.47.0", objectType: "commit", commitSha: original.tagRef.commitSha },
+    workflowRun: { ...original.workflowRun, headBranch: "v0.47.0" },
+    probe: { ...original.probe, stdout: "aft 0.47.0\n" },
+  };
   pin.assets = pin.assets.map((asset) => asset.name === binaryAsset.name
     ? { ...asset, size: binary.byteLength, sha256: sha256(binary) }
     : asset.name === checksumAsset.name
       ? { ...asset, size: checksum.byteLength, sha256: sha256(checksum) }
       : asset);
   return { pin, binary, checksum, asset: binaryAsset };
+}
+
+function annotatedFixture(): ReturnType<typeof fixture> {
+  const data = fixture(Buffer.from("#!/bin/sh\nprintf 'aft 0.63.4\\n'\n"));
+  return {
+    ...data,
+    pin: {
+      ...data.pin,
+      schemaVersion: "chaos.aft-release-pin/v2",
+      tag: "v0.63.4",
+      tagRef: { ref: "refs/tags/v0.63.4", objectType: "tag", tagObjectSha: "a".repeat(40), commitSha: data.pin.tagRef.commitSha },
+      workflowRun: { ...data.pin.workflowRun, headBranch: "v0.63.4" },
+      probe: { ...data.pin.probe, stdout: "aft 0.63.4\n" },
+    },
+  };
 }
 
 function metadata(pin: AftReleasePin, name: string): Record<string, unknown> {
@@ -111,7 +134,8 @@ function fetcherFor(pin: AftReleasePin, binary: Uint8Array, checksum: Uint8Array
     const changed = change?.(url, init);
     if (changed !== undefined) return changed;
     if (url === `${API_BASE}/releases/tags/${pin.tag}`) return response(releaseMetadata(pin));
-    if (url === `${API_BASE}/git/ref/tags/${pin.tag}`) return response({ ref: pin.tagRef.ref, object: { type: pin.tagRef.objectType, sha: pin.tagRef.commitSha } });
+    if (url === `${API_BASE}/git/ref/tags/${pin.tag}`) return response({ ref: pin.tagRef.ref, object: { type: pin.tagRef.objectType, sha: pin.tagRef.objectType === "tag" ? pin.tagRef.tagObjectSha : pin.tagRef.commitSha } });
+    if (pin.tagRef.objectType === "tag" && url === `${API_BASE}/git/tags/${pin.tagRef.tagObjectSha}`) return response({ sha: pin.tagRef.tagObjectSha, object: { type: "commit", sha: pin.tagRef.commitSha } });
     if (url === `${API_BASE}/actions/runs/${pin.workflowRun.id}`) return response(runMetadata(pin));
     const asset = pin.assets.find((candidate) => candidate.apiUrl === url);
     if (asset !== undefined) {
@@ -169,8 +193,103 @@ test("strictly validates the reviewed AFT pin and its platform identity set", ()
   const duplicate = structuredClone(pin);
   duplicate.assets[1] = { ...duplicate.assets[1]!, id: duplicate.assets[0]!.id };
   expect(() => validateAftReleasePin(duplicate)).toThrow("asset IDs must be unique");
-  expect(pin.tagRef.objectType).toBe("commit");
+  expect(pin.tagRef.commitSha).toMatch(/^[a-f0-9]{40}$/);
   expect(pin.platforms[hostPlatform()].assetId).toBeGreaterThan(0);
+});
+
+test("keeps v1 lightweight-only and validates both v2 tag forms strictly", () => {
+  const lightweight = fixture().pin;
+  expect(validateAftReleasePin(lightweight).tagRef.objectType).toBe("commit");
+  const annotated = annotatedFixture().pin;
+  expect(validateAftReleasePin(annotated).tagRef.objectType).toBe("tag");
+  expect(validateAftReleasePin({ ...lightweight, schemaVersion: "chaos.aft-release-pin/v2" }).tagRef.objectType).toBe("commit");
+  expect(() => validateAftReleasePin({ ...lightweight, tagRef: annotated.tagRef })).toThrow("validation failed");
+  expect(() => validateAftReleasePin({ ...lightweight, probe: annotated.probe })).toThrow("validation failed");
+  const invalidPins = [
+    { ...annotated, tagRef: { ...annotated.tagRef, tagObjectSha: undefined } },
+    { ...annotated, tagRef: { ...annotated.tagRef, tagObjectSha: "invalid" } },
+    { ...annotated, tagRef: { ...annotated.tagRef, objectType: "tree" } },
+    { ...annotated, tagRef: { ...annotated.tagRef, unexpected: true } },
+    { ...annotated, workflowRun: { ...annotated.workflowRun, headSha: "f".repeat(40) } },
+    { ...annotated, workflowRun: { ...annotated.workflowRun, headBranch: "v0.47.0" } },
+    { ...annotated, tagRef: { ...annotated.tagRef, ref: "refs/tags/v0.47.0" } },
+    { ...annotated, probe: lightweight.probe },
+    { ...annotated, schemaVersion: "chaos.reviewed-source-pins/v1" },
+  ];
+  for (const pin of invalidPins) expect(() => validateAftReleasePin(pin)).toThrow();
+});
+
+test("acquires an annotated tag only after verifying its reviewed tag object and commit", async () => {
+  const data = annotatedFixture();
+  const directory = root();
+  const pinPath = join(directory, "pin.json");
+  writeFileSync(pinPath, JSON.stringify(data.pin));
+  const pin = loadReviewedAftReleasePin(pinPath);
+  const requests: string[] = [];
+  installFetcher(fetcherFor(pin, data.binary, data.checksum, (url) => { requests.push(url); return undefined; }));
+  const output = join(directory, "aft-bin");
+  await acquire(output, pin, TOKEN);
+  expect(requests.filter((url) => url.includes("/git/tags/"))).toEqual([`${API_BASE}/git/tags/${"a".repeat(40)}`]);
+  expect(requests.indexOf(`${API_BASE}/git/tags/${"a".repeat(40)}`)).toBeLessThan(requests.indexOf(`${API_BASE}/actions/runs/${pin.workflowRun.id}`));
+  expect(readFileSync(output).toString("hex")).toBe(data.binary.toString("hex"));
+  expect(temporaryEntries(directory)).toEqual([]);
+});
+
+test("acquires a v2 lightweight tag without fetching an annotated tag object", async () => {
+  const data = fixture();
+  const pin: AftReleasePin = { ...data.pin, schemaVersion: "chaos.aft-release-pin/v2" };
+  installFetcher(fetcherFor(pin, data.binary, data.checksum, (url) => {
+    expect(url).not.toContain("/git/tags/");
+    return undefined;
+  }));
+  const output = join(root(), "aft-bin");
+  await acquire(output, pin, TOKEN);
+  expect(readFileSync(output).toString("hex")).toBe(data.binary.toString("hex"));
+});
+
+test("rejects an annotated tag ref moved to a different tag object or a lightweight commit", async () => {
+  const data = annotatedFixture();
+  const directory = root();
+  for (const [name, object] of [
+    ["moved", { type: "tag", sha: "f".repeat(40) }],
+    ["lightweight", { type: "commit", sha: data.pin.tagRef.commitSha }],
+  ] as const) {
+    installFetcher(fetcherFor(data.pin, data.binary, data.checksum, (url) => {
+      expect(url).not.toContain("/git/tags/");
+      return url.includes("/git/ref/tags/") ? response({ ref: data.pin.tagRef.ref, object }) : undefined;
+    }));
+    await expect(acquire(join(directory, name), data.pin, TOKEN)).rejects.toThrow("tag no longer resolves to the reviewed tag ref object");
+  }
+  expect(readdirSync(directory)).toEqual([]);
+});
+
+test("rejects an annotated tag object pointing at a different commit", async () => {
+  const data = annotatedFixture();
+  const directory = root();
+  installFetcher(fetcherFor(data.pin, data.binary, data.checksum, (url) => url.includes("/git/tags/")
+    ? response({ sha: "a".repeat(40), object: { type: "commit", sha: "f".repeat(40) } }) : undefined));
+  await expect(acquire(join(directory, "aft-bin"), data.pin, TOKEN)).rejects.toThrow("annotated tag does not peel to the reviewed commit");
+  expect(readdirSync(directory)).toEqual([]);
+});
+
+test("rejects an annotated tag peeling to a non-commit, including another tag", async () => {
+  const data = annotatedFixture();
+  const directory = root();
+  for (const type of ["tag", "tree", "blob"]) {
+    installFetcher(fetcherFor(data.pin, data.binary, data.checksum, (url) => url.includes("/git/tags/")
+      ? response({ sha: "a".repeat(40), object: { type, sha: data.pin.tagRef.commitSha } }) : undefined));
+    await expect(acquire(join(directory, type), data.pin, TOKEN)).rejects.toThrow("annotated tag must peel directly to a commit");
+  }
+  expect(readdirSync(directory)).toEqual([]);
+});
+
+test("rejects an annotated tag API response with a different tag object identity", async () => {
+  const data = annotatedFixture();
+  const directory = root();
+  installFetcher(fetcherFor(data.pin, data.binary, data.checksum, (url) => url.includes("/git/tags/")
+    ? response({ sha: "f".repeat(40), object: { type: "commit", sha: data.pin.tagRef.commitSha } }) : undefined));
+  await expect(acquire(join(directory, "aft-bin"), data.pin, TOKEN)).rejects.toThrow("annotated tag object does not match its reviewed SHA");
+  expect(readdirSync(directory)).toEqual([]);
 });
 
 test("authenticates exact metadata, redirects without credentials, and probes a real downloaded executable", async () => {

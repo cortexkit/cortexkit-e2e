@@ -56,7 +56,7 @@ function selectedPlatform(): AftPlatform {
 }
 
 export function loadReviewedAftReleasePin(path: string): AftReleasePin {
-  return validateAftReleasePin(loadVersionedFile(path, "chaos.aft-release-pin/v1"));
+  return validateAftReleasePin(loadVersionedFile(path));
 }
 
 function apiBase(pin: AftReleasePin): string {
@@ -138,7 +138,8 @@ function assertReleaseMetadata(value: JsonRecord, pin: AftReleasePin): void {
 function assertTagRef(value: JsonRecord, pin: AftReleasePin): void {
   if (stringField(value.ref, "tag ref") !== pin.tagRef.ref) throw new Error("AFT tag ref name does not match the reviewed tag");
   const object = record(value.object, "tag ref object");
-  if (stringField(object.type, "tag ref object type") !== pin.tagRef.objectType || stringField(object.sha, "tag ref object SHA") !== pin.tagRef.commitSha) throw new Error("AFT tag no longer resolves to the reviewed lightweight commit");
+  const expectedSha = pin.tagRef.objectType === "tag" ? pin.tagRef.tagObjectSha : pin.tagRef.commitSha;
+  if (stringField(object.type, "tag ref object type") !== pin.tagRef.objectType || stringField(object.sha, "tag ref object SHA") !== expectedSha) throw new Error("AFT tag no longer resolves to the reviewed tag ref object");
 }
 
 function assertWorkflowRun(value: JsonRecord, pin: AftReleasePin): void {
@@ -152,6 +153,13 @@ async function authenticateAndVerifyMetadata(pin: AftReleasePin, deadline: Absol
   assertReleaseMetadata(release, pin);
   const tagRef = await fetchJson(fetcher, `${base}/git/ref/tags/${pin.tag}`, deadline, token, pin.limits.maxMetadataBytes, "AFT tag ref metadata");
   assertTagRef(tagRef, pin);
+  if (pin.tagRef.objectType === "tag") {
+    const tag = await fetchJson(fetcher, `${base}/git/tags/${pin.tagRef.tagObjectSha}`, deadline, token, pin.limits.maxMetadataBytes, "AFT annotated tag metadata");
+    if (stringField(tag.sha, "annotated tag SHA") !== pin.tagRef.tagObjectSha) throw new Error("AFT annotated tag object does not match its reviewed SHA");
+    const object = record(tag.object, "annotated tag target");
+    if (stringField(object.type, "annotated tag target type") !== "commit") throw new Error("AFT annotated tag must peel directly to a commit");
+    if (stringField(object.sha, "annotated tag commit SHA") !== pin.tagRef.commitSha) throw new Error("AFT annotated tag does not peel to the reviewed commit");
+  }
   const run = await fetchJson(fetcher, `${base}/actions/runs/${pin.workflowRun.id}`, deadline, token, pin.limits.maxMetadataBytes, "AFT release workflow run metadata");
   assertWorkflowRun(run, pin);
   for (const asset of pin.assets) {

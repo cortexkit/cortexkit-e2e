@@ -535,7 +535,7 @@ jobs:
       # AFT is public and remains outside the private GitHub App installation. The acquisition
       # script authenticates every GitHub REST metadata request with the optional workflow token,
       # then verifies the exact reviewed release, run, checksums, binary, and version probe.
-      - name: Acquire reviewed AFT v0.47.0 binary
+      - name: Acquire reviewed AFT v0.63.4 binary
         working-directory: cortexkit-e2e
         env:
           GH_TOKEN: ${{ github.token }}

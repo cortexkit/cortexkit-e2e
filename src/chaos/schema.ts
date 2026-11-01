@@ -35,6 +35,7 @@ export const SCHEMA_FILES = {
   ...CHAOS_AIMOCK_V3_SCHEMA_FILES,
   "chaos.action-identity/v1": "action-identity.v1.schema.json",
   "chaos.aft-release-pin/v1": "aft-release-pin.v1.schema.json",
+  "chaos.aft-release-pin/v2": "aft-release-pin.v2.schema.json",
   "chaos.action-identity/v2": "action-identity.v2.schema.json",
   "chaos.aimock-client-death/v1": "aimock-client-death.v1.schema.json",
   "chaos.aimock-client-replacement/v1": "aimock-client-replacement.v1.schema.json",
@@ -90,11 +91,9 @@ export interface AftReleaseAssetPin {
   apiUrl: string;
 }
 
-export interface AftReleasePin {
-  schemaVersion: "chaos.aft-release-pin/v1";
+interface AftReleasePinFields {
   repository: "cortexkit/aft";
   tag: string;
-  tagRef: { ref: string; objectType: "commit"; commitSha: string };
   release: { id: number; createdAt: string; publishedAt: string; immutable: boolean; draft: false; prerelease: false };
   workflowRun: { id: number; event: "push"; headBranch: string; headSha: string; runAttempt: 1; workflowId: number; path: ".github/workflows/release.yml"; status: "completed"; conclusion: "success" };
   assets: AftReleaseAssetPin[];
@@ -102,8 +101,16 @@ export interface AftReleasePin {
   platforms: Record<"darwin-arm64" | "darwin-x64" | "linux-arm64" | "linux-x64" | "win32-arm64" | "win32-x64", { assetName: string; assetId: number }>;
   allowedRedirectOrigins: string[];
   limits: { deadlineMs: number; maxMetadataBytes: number; maxChecksumBytes: number; maxBinaryBytes: number; maxRedirects: number };
-  probe: { argv: ["--version"]; stdout: "aft 0.47.0\n"; stderr: ""; exitCode: 0; maxOutputBytes: number };
+  probe: { argv: ["--version"]; stdout: string; stderr: ""; exitCode: 0; maxOutputBytes: number };
 }
+
+type AftLightweightTagRef = { ref: string; objectType: "commit"; commitSha: string };
+type AftAnnotatedTagRef = { ref: string; objectType: "tag"; tagObjectSha: string; commitSha: string };
+
+export type AftReleasePin = AftReleasePinFields & (
+  | { schemaVersion: "chaos.aft-release-pin/v1"; tagRef: AftLightweightTagRef; probe: AftReleasePinFields["probe"] & { stdout: "aft 0.47.0\n" } }
+  | { schemaVersion: "chaos.aft-release-pin/v2"; tagRef: AftLightweightTagRef | AftAnnotatedTagRef }
+);
 
 const AFT_ASSET_NAMES = ["checksums.sha256", "aft-darwin-arm64", "aft-darwin-x64", "aft-linux-arm64", "aft-linux-x64", "aft-win32-arm64.exe", "aft-win32-x64.exe"] as const;
 const AFT_PLATFORM_NAMES = ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64", "win32-arm64", "win32-x64"] as const;
@@ -924,7 +931,14 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
     assertUniqueIds(record.checkers as unknown[], "checkers");
     assertUniqueIds(record.capabilities as unknown[], "capabilities");
     assertUniqueIds(record.scenarios as unknown[], "scenarios");
-  } else if (version === "chaos.aft-release-pin/v1") {
+  } else if (version === "chaos.aft-release-pin/v1" || version === "chaos.aft-release-pin/v2") {
+    if (version === "chaos.aft-release-pin/v2") {
+      const tagRef = requireRecord(record.tagRef);
+      const workflowRun = requireRecord(record.workflowRun);
+      if (tagRef.ref !== `refs/tags/${String(record.tag)}`) throw new Error("reviewed AFT tag ref must name the release tag");
+      if (workflowRun.headBranch !== record.tag || workflowRun.headSha !== tagRef.commitSha) throw new Error("reviewed AFT workflow must build the release tag's exact commit");
+      if (requireRecord(record.probe).stdout !== `aft ${String(record.tag).slice(1)}\n`) throw new Error("reviewed AFT probe must match the release tag version");
+    }
     const assets = record.assets as Array<Record<string, unknown>>;
     assertUniqueField(assets, "name", "reviewed AFT release asset names");
     const assetIds = assets.map((asset) => asset.id);
@@ -960,7 +974,9 @@ export function validateVersionedDocument(value: unknown, expectedVersion?: Know
 }
 
 export function validateAftReleasePin(value: unknown): AftReleasePin {
-  return validateVersionedDocument(value, "chaos.aft-release-pin/v1") as unknown as AftReleasePin;
+  const version = requireRecord(value).schemaVersion;
+  if (version !== "chaos.aft-release-pin/v1" && version !== "chaos.aft-release-pin/v2") throw new Error(`expected AFT release pin schema version, got ${String(version)}`);
+  return validateVersionedDocument(value, version) as unknown as AftReleasePin;
 }
 
 export function validateReviewedSourcePins(value: unknown): ReviewedSourcePins {
