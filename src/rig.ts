@@ -773,6 +773,14 @@ export class Rig {
     // is this rig's and only then signals. Its roots are the processes proven before the
     // shutdown that are still running with the same start time.
     if (this.processGroupId !== undefined) {
+      // A module's children may still be exiting when the daemon has gone: basal's workers on
+      // macOS were listed by the guard's first read and gone by its second, which the guard
+      // rightly refuses. So give the proven processes up to 3 s to finish exiting before the
+      // guard looks; this only waits, it signals nothing.
+      const settleBy = Date.now() + 3_000;
+      while (proven.some((process) => process.pid !== pid && processIsAlive(process)) && Date.now() < settleBy) {
+        await new Promise((resolve) => setTimeout(resolve, 50));
+      }
       // processIsAlive re-reads each recorded pid's start time now; a mismatch or an
       // unreadable start time drops it. Nothing proven after the shutdown joins this set.
       const survivors = proven.filter((process) => processIsAlive(process));
