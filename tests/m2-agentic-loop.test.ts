@@ -110,6 +110,9 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     const proofHex = Buffer.from(scope.bindProof!, "base64url").toString("hex");
     result = await runRunner([
       "--scope", `${owner}/${scope.ref}/${scope.scopeEpoch}`,
+      // AFT refuses a tool call on a scoped route unless it names its catalog preset;
+      // broca-run requires one with --scope. "worker" is the preset for an agentic loop.
+      "--preset", "worker",
       "--subc", rig.connectionFile,
       "--base-url", mock.baseUrl,
       "--model", "mock-model",
