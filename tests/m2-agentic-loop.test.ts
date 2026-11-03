@@ -50,9 +50,10 @@ interface JsonEvent {
 }
 
 /** Run the active runner consumer to completion, returning parsed JSON events and its exit code. */
-function runRunner(args: string[]): Promise<{ events: JsonEvent[]; exitCode: number; stderr: string }> {
+function runRunner(args: string[], stdin: string): Promise<{ events: JsonEvent[]; exitCode: number; stderr: string }> {
   return new Promise((resolve) => {
-    const child = spawn(RUNNER_BIN, args, { stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(RUNNER_BIN, args, { stdio: ["pipe", "pipe", "pipe"] });
+    child.stdin.end(stdin);
     let out = "";
     let err = "";
     child.stdout.on("data", (c: Buffer) => (out += c.toString()));
@@ -95,10 +96,20 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
         // answers unknown_module and the loop never reaches its first turn.
         { moduleId: "fusiform", program: FUSIFORM_BIN },
       ],
+      // Since subc-protocol 0.34, AFT runs file tools only on a route opened under a scope,
+      // which supplies the project folder. The rig's scope owner syncs one with this test's
+      // folder as its workdir and AFT as a target.
+      scopeOwner: { workdir: projectRoot, targets: ["aft"] },
     });
     mock = await startReadToolMock({ filePath: "hello.txt" });
 
+    const scope = rig.scope;
+    const owner = scope.owner.kind === "reserved" ? scope.owner.module_id : JSON.stringify(scope.owner);
+    // broca-run reads the scope's bind proof only from stdin, as 64 hex characters, so it
+    // never appears in a process listing.
+    const proofHex = Buffer.from(scope.bindProof!, "base64url").toString("hex");
     result = await runRunner([
+      "--scope", `${owner}/${scope.ref}/${scope.scopeEpoch}`,
       "--subc", rig.connectionFile,
       "--base-url", mock.baseUrl,
       "--model", "mock-model",
@@ -108,7 +119,7 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
       "--prompt", "Read the file hello.txt and report its contents.",
       "--bind-timeout-ms", "30000",
       "--json-events",
-    ]);
+    ], `${proofHex}\n`);
   }, 60_000);
 
   afterAll(async () => {
