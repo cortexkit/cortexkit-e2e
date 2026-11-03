@@ -1,6 +1,7 @@
 import { analyze } from "../verify-authority-split.js";
-import { readFileSync, readdirSync } from "node:fs";
-import { join, relative } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join, relative } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repositoryRoot = join(fileURLToPath(new URL(".", import.meta.url)), "../..");
@@ -33,12 +34,6 @@ function requireUnique(label: string, values: readonly string[]): Set<string> {
     throw new Error(`${label} contains duplicate symbols`);
   }
   return unique;
-}
-
-function bytesEqual(left: Uint8Array, right: Uint8Array): boolean {
-  return (
-    left.length === right.length && left.every((byte, index) => byte === right[index])
-  );
 }
 
 const baselineLines = (await Bun.file(baselinePath).text()).split("\n");
@@ -124,28 +119,40 @@ if (callSites.length !== 2) {
   throw new Error(`guard-bearing bind has ${callSites.length - 1} non-test call sites, expected one`);
 }
 
-const originalLibBytes = await Bun.file(libPath).bytes();
-const originalLibText = new TextDecoder().decode(originalLibBytes);
+const originalLibText = readFileSync(libPath, "utf8");
 if (originalLibText.split(moduleAllowance).length !== 2) {
   throw new Error("authority module dead-code allowance pattern must occur exactly once");
 }
-const originalAuthorityBytes = await Bun.file(authorityPath).bytes();
-const originalAuthorityText = new TextDecoder().decode(originalAuthorityBytes);
+const originalAuthorityText = readFileSync(authorityPath, "utf8");
 if (originalAuthorityText.split(recoveryCompilerAllowance).length !== 2) {
   throw new Error("recovery compiler dead-code allowance pattern must occur exactly once");
 }
 
-let cargo: ReturnType<typeof Bun.spawnSync> | undefined;
+// The instrumented build needs the dead-code allowances removed and a control function
+// added to every owner. Those edits go into a scratch copy of the tracked files, never the
+// checkout: tracked files are read-only in Linux build-server jobs, and an edit there could
+// be left behind if this process died before restoring it. The crate reads files outside
+// native/ (schemas under src/chaos/schema, docs), so the copy is every tracked file, taken
+// from the working tree so uncommitted edits are checked too.
+const scratch = mkdtempSync(join(tmpdir(), "cke2e-reachability-"));
+const inScratch = (path: string) => join(scratch, relative(repositoryRoot, path));
+let cargo: ReturnType<typeof Bun.spawnSync>;
 try {
-  await Bun.write(libPath, originalLibText.replace(moduleAllowance, "mod aimock_v3_authority;"));
-  await Bun.write(
-    authorityPath,
-    originalAuthorityText.replace(recoveryCompilerAllowance, recoveryCompilerModule),
-  );
+  const listed = Bun.spawnSync(["git", "ls-files", "-z"], { cwd: repositoryRoot, env: process.env, stdout: "pipe", stderr: "pipe" });
+  if (!listed.success) throw new Error(`git ls-files failed: ${listed.stderr.toString()}`);
+  const tracked = listed.stdout.toString().split("\0").filter((path) => path.length > 0);
+  if (!tracked.includes(authoritySourceSuffix)) throw new Error("git ls-files did not list the authority source");
+  for (const path of tracked) {
+    const from = join(repositoryRoot, path);
+    if (!existsSync(from)) continue; // deleted in the working tree
+    mkdirSync(dirname(join(scratch, path)), { recursive: true });
+    copyFileSync(from, join(scratch, path));
+  }
+  writeFileSync(inScratch(libPath), originalLibText.replace(moduleAllowance, "mod aimock_v3_authority;"));
   for (const [path, bytes] of ownerOriginals) {
     const source = path === authorityPath ? originalAuthorityText.replace(recoveryCompilerAllowance, recoveryCompilerModule) : new TextDecoder().decode(bytes);
     const owner = relative(join(repositoryRoot, sourcePrefix), path);
-    await Bun.write(path, source + "\nfn " + positiveControl + "_" + owner.replace(/[^a-zA-Z0-9]/g, "_") + "() {}\n");
+    writeFileSync(inScratch(path), source + "\nfn " + positiveControl + "_" + owner.replace(/[^a-zA-Z0-9]/g, "_") + "() {}\n");
   }
   cargo = Bun.spawnSync(
     [
@@ -158,34 +165,22 @@ try {
       "--message-format=json",
     ],
     {
-      cwd: repositoryRoot,
-      env: { ...process.env, CARGO_TERM_COLOR: "never", RUSTC_WRAPPER: "", CARGO_BUILD_RUSTC_WRAPPER: "" },
+      cwd: scratch,
+      env: {
+        ...process.env,
+        CARGO_TERM_COLOR: "never",
+        RUSTC_WRAPPER: "",
+        CARGO_BUILD_RUSTC_WRAPPER: "",
+        // The checkout's own target, so registry dependencies are reused and only the
+        // scratch copy of chaos-wire is rebuilt.
+        CARGO_TARGET_DIR: process.env.CARGO_TARGET_DIR ?? join(repositoryRoot, "target"),
+      },
       stdout: "pipe",
       stderr: "pipe",
     },
   );
 } finally {
-  await Promise.all([
-    Bun.write(authorityPath, originalAuthorityBytes),
-    ...[...ownerOriginals].map(([path, bytes]) => Bun.write(path, bytes)),
-    Bun.write(libPath, originalLibBytes),
-  ]);
-}
-for (const [path, bytes] of ownerOriginals) {
-  if (!bytesEqual(await Bun.file(path).bytes(), bytes)) throw new Error("owner source not restored byte-identically: " + path);
-}
-const restoredLibBytes = await Bun.file(libPath).bytes();
-if (!bytesEqual(restoredLibBytes, originalLibBytes)) {
-  throw new Error("authority reachability enumeration did not restore lib.rs byte-identically");
-}
-const restoredAuthorityBytes = await Bun.file(authorityPath).bytes();
-if (!bytesEqual(restoredAuthorityBytes, originalAuthorityBytes)) {
-  throw new Error(
-    "authority reachability enumeration did not restore aimock_v3_authority.rs byte-identically",
-  );
-}
-if (cargo === undefined) {
-  throw new Error("authority reachability enumeration did not run cargo");
+  rmSync(scratch, { recursive: true, force: true });
 }
 if (!cargo.success) {
   throw new Error(
