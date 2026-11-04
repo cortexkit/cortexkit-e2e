@@ -14,8 +14,12 @@
 - For a bug fix, add one regression test and show once that it fails without the fix. Do not
   write break proofs or mutation rows (scripts or catalogue entries deliberately breaking a
   guard to turn a test red).
-- Never run anything that signals real processes on macOS. The rig-teardown and
-  rig-orphan-reaper suites run only on Linux, on the build server.
+- On macOS, signal processes only through the test rig. Ordinary `Rig.start` and `Rig.stop`
+  are fine: every signal they send goes through the kill guard (`src/kill-guard.ts`), which
+  kills only processes it can prove belong to that rig and refuses otherwise. Never send a
+  signal any other way (`kill`, `pkill`, `process.kill`), and never run the rig-teardown and
+  rig-orphan-reaper suites on macOS: they test killing itself and run only on Linux, on the
+  build server.
 - Pre-approved: regenerate pinned schema catalogs, registries, corpus and manifests with
   their own generators when all differences follow from the cause described in delivery notes;
   report moved digests. Changes to `docs/chaos-aimock-bootstrap-v2-normative/`, its index-pinned
