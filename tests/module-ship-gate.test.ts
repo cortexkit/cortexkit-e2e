@@ -94,11 +94,18 @@ async function scopedSender(rig: Rig, projectRoot: string): Promise<ScopedSender
   }));
   // Scoped sessions fetch their tool schemas from providers. Broca's composer supplies
   // the worker preset's live catalog and digest instead of hand-written tool definitions.
+  // It fetches under the rig's scope, because AFT answers a scoped caller with a different
+  // tool set than an unscoped one, and broca refuses a plan that doesn't match what the
+  // scoped session's routes serve. The bind proof goes on stdin, as 64 hex characters.
+  const scope = rig.scope;
+  const owner = scope.owner.kind === "reserved" ? scope.owner.module_id : JSON.stringify(scope.owner);
   const composer = Bun.spawn([
     RUNNER_SESSION, "--subc", rig.connectionFile, "--project-root", projectRoot,
     "--harness", "runner", "--session", "compose", "--bind-timeout-ms", "30000",
-    "compose-plan", "--items", itemsFile,
-  ], { stdout: "pipe", stderr: "pipe" });
+    "compose-plan", "--items", itemsFile, "--scope", `${owner}/${scope.ref}/${scope.scopeEpoch}`,
+  ], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: process.env });
+  composer.stdin.write(`${Buffer.from(scope.bindProof!, "base64url").toString("hex")}\n`);
+  composer.stdin.end();
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(composer.stdout).text(), new Response(composer.stderr).text(), composer.exited,
   ]);
