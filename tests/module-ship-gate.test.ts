@@ -1,6 +1,6 @@
 // Phase-4 SHIP GATE: the active runner module proven against the real spine.
 //
-//   >=2 runner-session clients ──(session.send / session.subscribe over real wire)─┐
+//   scope-owner sends + >=2 runner-session subscribers over the real wire ────────┐
 //                                                                                  ▼
 //   real subc-core daemon ── supervises ──► active runner module
 //        │                                       │  the coordinator drives run_loop;
@@ -18,11 +18,15 @@
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { SubcClient } from "@cortexkit/subc-client";
+
 import { Rig, subcCoreBin } from "../src/rig.js";
+import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
 import { aftBin, binExists, brocaContract } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
@@ -73,27 +77,50 @@ interface ClientResult {
   stderr: string;
 }
 
-const READ_TOOL = JSON.stringify([
-  {
-    name: "read",
-    description: "Read a file.",
-    input_schema: { type: "object", properties: { filePath: { type: "string" } } },
-  },
-]);
+type SendOutcome =
+  | { state: "active" | "paused" | "finished"; run_id: string }
+  | { state: "pending"; submission_id: string };
 
-interface StreamingClient {
-  result: Promise<ClientResult>;
-  /** Resolve once stdout has reported the requested durable command acknowledgement. */
-  waitFor(predicate: (events: readonly JsonEvent[]) => boolean): Promise<readonly JsonEvent[]>;
+interface ScopedSender {
+  send(session: string, prompt: string): Promise<SendOutcome>;
+  close(): Promise<void>;
 }
 
-/**
- * Spawn the active runner's session client and parse each JSON event as it arrives.
- *
- * The queue proof observes both send acknowledgements from stdout rather than inferring them
- * from process exit, so it remains valid whether the CLI exits at acknowledgement or completion.
- */
-function startStreamingClient(rig: Rig, projectRoot: string, session: string, args: string[]): StreamingClient {
+async function scopedSender(rig: Rig, projectRoot: string): Promise<ScopedSender> {
+  const itemsFile = join(rig.dir, "tool-items.json");
+  writeFileSync(itemsFile, JSON.stringify({
+    tool_items: [{ provider: "aft", preset: "worker", params: {} }],
+    system_text_items: [], step_transform_items: [],
+  }));
+  // Scoped sessions fetch their tool schemas from providers. Broca's composer supplies
+  // the worker preset's live catalog and digest instead of hand-written tool definitions.
+  const composer = Bun.spawn([
+    RUNNER_SESSION, "--subc", rig.connectionFile, "--project-root", projectRoot,
+    "--harness", "runner", "--session", "compose", "--bind-timeout-ms", "30000",
+    "compose-plan", "--items", itemsFile,
+  ], { stdout: "pipe", stderr: "pipe" });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(composer.stdout).text(), new Response(composer.stderr).text(), composer.exited,
+  ]);
+  if (exitCode !== 0) throw new Error(`compose-plan exited ${exitCode}: ${stderr}`);
+  const plan: unknown = JSON.parse(stdout);
+  const client = await SubcClient.connect({ connectionFile: rig.connectionFile });
+  return {
+    send: async (session, prompt) => {
+      // This is broca-session's session.send envelope with --model mock/mock-model
+      // and --plan: model is split into provider/model, and plan replaces tools.
+      const reply = await client.call<{ result?: SendOutcome }>(RIG_SCOPE_OWNER_ID, "session.send", {
+        send_id: randomUUID(), prompt, model: { provider: "mock", model: "mock-model" }, plan,
+      }, { identity: { project_root: projectRoot, harness: "runner", session }, timeoutMs: 30_000 });
+      if (!reply.result) throw new Error(`session.send refused: ${JSON.stringify(reply)}`);
+      return reply.result;
+    },
+    close: async () => { client.close(); },
+  };
+}
+
+/** Spawn a direct read-only session client; sends must originate from the scope owner. */
+function spawnClient(rig: Rig, projectRoot: string, session: string, args: string[]): Promise<ClientResult> {
   const child = spawn(
     RUNNER_SESSION,
     [
@@ -108,84 +135,23 @@ function startStreamingClient(rig: Rig, projectRoot: string, session: string, ar
     ],
     { stdio: ["ignore", "pipe", "pipe"] },
   );
-  const events: JsonEvent[] = [];
+  let stdout = "";
   let err = "";
-  let pendingStdout = "";
-  let complete = false;
-  let resultValue: ClientResult | undefined;
-  let resolveResult!: (result: ClientResult) => void;
-  const result = new Promise<ClientResult>((resolve) => {
-    resolveResult = resolve;
-  });
-  const waiters: Array<{
-    predicate: (events: readonly JsonEvent[]) => boolean;
-    resolve: (events: readonly JsonEvent[]) => void;
-    reject: (error: Error) => void;
-  }> = [];
-
-  const notifyWaiters = (): void => {
-    for (let index = waiters.length - 1; index >= 0; index -= 1) {
-      const waiter = waiters[index];
-      if (waiter?.predicate(events)) {
-        waiters.splice(index, 1);
-        waiter.resolve([...events]);
-      }
-    }
-  };
-  const recordLine = (line: string): void => {
-    const trimmed = line.trim();
-    if (!trimmed.startsWith("{")) return;
-    try {
-      events.push(JSON.parse(trimmed) as JsonEvent);
-      notifyWaiters();
-    } catch {
-      // Non-event diagnostic lines can be interleaved with the JSON event stream.
-    }
-  };
-  const drainStdout = (): void => {
-    const newline = pendingStdout.lastIndexOf("\n");
-    if (newline < 0) return;
-    const completeLines = pendingStdout.slice(0, newline);
-    pendingStdout = pendingStdout.slice(newline + 1);
-    for (const line of completeLines.split("\n")) recordLine(line);
-  };
-
-  child.stdout.on("data", (chunk: Buffer) => {
-    pendingStdout += chunk.toString();
-    drainStdout();
-  });
+  child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
   child.stderr.on("data", (chunk: Buffer) => (err += chunk.toString()));
   child.on("error", (error) => (err += `${error.message}\n`));
-  child.on("close", (code) => {
-    const trailing = pendingStdout;
-    pendingStdout = "";
-    if (trailing) recordLine(trailing);
-    complete = true;
-    resultValue = { events, exitCode: code ?? -1, stderr: err };
-    notifyWaiters();
-    for (const waiter of waiters.splice(0)) {
-      waiter.reject(new Error(`session client exited before the required event: ${err}`));
-    }
-    resolveResult(resultValue);
-  });
-
-  return {
-    result,
-    waitFor: (predicate) => {
-      if (predicate(events)) return Promise.resolve([...events]);
-      if (complete) {
-        return Promise.reject(new Error(`session client exited before the required event: ${resultValue?.stderr ?? ""}`));
+  return new Promise((resolve) => child.on("close", (code) => {
+    const events: JsonEvent[] = [];
+    for (const line of stdout.split("\n")) {
+      if (!line.trim().startsWith("{")) continue;
+      try {
+        events.push(JSON.parse(line) as JsonEvent);
+      } catch {
+        // Non-event diagnostic lines can be interleaved with the JSON event stream.
       }
-      return new Promise<readonly JsonEvent[]>((resolve, reject) => {
-        waiters.push({ predicate, resolve, reject });
-      });
-    },
-  };
-}
-
-/** Spawn the active runner's session client; resolve parsed JSON events and its exit code. */
-function spawnClient(rig: Rig, projectRoot: string, session: string, args: string[]): Promise<ClientResult> {
-  return startStreamingClient(rig, projectRoot, session, args).result;
+    }
+    resolve({ events, exitCode: code ?? -1, stderr: err });
+  }));
 }
 
 /** A spawned-but-not-awaited client handle (for a long-lived observer). */
@@ -198,6 +164,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   let mock: ModuleMockHandle;
   let projectRoot: string;
   let nonce: string;
+  let sender: ScopedSender;
 
   beforeAll(async () => {
     projectRoot = mkdtempSync(join(tmpdir(), "cke2e-ship-"));
@@ -215,6 +182,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // tools to aft.
     rig = await Rig.start({
       tag: "ship-gate",
+      scopeOwner: { workdir: projectRoot, targets: ["broca", "aft"] },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         {
@@ -227,10 +195,11 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
         },
       ],
     });
+    sender = await scopedSender(rig, projectRoot);
   }, 60_000);
 
   afterAll(async () => {
-    await settleCleanup([() => mock?.stop(), () => rig?.stop()]);
+    await settleCleanup([() => sender?.close(), () => mock?.stop(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
   });
 
@@ -240,30 +209,33 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   test("multi-client fan-out: two subscribers both see the run's control stream", async () => {
     const session = "fanout";
     const servedBefore = mock.servedChatTurns();
-    // Start two observers (each waits for 1 RunFinished), THEN drive one turn.
-    const obsA = startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]);
-    const obsB = startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]);
-    // Small delay so both observers are attached before the run produces events. (Both
-    // subscribe from "start", so even a late attach replays from seq 1 — the delay just keeps
-    // the assertion about LIVE fan-out honest.)
-    await new Promise((r) => setTimeout(r, 500));
+    const gate = mock.holdNextUserTurn("EP0");
+    let observers!: [Promise<ClientResult>, Promise<ClientResult>];
+    try {
+      expect((await sender.send(session, "EP0 read hello.txt and report it")).state).toBe("active");
+      await gate.held;
+      // The owner's send establishes the scoped storage address before unscoped readers
+      // resolve it. Hold the provider until both direct observers can attach for live fan-out.
+      observers = [
+        startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]),
+        startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]),
+      ];
+      await new Promise((r) => setTimeout(r, 500));
+    } finally {
+      gate.release();
+    }
 
-    const driver = await spawnClient(rig, projectRoot, session, [
-      "run",
-      "--prompt", "EP0 read hello.txt and report it",
-      "--model", "mock/mock-model",
-      "--tools", READ_TOOL,
-    ]);
-    expect(driver.exitCode).toBe(0);
-    expect(driver.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
-
-    const [a, b] = await Promise.all([obsA, obsB]);
+    const [a, b] = await Promise.all(observers);
     for (const [name, obs] of [["A", a], ["B", b]] as const) {
+      expect(obs.exitCode, obs.stderr).toBe(0);
       const started = obs.events.find((e) => e.event === "run_started");
       const toolCall = obs.events.find((e) => e.event === "tool_call");
       const finished = obs.events.find((e) => e.event === "run_finished");
       expect(started, `observer ${name} saw run_started`).toBeDefined();
       expect(toolCall?.name, `observer ${name} saw the read tool call`).toBe("read");
+      const toolResult = obs.events.find((e) => e.event === "tool_result");
+      expect(toolResult?.is_error).toBe(false);
+      expect(String(toolResult?.text)).toContain(nonce);
       expect(finished?.reason, `observer ${name} saw the run finish`).toBe("Completed");
     }
     // Anti-false-green: the one turn served exactly 2 chat requests (read + answer). A hung
@@ -279,37 +251,24 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   test("multi-turn lineage: a queued 2nd episode drains and runs a REAL tool", async () => {
     const session = "multiturn";
     const servedBefore = mock.servedChatTurns();
-    // An observer drains BOTH episodes (until 2 RunFinished). It attaches from start, so it
-    // replays episode 1 from seq 1 and continues through episode 2 with no gap.
-    const observer = startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "2"]);
-    await new Promise((r) => setTimeout(r, 500));
-
-    // One client sends BOTH prompts back-to-back on the SAME connection. Hold EP0 only after
-    // its provider request reaches aimock, so EP1's acknowledgement must observe EP0 as Active.
+    // Both sends use the same client and the owner's cached scoped route. Hold EP0 at
+    // the provider so EP1's durable acknowledgement must observe EP0 as Active.
     const gate = mock.holdNextUserTurn("EP0");
-    const sender = startStreamingClient(rig, projectRoot, session, [
-      "send",
-      "--prompt", "EP0 read hello.txt and report it",
-      "--prompt", "EP1 read hello.txt and report it",
-      "--model", "mock/mock-model",
-      "--tools", READ_TOOL,
-    ]);
+    let observer!: Promise<ClientResult>;
     try {
+      const first = await sender.send(session, "EP0 read hello.txt and report it");
       await gate.held;
-      const acknowledgementEvents = await sender.waitFor(
-        (events) => events.filter((event) => event.event === "send").length === 2,
-      );
-      const sends = acknowledgementEvents.filter((event) => event.event === "send");
+      // Unscoped subscribers may observe the owner's session; only sends require owner
+      // authority. Observe both episodes from the first durable event.
+      observer = startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "2"]);
+      const second = await sender.send(session, "EP1 read hello.txt and report it");
       // EP0 started a run; EP1 (sent while EP0 is held Active) durably queued.
-      expect(sends[0]?.state).toBe("active");
-      expect(sends[1]?.state, "the 2nd send while active must durably QUEUE (Pending)").toBe("pending");
+      expect(first.state).toBe("active");
+      expect(second.state, "the 2nd send while active must durably QUEUE (Pending)").toBe("pending");
     } finally {
       // Never strand the provider request if an acknowledgement assertion fails.
       gate.release();
     }
-    const senderResult = await sender.result;
-    expect(senderResult.exitCode).toBe(0);
-
     // The observer drains BOTH episodes. The inter-episode idle (EP0 finish → EP1 drain) can
     // exceed the old 10s per-event timeout; the stream must NOT error on that idle (the
     // regression guard for the subscribe idle-timeout fix).
@@ -340,12 +299,12 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   // delivers EP1's events. Before the idle-timeout fix this spuriously errored after 10s.
   test("a parked subscriber survives a >10s idle gap between turns", async () => {
     const session = "idle-gap";
+    expect((await sender.send(session, "EP0 read hello.txt and report it")).state).toBe("active");
     const observer = startClient(rig, projectRoot, session, ["subscribe", "--from", "start", "--until-runs", "2"]);
-    await new Promise((r) => setTimeout(r, 500));
 
-    // Episode 0: send + drain to terminal (a separate run client so the lineage goes IDLE).
+    // Drain episode 0 to terminal so the lineage goes IDLE while the observer stays parked.
     const ep0 = await spawnClient(rig, projectRoot, session, [
-      "run", "--prompt", "EP0 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
+      "subscribe", "--from", "start", "--until-runs", "1",
     ]);
     expect(ep0.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
 
@@ -356,10 +315,8 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     await new Promise((r) => setTimeout(r, 12_000));
 
     // Episode 1: append a new turn to the idle lineage. The parked observer must deliver it.
-    const ep1 = await spawnClient(rig, projectRoot, session, [
-      "send", "--prompt", "EP1 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
-    ]);
-    expect(ep1.events.find((e) => e.event === "send")?.state).toBe("active");
+    const ep1 = await sender.send(session, "EP1 read hello.txt and report it");
+    expect(ep1.state).toBe("active");
 
     const obs = await observer;
     expect(obs.exitCode, "the parked observer survived the >10s idle and delivered EP1").toBe(0);
@@ -384,6 +341,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // force the real reopen path), well under the test's waits.
     const ttlRig = await Rig.start({
       tag: "reopen",
+      scopeOwner: { workdir: ttlRoot, targets: ["broca", "aft"] },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         {
@@ -398,19 +356,17 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
       ],
     });
 
+    let ttlSender: ScopedSender | undefined;
     try {
+      ttlSender = await scopedSender(ttlRig, ttlRoot);
       const session = "reopen";
 
       // Episode 0: an observer captures the run's events + its LAST durable cursor, then exits
       // (so it's not holding the actor open). It drains 1 run.
-      const obs0 = startClient(ttlRig, ttlRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]);
-      await new Promise((r) => setTimeout(r, 300));
-      const driver0 = await spawnClient(ttlRig, ttlRoot, session, [
-        "run", "--prompt", "EP0 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
-      ]);
-      expect(driver0.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
-      const o0 = await obs0;
+      expect((await ttlSender.send(session, "EP0 read hello.txt and report it")).state).toBe("active");
+      const o0 = await spawnClient(ttlRig, ttlRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]);
       expect(o0.exitCode).toBe(0);
+      expect(o0.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
       const cursor = o0.events.find((e) => e.event === "observed")?.cursor as string;
       expect(cursor, "the observer reported its last-processed durable cursor").toMatch(/^\d+:\d+$/);
 
@@ -427,12 +383,9 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
       // Episode 1: a NEW send REOPENS the lineage (fresh actor + lease acquire) and APPENDS a
       // 2nd episode (auto-append: the lineage's last episode is finished — a new turn
       // on an idle lineage is an append). The send returns Active; a separate cursor-resubscribe
-      // drains it. (We resubscribe from EP0's cursor BEFORE EP1 runs, so the replay captures
-      // EP1 live-after-reopen, proving the cursor survives the actor boundary.)
-      const send1 = await spawnClient(ttlRig, ttlRoot, session, [
-        "send", "--prompt", "EP1 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
-      ]);
-      expect(send1.events.find((e) => e.event === "send")?.state, "EP1 reopened the lineage + started").toBe("active");
+      // drains it, proving the cursor survives the actor boundary.
+      const send1 = await ttlSender.send(session, "EP1 read hello.txt and report it");
+      expect(send1.state, "EP1 reopened the lineage + started").toBe("active");
 
       // RESUBSCRIBE FROM THE CURSOR: replay strictly AFTER episode 0's last-processed position.
       // The reopened actor's ring starts fresh, so a from-cursor replay below the live tail is
@@ -473,7 +426,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
         "both episodes' real tool results reconstruct from the WAL",
       ).toBe(2);
     } finally {
-      await settleCleanup([() => ttlMock.stop(), () => ttlRig.stop()]);
+      await settleCleanup([() => ttlSender?.close(), () => ttlMock.stop(), () => ttlRig.stop()]);
       rmSync(ttlRoot, { recursive: true, force: true });
     }
   }, 60_000);
@@ -484,12 +437,14 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   // surface), and run.cancel{run_id} stops an active run.
   test("run-keyed run.status resolves a finished run's terminal over the wire (the index)", async () => {
     const session = "runstatus";
-    // Drive a turn to completion (a separate run client so the lineage records a terminal).
+    // Send through the owner, then drain the direct subscription to a durable terminal.
+    const sent = await sender.send(session, "EP0 read hello.txt and report it");
+    if (sent.state !== "active") throw new Error(`expected active send, got ${sent.state}`);
     const driver = await spawnClient(rig, projectRoot, session, [
-      "run", "--prompt", "EP0 read hello.txt and report it", "--model", "mock/mock-model", "--tools", READ_TOOL,
+      "subscribe", "--from", "start", "--until-runs", "1",
     ]);
     expect(driver.exitCode).toBe(0);
-    const runId = driver.events.find((e) => e.event === "send")?.run_id as string;
+    const runId = sent.run_id;
     expect(runId, "the run got a durable run_id").toBeTruthy();
     expect(driver.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
 

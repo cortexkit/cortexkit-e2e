@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ScopeSyncReply, SubcProviderConnectOptions } from "@cortexkit/subc-client";
+import type { ProviderRequestContext, RouteHandle, ScopeSyncReply, SubcProviderConnectOptions } from "@cortexkit/subc-client";
 
 import { prepareRigScope, RIG_SCOPE_OWNER_ID, serveRigScope } from "../src/rig-scope-owner.js";
 
@@ -77,6 +77,94 @@ describe("rig scope owner", () => {
     closed.resolve();
     await serving;
     expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  test("relays session.send with the owner's scope and the caller's session identity without unwrapping replies", async () => {
+    const { config } = fixture();
+    const closed = deferred<void>();
+    const close = mock(async () => {});
+    const clientClose = mock(async () => {});
+    const replies = [
+      { result: { state: "active", run_id: "run-1", extra: { preserved: true } } },
+      { error: { code: "send_refused", message: "broca's reply" } },
+    ];
+    let replyIndex = 0;
+    const call = mock(async () => replies[replyIndex++]);
+    const connectClient = mock(async () => ({ call, close: clientClose }));
+    let options!: SubcProviderConnectOptions;
+    const serving = serveRigScope(config, async (input) => {
+      options = input;
+      return {
+        scopeSync: async () => ({ generation: 1, results: [{ ref: "rig", scope_epoch: 1, outcome: "created" }], ended: [] }),
+        closed: closed.promise,
+        close,
+      };
+    }, connectClient);
+    await Promise.resolve();
+    const handle = { channel: 1, epoch: 1 } as RouteHandle;
+    const identity = { project_root: roots[0]!, harness: "runner", session: "multiturn" };
+    const context: ProviderRequestContext = {
+      handle, signal: new AbortController().signal, emit: async () => {}, currentEpoch: () => 1,
+    };
+    try {
+      expect(options.manifest.provides).toMatchObject([
+        { role: "management_surface", operations: [{ name: "session.send", kind: "mutate" }] },
+      ]);
+      expect(await options.onBind!({ handle, identity, target: { kind: "management_surface", module_id: RIG_SCOPE_OWNER_ID } })).toBe(true);
+      for (let index = 0; index < replies.length; index++) {
+        const params = { send_id: `send-${index}`, prompt: `EP${index}`, model: { provider: "mock", model: "mock-model" }, tools: [] };
+        const response = await options.handler(handle, new TextEncoder().encode(JSON.stringify({ method: "session.send", params })), context);
+        expect(JSON.parse(new TextDecoder().decode(response!))).toEqual(replies[index]);
+        expect(call).toHaveBeenLastCalledWith("broca", "session.send", params, {
+          identity,
+          scope: { owner: { kind: "reserved", module_id: RIG_SCOPE_OWNER_ID }, ref: "rig", scopeEpoch: 1 },
+          signal: context.signal,
+          timeoutMs: 30_000,
+        });
+      }
+      expect(connectClient).toHaveBeenCalledTimes(1);
+      expect(connectClient).toHaveBeenCalledWith({ connectionFile: config.connectionFile });
+      expect(clientClose).not.toHaveBeenCalled();
+      await options.onRouteGone!(handle);
+      await expect(Promise.resolve().then(() => options.handler(handle,
+        new TextEncoder().encode(JSON.stringify({ method: "session.send", params: {} })), context,
+      ))).rejects.toThrow("requires a bound session identity");
+      expect(call).toHaveBeenCalledTimes(2);
+    } finally {
+      closed.resolve();
+      await serving;
+    }
+    expect(clientClose).toHaveBeenCalledTimes(1);
+    expect(close).toHaveBeenCalledTimes(1);
+  });
+
+  test.each(["session.subscribe", "run.stop", "tools.call"])("refuses unlisted management operation %s before opening a broca client", async (method) => {
+    const { config } = fixture();
+    const closed = deferred<void>();
+    const connectClient = mock(async () => ({ call: mock(async () => ({})), close: async () => {} }));
+    let options!: SubcProviderConnectOptions;
+    const serving = serveRigScope(config, async (input) => {
+      options = input;
+      return {
+        scopeSync: async () => ({ generation: 1, results: [{ ref: "rig", scope_epoch: 1, outcome: "created" }], ended: [] }),
+        closed: closed.promise,
+        close: async () => {},
+      };
+    }, connectClient);
+    await Promise.resolve();
+    const handle = { channel: 1, epoch: 1 } as RouteHandle;
+    const context: ProviderRequestContext = {
+      handle, signal: new AbortController().signal, emit: async () => {}, currentEpoch: () => 1,
+    };
+    try {
+      await expect(Promise.resolve().then(() => options.handler(handle,
+        new TextEncoder().encode(JSON.stringify({ method, params: {} })), context,
+      ))).rejects.toThrow(`refuses management operation: ${method}`);
+      expect(connectClient).not.toHaveBeenCalled();
+    } finally {
+      closed.resolve();
+      await serving;
+    }
   });
 
   test.each([

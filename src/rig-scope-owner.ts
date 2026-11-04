@@ -10,9 +10,13 @@ import { createHash, randomBytes } from "node:crypto";
 import { readFileSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 
 import {
+  type BindIdentity,
+  type ConnectOptions,
   managementSurfaceManifest,
+  type RouteHandle,
   type RouteScope,
   type ScopeRecord,
+  SubcClient,
   SubcProvider,
   type SubcProviderConnectOptions,
 } from "@cortexkit/subc-client";
@@ -55,15 +59,44 @@ export function prepareRigScope(
 }
 
 type ScopeOwnerProvider = Pick<SubcProvider, "scopeSync" | "closed" | "close">;
+type ScopeOwnerClient = {
+  call: (...args: Parameters<SubcClient["call"]>) => Promise<unknown>;
+  close: SubcClient["close"];
+};
 
 export async function serveRigScope(
   config: RigScopeOwnerConfig,
   connect: (options: SubcProviderConnectOptions) => Promise<ScopeOwnerProvider> = (options) => SubcProvider.connect(options),
+  connectClient: (options: ConnectOptions) => Promise<ScopeOwnerClient> = (options) => SubcClient.connect(options),
 ): Promise<void> {
+  const identities = new Map<RouteHandle, BindIdentity>();
+  const scope: RouteScope = {
+    owner: { kind: "reserved", module_id: RIG_SCOPE_OWNER_ID },
+    ref: config.record.scope_ref,
+    scopeEpoch: config.record.scope_epoch,
+  };
+  let client: Promise<ScopeOwnerClient> | undefined;
   const provider = await connect({
     connectionFile: config.connectionFile,
-    manifest: managementSurfaceManifest({ moduleId: RIG_SCOPE_OWNER_ID, operations: [] }),
-    handler: async () => { throw new Error("rig scope owner has no management operations"); },
+    manifest: managementSurfaceManifest({ moduleId: RIG_SCOPE_OWNER_ID, operations: [{ name: "session.send", kind: "mutate" }] }),
+    onBind: ({ handle, identity }) => {
+      identities.set(handle, identity);
+      return true;
+    },
+    onRouteGone: (handle) => { identities.delete(handle); },
+    handler: async (handle, body, context) => {
+      const { method, params } = JSON.parse(new TextDecoder().decode(body));
+      if (method !== "session.send") throw new Error(`rig scope owner refuses management operation: ${method}`);
+      const identity = identities.get(handle);
+      if (!identity) throw new Error("rig scope owner requires a bound session identity");
+      // Broca admits scoped sessions only from their owner, not an unsupervised test
+      // client. This supervised process uses its launch identity and caches a route per session.
+      client ??= connectClient({ connectionFile: config.connectionFile });
+      const reply = await (await client).call("broca", method, params, {
+        identity, scope, signal: context.signal, timeoutMs: 30_000,
+      });
+      return new TextEncoder().encode(JSON.stringify(reply));
+    },
   });
   try {
     const reply = await provider.scopeSync(1, [config.record]);
@@ -78,7 +111,11 @@ export async function serveRigScope(
     renameSync(`${config.readyFile}.tmp`, config.readyFile);
     await provider.closed;
   } finally {
-    await provider.close();
+    try {
+      if (client) await (await client).close();
+    } finally {
+      await provider.close();
+    }
   }
 }
 
