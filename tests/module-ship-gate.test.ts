@@ -96,7 +96,9 @@ async function scopedSender(rig: Rig, projectRoot: string): Promise<ScopedSender
   // the worker preset's live catalog and digest instead of hand-written tool definitions.
   // It fetches under the rig's scope, because AFT answers a scoped caller with a different
   // tool set than an unscoped one, and broca refuses a plan that doesn't match what the
-  // scoped session's routes serve. The bind proof goes on stdin, as 64 hex characters.
+  // scoped session's routes serve. The bind proof is the scope's private secret: it shows
+  // the daemon that this process may use the rig's scope. broca-session reads it from
+  // stdin, as 64 hex characters, so it never appears in a process listing.
   const scope = rig.scope;
   const owner = scope.owner.kind === "reserved" ? scope.owner.module_id : JSON.stringify(scope.owner);
   const composer = Bun.spawn([

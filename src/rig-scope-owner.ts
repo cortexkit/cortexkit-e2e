@@ -91,8 +91,10 @@ export async function serveRigScope(
       if (method !== "session.send") throw new Error(`rig scope owner refuses management operation: ${method}`);
       const identity = identities.get(handle);
       if (!identity) throw new Error("rig scope owner requires a bound session identity");
-      // Broca admits scoped sessions only from their owner, not an unsupervised test
-      // client. This supervised process uses its launch identity and caches a route per session.
+      // Broca admits a scoped session only from the scope's owner, and refuses a test client
+      // that opens it directly (scope_owner_mismatch). So this module, which the daemon knows
+      // as the scope's reserved owner, makes the call itself. It reuses the session identity
+      // the test bound its route with, so the test still names the session.
       client ??= connectClient({ connectionFile: config.connectionFile });
       const reply = await (await client).call("broca", method, params, {
         identity, scope, signal: context.signal, timeoutMs: 30_000,
