@@ -20,9 +20,18 @@ failed=0
 export GITHUB_SHA="${GITHUB_SHA:-$(git rev-parse HEAD)}"
 export GATE_SCRATCH="$scratch"
 
+# Under bash 3.2 (macOS's /bin/bash), `set -u` aborting on an unbound variable runs this
+# EXIT trap with $? = 0, so the gate would report success having run only part of its
+# checks. Every intended exit sets `finished=1` first; a 0 without it is turned into a
+# failure. Nonzero statuses pass through unchanged.
+finished=0
 summary() {
   local rc=$?
   trap - EXIT
+  if [ "$rc" -eq 0 ] && [ "$finished" != 1 ]; then
+    echo "Gate stopped before finishing (a shell error ended it); treating as failure." >&2
+    rc=1
+  fi
   echo
   echo "Gate summary (SKIP means not covered, not passed):"
   local file name result duration
@@ -245,12 +254,13 @@ if [ "$mode" = --remote-rust ] || [ "$mode" = --remote-linux ]; then
   active=rust
   checks
   if [ "$mode" = --remote-linux ]; then active=linux; checks; fi
+  finished=1
   exit "$failed"
 fi
 
 active=fast
 checks
-if [ "$mode" = --phase-1 ]; then exit 0; fi
+if [ "$mode" = --phase-1 ]; then finished=1; exit 0; fi
 
 limitations
 hour="$(TZ=Europe/Madrid date +%H)"
@@ -314,4 +324,5 @@ if ! wait "$remote_pid"; then failed=1; fi
 for pid in ${local_pids[@]+"${local_pids[@]}"}; do
   if ! wait "$pid"; then failed=1; fi
 done
+finished=1
 exit "$failed"

@@ -31,11 +31,16 @@ policy_path="$GITHUB_ACTION_PATH/../../../chaos/reviewed-toolchain-pins.json"
 work_dir="$(mktemp -d "$RUNNER_TEMP/reviewed-bun-work.XXXXXX")"
 install_root="$(mktemp -d "$RUNNER_TEMP/reviewed-bun-install.XXXXXX")"
 succeeded=false
+# `succeeded` is set only after the last step. Under bash 3.2, a `set -u` abort reaches
+# this EXIT trap with $? = 0, so a 0 without `succeeded` is turned into a failure.
 cleanup() {
+  local rc=$?
   rm -rf -- "$work_dir"
   if [[ "$succeeded" != true ]]; then
     rm -rf -- "$install_root"
+    if [[ "$rc" -eq 0 ]]; then rc=1; fi
   fi
+  exit "$rc"
 }
 trap cleanup EXIT
 
