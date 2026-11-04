@@ -14,7 +14,7 @@ import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { type RouteScope, SubcClient } from "@cortexkit/subc-client";
+import { type RouteScope, type ScopeCarrier, SubcClient } from "@cortexkit/subc-client";
 
 import { subcCoreBin } from "./bin.js";
 import { planRigKill, proveRigProcesses } from "./kill-guard.js";
@@ -351,6 +351,8 @@ export interface RigOptions {
     /** Defaults to the rig directory; fixture projects may supply their own folder. */
     workdir?: string;
     targets: string[];
+    /** Other scoped-route callers; the direct test client's target list stays unchanged. */
+    additionalCarriers?: readonly ScopeCarrier[];
   };
   /** Fixed port, or 0 to let the OS pick (default 0 for test isolation). */
   port?: number;
@@ -527,7 +529,10 @@ export class Rig {
     let scopeSelector: RouteScope | undefined;
     const moduleSpecs = [...opts.modules];
     if (opts.scopeOwner) {
-      const prepared = prepareRigScope(opts.scopeOwner.workdir ?? dir, opts.scopeOwner.targets, connectionFile, scopeReadyFile);
+      const prepared = prepareRigScope(
+        opts.scopeOwner.workdir ?? dir, opts.scopeOwner.targets, connectionFile, scopeReadyFile,
+        opts.scopeOwner.additionalCarriers,
+      );
       scopeSelector = prepared.selector;
       const scopeConfigFile = join(dir, "scope-owner.json");
       writeFileSync(scopeConfigFile, JSON.stringify(prepared.config), { mode: 0o600 });

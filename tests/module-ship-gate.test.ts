@@ -182,7 +182,11 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // tools to aft.
     rig = await Rig.start({
       tag: "ship-gate",
-      scopeOwner: { workdir: projectRoot, targets: ["broca", "aft"] },
+      scopeOwner: {
+        workdir: projectRoot, targets: ["broca", "aft"],
+        // Broca fetches and calls AFT tools as its supervised module principal.
+        additionalCarriers: [{ principal: { kind: "reserved", module_id: "broca" }, targets: ["aft"] }],
+      },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         {
@@ -341,7 +345,10 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // force the real reopen path), well under the test's waits.
     const ttlRig = await Rig.start({
       tag: "reopen",
-      scopeOwner: { workdir: ttlRoot, targets: ["broca", "aft"] },
+      scopeOwner: {
+        workdir: ttlRoot, targets: ["broca", "aft"],
+        additionalCarriers: [{ principal: { kind: "reserved", module_id: "broca" }, targets: ["aft"] }],
+      },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         {

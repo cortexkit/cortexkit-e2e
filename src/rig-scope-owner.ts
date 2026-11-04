@@ -15,6 +15,7 @@ import {
   managementSurfaceManifest,
   type RouteHandle,
   type RouteScope,
+  type ScopeCarrier,
   type ScopeRecord,
   SubcClient,
   SubcProvider,
@@ -34,6 +35,7 @@ export function prepareRigScope(
   targets: string[],
   connectionFile: string,
   readyFile: string,
+  additionalCarriers: readonly ScopeCarrier[] = [],
 ): { selector: RouteScope; config: RigScopeOwnerConfig } {
   const proof = randomBytes(32);
   return {
@@ -52,7 +54,7 @@ export function prepareRigScope(
         kind: "head",
         workdir: realpathSync(workdir),
         bind_proof_sha256: createHash("sha256").update(proof).digest("hex"),
-        carriers: [{ principal: { kind: "direct" }, targets }],
+        carriers: [{ principal: { kind: "direct" }, targets }, ...additionalCarriers],
       },
     },
   };

@@ -12,9 +12,9 @@
 import { LLMock, type FixtureResponse } from "@copilotkit/aimock";
 
 export interface UserTurnGate {
-  /** Resolves once the matching user-turn request has reached the mock. */
+  /** Resolves when the request reaches the mock; rejects if released or stopped first. */
   held: Promise<void>;
-  /** Let the held provider request receive its original tool-call response. */
+  /** Release a held response, or cancel an armed gate if no request has reached it. */
   release(): void;
 }
 
@@ -105,6 +105,12 @@ export async function startMultiTurnReadMock(opts: {
         if (gate.released) return;
         gate.released = true;
         gate.resolveRelease();
+        // A failed send can be cleaned up before any provider request consumes the gate.
+        // Free its marker now so that failure cannot leave the next test's turn blocked.
+        if (!gate.consumed) {
+          if (activeGates.get(marker) === gate) activeGates.delete(marker);
+          gate.rejectHeld(new Error(`Module-mock gate released before ${marker}'s user-turn request reached the mock`));
+        }
       },
     };
   };

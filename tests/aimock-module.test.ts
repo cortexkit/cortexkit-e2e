@@ -33,6 +33,25 @@ describe("module aimock user-turn gate", () => {
     }
   });
 
+  test("releasing an unconsumed gate frees its marker after a failed send", async () => {
+    const mock = await startMock();
+    try {
+      const abandoned = mock.holdNextUserTurn("EP0");
+      abandoned.release();
+      const replacement = mock.holdNextUserTurn("EP0");
+      await expect(abandoned.held).rejects.toThrow("released before EP0");
+      // Repeated cleanup of the old gate must not release or remove its replacement.
+      abandoned.release();
+      const response = requestUserTurn(mock);
+      await replacement.held;
+      expect(() => mock.holdNextUserTurn("EP0")).toThrow("already active");
+      replacement.release();
+      expect((await response).ok).toBe(true);
+    } finally {
+      await mock.stop();
+    }
+  });
+
   test("keeps a consumed marker occupied until its held response completes", async () => {
     const mock = await startMock();
     try {

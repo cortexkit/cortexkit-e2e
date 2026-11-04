@@ -4,16 +4,16 @@ import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import type { ProviderRequestContext, RouteHandle, ScopeSyncReply, SubcProviderConnectOptions } from "@cortexkit/subc-client";
+import type { ProviderRequestContext, RouteHandle, ScopeCarrier, ScopeSyncReply, SubcProviderConnectOptions } from "@cortexkit/subc-client";
 
 import { prepareRigScope, RIG_SCOPE_OWNER_ID, serveRigScope } from "../src/rig-scope-owner.js";
 
 const roots: string[] = [];
 
-function fixture() {
+function fixture(additionalCarriers: readonly ScopeCarrier[] = []) {
   const root = mkdtempSync(join(tmpdir(), "cke2e-scope-unit-"));
   roots.push(root);
-  return prepareRigScope(root, ["aft"], join(root, "connection.json"), join(root, "ready.json"));
+  return prepareRigScope(root, ["aft"], join(root, "connection.json"), join(root, "ready.json"), additionalCarriers);
 }
 
 function deferred<T>() {
@@ -45,6 +45,17 @@ describe("rig scope owner", () => {
     });
     expect(JSON.stringify(config)).not.toContain(selector.bindProof!);
     expect(fixture().selector.bindProof).not.toBe(selector.bindProof);
+  });
+
+  test("adds configured module carriers without widening the Direct carrier's targets", () => {
+    const { selector, config } = fixture([
+      { principal: { kind: "reserved", module_id: "broca" }, targets: ["aft"] },
+    ]);
+    expect(config.record.carriers).toEqual([
+      { principal: { kind: "direct" }, targets: ["aft"] },
+      { principal: { kind: "reserved", module_id: "broca" }, targets: ["aft"] },
+    ]);
+    expect(JSON.stringify(config)).not.toContain(selector.bindProof!);
   });
 
   test("publishes readiness after sync, then stays connected until the provider closes", async () => {
