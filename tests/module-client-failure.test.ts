@@ -11,7 +11,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 import { binExists, fusiformBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const FUSIFORM_BIN = fusiformBin();
@@ -62,7 +62,7 @@ gated(() => {
   }, 30_000);
   afterAll(async () => {
     await settleCleanup([() => rig?.stop()]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
   test("existing routes on three surviving clients serve real calls after a fourth client is SIGKILLed", async () => {
     // This test has timed out on CI runners with nothing saying where it stopped (Bun abandons

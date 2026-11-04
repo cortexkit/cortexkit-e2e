@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, engramBin, insulaBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const INSULA_BIN = insulaBin();
@@ -91,7 +91,7 @@ gated(() => {
         if (rig) await rig.stop();
       },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
 
   test("takes no managed store, as a module that declares no schema ownership", async () => {

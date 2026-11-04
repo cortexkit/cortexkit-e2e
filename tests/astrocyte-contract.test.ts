@@ -22,7 +22,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { astrocyteBin, binExists, engramBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const ASTROCYTE_BIN = astrocyteBin();
@@ -97,7 +97,7 @@ gated(() => {
         if (rig) await rig.stop();
       },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
 
   test("stays registered rather than registering and exiting", async () => {

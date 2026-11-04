@@ -25,7 +25,7 @@ import { join } from "node:path";
 
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
 import { aftBin, binExists, brocaContract } from "../src/bin.js";
@@ -214,7 +214,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
   afterAll(async () => {
     await settleCleanup([() => sender?.close(), () => mock?.stop(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
   // ───────── Proof 1 (must-have): multi-client fan-out ─────────
   // Two observers subscribe to ONE session; both receive the run's projected control stream

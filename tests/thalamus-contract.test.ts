@@ -23,7 +23,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, thalamusBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
@@ -118,7 +118,7 @@ gated(() => {
         if (proxyRoot) rmSync(proxyRoot, { recursive: true, force: true });
       },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
 
   test("consumes the daemon's storage descriptor rather than falling back", async () => {

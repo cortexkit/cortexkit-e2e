@@ -16,7 +16,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, engramBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const ENGRAM_BIN = engramBin();
@@ -82,7 +82,7 @@ gated(() => {
         if (rig) await rig.stop();
       },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
 
   test("opens the managed store the daemon assigned to its claimed id", async () => {

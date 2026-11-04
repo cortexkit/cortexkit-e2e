@@ -27,7 +27,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, callosumBin, subcMcpBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const SUBC_MCP_BIN = subcMcpBin();
@@ -147,7 +147,7 @@ gated(() => {
         for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
       },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
 
   test("declines managed storage and so opens no store", async () => {

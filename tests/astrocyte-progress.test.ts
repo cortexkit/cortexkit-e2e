@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusiformBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
@@ -312,7 +312,7 @@ gated(() => {
       () => rig?.stop(),
       () => { if (home) rmSync(home, { recursive: true, force: true }); },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
   test("configuration seed bytes pass the production decoder before daemon startup", async () => {
     await ensureRig();

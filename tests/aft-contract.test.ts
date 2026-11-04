@@ -15,7 +15,7 @@ import { join } from "node:path";
 
 import { SubcClient, type RouteHandle } from "@cortexkit/subc-client";
 
-import { Rig } from "../src/rig.js";
+import { Rig, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { aftBin } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
@@ -143,7 +143,7 @@ describe.if(available)("real AFT #294 contract through subc", () => {
   afterAll(async () => {
     await settleCleanup([() => client?.close(), () => rig?.stop()]);
     if (projectRoot) rmSync(projectRoot, { recursive: true, force: true });
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
   test("manifest: core tools present with real schemas and execution_mode", () => {
     const byName = new Map(tools.map((t) => [t.name, t]));

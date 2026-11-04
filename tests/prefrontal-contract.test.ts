@@ -20,7 +20,7 @@ import { Database } from "bun:sqlite";
 import { SubcClient } from "@cortexkit/subc-client";
 
 import { binExists, prefrontalCoreBin, prefrontalRoutingBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const CORE_BIN = prefrontalCoreBin();
@@ -114,7 +114,7 @@ gated(() => {
         if (rig) await rig.stop();
       },
     ]);
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
   test("both modules register under their own ids in one catalog", async () => {
     const client = await SubcClient.connect({ connectionFile: rig.connectionFile });

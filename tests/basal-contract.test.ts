@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient, SubcError } from "@cortexkit/subc-client";
 
 import { basalBin, basalWorkerBin } from "../src/bin.js";
-import { Rig, subcCoreBin } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { requiredBinsAvailable } from "./helpers/required-bins.js";
 
@@ -68,7 +68,7 @@ describe.if(available)("Basal module contract", () => {
 
   afterAll(async () => {
     if (rig) await rig.stop();
-  });
+  }, RIG_STOP_TIMEOUT_MS);
 
 
   test("flow.list returns an empty fresh store and a current millisecond timestamp", async () => {

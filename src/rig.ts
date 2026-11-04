@@ -419,6 +419,15 @@ export class RigStartError extends Error {
   }
 }
 
+/**
+ * How long a test hook that stops a rig must allow. `Rig.stop` gives the daemon up to 35 s
+ * for its graceful shutdown, then up to 3 s for module children to finish exiting, then
+ * up to 5 s for the kill guard to stop what's left: 43 s in the worst case. Bun's default
+ * hook timeout is 5 s, so a slow but healthy shutdown under CI load failed the suite
+ * ("a beforeEach/afterEach hook timed out") after every test had passed.
+ */
+export const RIG_STOP_TIMEOUT_MS = 45_000;
+
 export class Rig {
   private constructor(
     private readonly child: ChildProcess,
