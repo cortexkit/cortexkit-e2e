@@ -41,9 +41,13 @@ const CREDENTIAL_ID = "apikey:openai";
 
 function seedRigVault(vaultDir: string, keyPath: string): void {
   mkdirSync(vaultDir, { recursive: true });
+  // ck-auth takes a credential only from a file or a hidden prompt, never from argv,
+  // so the fake key goes in a file inside the rig's own data home.
+  const payloadFile = join(vaultDir, "e2e-payload");
+  writeFileSync(payloadFile, "e2e-not-a-real-key", { mode: 0o600 });
   const steps: string[][] = [
     ["bootstrap"],
-    ["put", "--id", CREDENTIAL_ID, "--payload", "e2e-not-a-real-key"],
+    ["put", "--id", CREDENTIAL_ID, "--payload-file", payloadFile],
     // Broca reads credentials by grant as its supervised principal, never by handle.
     ["grant", "--principal", "reserved:broca", "--selector-kind", "exact", "--selector", CREDENTIAL_ID, "--operation", "read"],
   ];
