@@ -149,6 +149,60 @@ describe("rig scope owner", () => {
     expect(close).toHaveBeenCalledTimes(1);
   });
 
+  test("does not replay an ambiguous send and keeps the managed client available for a later send", async () => {
+    const { config } = fixture();
+    const closed = deferred<void>();
+    const clientClose = mock(async () => {});
+    const routeClosed = new Error("route closed by subc (GOODBYE)");
+    const reply = { result: { state: "active", run_id: "replacement-run" } };
+    const call = mock(async () => {
+      if (call.mock.calls.length === 1) throw routeClosed;
+      return reply;
+    });
+    const connectClient = mock(async () => ({ call, close: clientClose }));
+    let options!: SubcProviderConnectOptions;
+    const serving = serveRigScope(config, async (input) => {
+      options = input;
+      return {
+        scopeSync: async () => ({ generation: 1, results: [{ ref: "rig", scope_epoch: 1, outcome: "created" }], ended: [] }),
+        closed: closed.promise,
+        close: async () => {},
+      };
+    }, connectClient);
+    await Promise.resolve();
+    const handle = { channel: 1, epoch: 1 } as RouteHandle;
+    const identity = { project_root: roots[0]!, harness: "runner", session: "recovery" };
+    const context: ProviderRequestContext = {
+      handle, signal: new AbortController().signal, emit: async () => {}, currentEpoch: () => 1,
+    };
+    const send = (sendId: string) => options.handler(handle, new TextEncoder().encode(JSON.stringify({
+      method: "session.send", params: { send_id: sendId, plan: { composition_digest: "scoped-catalog" } },
+    })), context);
+    try {
+      options.onBind!({ handle, identity, target: { kind: "management_surface", module_id: RIG_SCOPE_OWNER_ID } });
+      // An in-flight close does not prove the send was unexecuted. The relay must
+      // surface it without retrying; later calls let the SDK reopen a managed route.
+      await expect(Promise.resolve().then(() => send("before-crash"))).rejects.toBe(routeClosed);
+      expect(call).toHaveBeenCalledTimes(1);
+      expect(clientClose).not.toHaveBeenCalled();
+      const response = await send("after-restart");
+      expect(JSON.parse(new TextDecoder().decode(response!))).toEqual(reply);
+      expect(call).toHaveBeenCalledTimes(2);
+      expect(call).toHaveBeenLastCalledWith("broca", "session.send", {
+        send_id: "after-restart", plan: { composition_digest: "scoped-catalog" },
+      }, {
+        identity,
+        scope: { owner: { kind: "reserved", module_id: RIG_SCOPE_OWNER_ID }, ref: "rig", scopeEpoch: 1 },
+        signal: context.signal, timeoutMs: 30_000,
+      });
+      expect(connectClient).toHaveBeenCalledTimes(1);
+    } finally {
+      closed.resolve();
+      await serving;
+    }
+    expect(clientClose).toHaveBeenCalledTimes(1);
+  });
+
   test.each(["session.subscribe", "run.stop", "tools.call"])("refuses unlisted management operation %s before opening a broca client", async (method) => {
     const { config } = fixture();
     const closed = deferred<void>();

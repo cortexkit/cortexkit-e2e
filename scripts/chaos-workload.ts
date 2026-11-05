@@ -29,6 +29,7 @@ const connectionFile = argument("--connection-file");
 const projectRoot = argument("--project-root");
 const session = argument("--session");
 const moduleId = argument("--module-id");
+const sendModuleId = argument("--send-module-id");
 const journal = new DurableJournal(argument("--journal"));
 const client = await SubcClient.connect({
   connectionFile,
@@ -48,7 +49,9 @@ try {
       let result: unknown;
       switch (command.op) {
         case "send":
-          result = unwrapRunnerResult(await client.call(moduleId, "session.send", command.params, { timeoutMs: 30_000 }));
+          // Only the scope owner can admit scoped sessions. Status reads still go
+          // directly to the runner so the relay exposes no extra operations.
+          result = unwrapRunnerResult(await client.call(sendModuleId, "session.send", command.params, { timeoutMs: 30_000 }));
           break;
         case "session_status":
           result = unwrapRunnerResult(await client.call(moduleId, "run.status", {}));

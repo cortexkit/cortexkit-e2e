@@ -134,6 +134,7 @@ export interface ChaosWorkloadOptions {
   projectRoot: string;
   session: string;
   moduleId: string;
+  sendModuleId: string;
   journalPath: string;
 }
 
@@ -186,6 +187,8 @@ export class ChaosWorkloadDriver {
         options.session,
         "--module-id",
         options.moduleId,
+        "--send-module-id",
+        options.sendModuleId,
         "--journal",
         options.journalPath,
       ],

@@ -53,10 +53,10 @@ import {
 } from "../../src/chaos/linux-process.js";
 import { localC03EvidenceTemplate, toolTextPattern } from "../../src/chaos/local-c03-template.js";
 import { runChaosPreflight } from "../../src/chaos/preflight.js";
-import { buildRunnerSendParams, type RunnerTool } from "../../src/chaos/runner-wire.js";
 import { waitForSupervisorLifecycle } from "../../src/chaos/supervisor.js";
 import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
 import { Rig, RigStartError, type RigPaths } from "../../src/rig.js";
+import { RIG_SCOPE_OWNER_ID } from "../../src/rig-scope-owner.js";
 
 interface SendOutcome {
   state: "active" | "pending" | "finished";
@@ -574,6 +574,10 @@ describe.if(available)("local Linux chaos spike C03", () => {
       rig = await Rig.start({
         tag,
         preserveOnFailure: true,
+        scopeOwner: {
+          workdir: projectRoot, targets: [runner.moduleId, "aft"],
+          additionalCarriers: [{ principal: { kind: "reserved", module_id: runner.moduleId }, targets: ["aft"] }],
+        },
         modules: [
           { moduleId: "aft", program: aftBin() },
           { moduleId: runner.moduleId, program: runner.moduleBin, env: runnerEnv },
@@ -594,11 +598,34 @@ describe.if(available)("local Linux chaos spike C03", () => {
       recordProcess(processJournal, "neighbor-baseline", neighbor.identity);
 
       const stateRoot = join(rig.dir, "data", "cortexkit", "broca", "wal");
+      const itemsFile = join(rig.dir, "tool-items.json");
+      writeDurableJson(itemsFile, {
+        tool_items: [{ provider: "aft", preset: "worker", params: {} }],
+        system_text_items: [], step_transform_items: [],
+      });
+      // AFT's scoped catalog differs from its unscoped catalog. Compose under the
+      // session's scope so Broca can verify the plan against its own provider routes.
+      // The private bind proof goes only to stdin, never argv or the evidence journal.
+      const scope = rig.scope;
+      const owner = scope.owner.kind === "reserved" ? scope.owner.module_id : JSON.stringify(scope.owner);
+      const composer = Bun.spawn([
+        runner.sessionBin, "--subc", rig.connectionFile, "--project-root", projectRoot,
+        "--harness", "runner", "--session", "compose", "--bind-timeout-ms", "30000",
+        "compose-plan", "--items", itemsFile, "--scope", `${owner}/${scope.ref}/${scope.scopeEpoch}`,
+      ], { stdin: "pipe", stdout: "pipe", stderr: "pipe", env: stripSupervisedIdentity({ ...process.env }) });
+      composer.stdin.write(`${Buffer.from(scope.bindProof!, "base64url").toString("hex")}\n`);
+      composer.stdin.end();
+      const [planText, composeError, composeExit] = await Promise.all([
+        new Response(composer.stdout).text(), new Response(composer.stderr).text(), composer.exited,
+      ]);
+      if (composeExit !== 0) throw new Error(`compose-plan exited ${composeExit}: ${composeError}`);
+      const plan: unknown = JSON.parse(planText);
       workload = await ChaosWorkloadDriver.start({
         connectionFile: rig.connectionFile,
         projectRoot,
         session,
         moduleId: runner.moduleId,
+        sendModuleId: RIG_SCOPE_OWNER_ID,
         journalPath: evidence.sourcePath("workload"),
       });
       registerKnownProcess(knownProcesses, allHandles, "workload", workload.handle);
@@ -617,18 +644,12 @@ describe.if(available)("local Linux chaos spike C03", () => {
 
       mock.arm({ actionId, episode: 0, promptMarker: nonce, expectedTarget: target.identity });
       evidence.transition("FaultArmed");
-      const tools: RunnerTool[] = [
-        {
-          name: "read",
-          description: "Read a file.",
-          input_schema: { type: "object", properties: { filePath: { type: "string" } } },
-        },
-      ];
-      const sendParams = buildRunnerSendParams(
-        sendId,
-        `Use the read tool once for marker ${nonce}.`,
-        tools,
-      );
+      const sendParams = {
+        send_id: sendId,
+        prompt: `Use the read tool once for marker ${nonce}.`,
+        model: { provider: "mock", model: "mock-model" },
+        plan,
+      };
       const send = await workload.command<SendOutcome>("send", sendParams);
       if (send.state !== "active" || !send.run_id) throw new Error(`initial send was not active: ${JSON.stringify(send)}`);
       const runId = send.run_id;
