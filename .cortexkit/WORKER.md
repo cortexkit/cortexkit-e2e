@@ -32,7 +32,7 @@
   `-p broca-run -p broca-module-serve --bins` (broca), `-p engram-module --bins` (engram),
   `-p quota-module --bins` (insula), `-p astrocyte-module --bins` (astrocyte),
   `-p prefrontal-core-module -p prefrontal-routing-module --bins` (prefrontal),
-  `-p thalamus-module --bins` (thalamus), `-p fed-module --bins` (callosum),
+  `-p thalamus-harness-module --bin ck-thalamus-harness` (thalamus), `-p fed-module --bins` (callosum),
   `-p credentials-module --bins` (claustrum), `-p fusiform-module --bins` (fusiform).
   Release variants: `cargo build --locked --release -p basal-module -p basal-worker --bin
   ck-basal --bin ck-basal-worker`, `cargo build --locked --release -p synapse-module -p

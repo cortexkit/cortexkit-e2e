@@ -71,7 +71,7 @@ const DEFAULT_INSULA = join(INSULA_TARGET, "ck-insula");
 const DEFAULT_ASTROCYTE = join(ASTROCYTE_TARGET, "ck-astrocyte");
 const DEFAULT_BASAL = join(BASAL_TARGET, "ck-basal");
 const DEFAULT_BASAL_WORKER = join(BASAL_TARGET, "ck-basal-worker");
-const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus");
+const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus-harness");
 const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_CK_AUTH = join(CLAUSTRUM_TARGET, "ck-auth");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
@@ -439,9 +439,9 @@ export function insulaBin(): string {
   return pin(process.env.INSULA_BIN ?? siblingDefault(DEFAULT_INSULA, "ck-insula"), "ck-insula");
 }
 
-/** The thalamus proxy module path, selected by THALAMUS_BIN when set and then pinned. */
+/** The thalamus harness module path, selected by THALAMUS_BIN when set and then pinned. */
 export function thalamusBin(): string {
-  return pin(process.env.THALAMUS_BIN ?? siblingDefault(DEFAULT_THALAMUS, "ck-thalamus"), "ck-thalamus");
+  return pin(process.env.THALAMUS_BIN ?? siblingDefault(DEFAULT_THALAMUS, "ck-thalamus-harness"), "ck-thalamus-harness");
 }
 
 /** The claustrum credential-vault module path, selected by CLAUSTRUM_BIN when set and then pinned. */

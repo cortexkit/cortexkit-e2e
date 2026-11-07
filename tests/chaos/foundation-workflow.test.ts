@@ -800,8 +800,8 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   );
   expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("ck-prefrontal-core");
   expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("ck-prefrontal-routing");
-  // thalamus reaches its siblings by git dependency rather than by path, and two of
-  // those repositories are private, so its build needs cargo to authenticate. Pinned
+  // thalamus reaches broca by git dependency rather than by path, so its build needs
+  // cargo to fetch through the token for as long as any of those repositories is private. Pinned
   // because the failure is remote-only and unmistakable in the wrong direction: without
   // it cargo reports "failed to acquire username/password", which reads as a credential
   // problem in this repository rather than as a missing rewrite for that build step.
@@ -809,7 +809,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     steps.find((step) => step.name === "Build thalamus"),
     "thalamus build step",
   );
-  expect(String(thalamusBuild.run)).toContain("cargo build --locked -p thalamus-module --bins");
+  expect(String(thalamusBuild.run)).toContain("cargo build --locked -p thalamus-harness-module --bin ck-thalamus-harness");
   const thalamusEnv = record(thalamusBuild.env, "thalamus build env");
   expect(thalamusEnv.CARGO_NET_GIT_FETCH_WITH_CLI).toBe("true");
   expect(String(thalamusEnv.GIT_CONFIG_KEY_0)).toContain("insteadOf");
@@ -818,7 +818,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // checkout reports -- under a global rewrite git returns the token-bearing form and
   // that test fails, several steps away from the line that caused it.
   expect(String(thalamusBuild.run)).not.toContain("config --global");
-  expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus");
+  expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus-harness");
   // claustrum floats on its default branch like engram/insula. It is deliberately
   // absent from chaos/reviewed-source-pins.json: that file is an exact-match set
   // used to make chaos campaign evidence reproducible, and adding a repo that is

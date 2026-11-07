@@ -375,24 +375,14 @@ jobs:
         working-directory: prefrontal
         run: cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins
 
-      # thalamus is the only module here that reaches its siblings by GIT DEPENDENCY
-      # rather than by path, and two of those repositories are private, so cargo has to
-      # authenticate. Its own checkout does not help: `path:` checkouts satisfy path
-      # deps, not `git = "https://github.com/cortexkit/..."` fetches.
+      # thalamus is the only module here that reaches a sibling by GIT DEPENDENCY rather
+      # than by path (broca crates at a fixed rev), so cargo fetches through the token.
+      # Its own checkout does not help: `path:` checkouts satisfy path deps, not
+      # `git = "https://github.com/cortexkit/..."` fetches. It takes the subc wire crates
+      # from crates.io, like the other siblings.
       #
-      # CONSEQUENCE WORTH KNOWING BEFORE READING A GREEN RUN: this leg does NOT float on
-      # the subconscious axis. thalamus pins subc-protocol/transport/core/client-rs at
-      # rev f4c66051, currently ~1069 commits behind master, and that wire code is
-      # COMPILED INTO THE BINARY.
-      #
-      # State the limit precisely, because "narrower coverage" understates it: THIS LEG
-      # CANNOT DETECT A WIRE REGRESSION THAT A REBUILT THALAMUS WOULD HIT. If subconscious
-      # lands a change that is backward compatible in one direction only, the pinned
-      # binary keeps interoperating and this stays green -- evidence about a binary nobody
-      # ships. What it does prove is that thalamus-as-pinned still talks to a daemon built
-      # from master, which is a real question while that pin stands. Moving thalamus to
-      # path deps like engram/insula/prefrontal would make it float; that is thalamus's
-      # call and has been reported.
+      # What it builds is ck-thalamus-harness, thalamus's only module since 787afead
+      # removed the proxy module (ck-thalamus).
       #
       # THE CREDENTIAL REWRITE IS ENV-SCOPED, NOT `git config --global`, and that is a
       # correctness requirement rather than hygiene. A global rewrite persists for every
@@ -409,7 +399,7 @@ jobs:
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/
-        run: cargo build --locked -p thalamus-module --bins
+        run: cargo build --locked -p thalamus-harness-module --bin ck-thalamus-harness
 
       - name: Build Synapse binaries
         id: build-synapse
@@ -585,7 +575,7 @@ jobs:
           BASAL_REQUIRE_VISIBLE_PROC: "1"
           PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
           PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
-          THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus
+          THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus-harness
           CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
           CK_AUTH_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-auth
           BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
