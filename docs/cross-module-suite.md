@@ -34,13 +34,14 @@ lives here.
   (`ck-broca`) driven by two or more session clients over the wire
   (`tests/module-ship-gate.test.ts`). In both, the model's tool calls reach real AFT through the
   daemon.
-- Broca-driven `m2-agentic-loop`, `module-ship-gate`, `astrocyte-progress`, and
-  `tests/chaos/local-c03.linux.test.ts` still use unscoped folders. Broca's scoped sends must
-  come from the owner itself and carry a fetch plan for obtaining the session's
-  tool-provider routes; a Direct carrier is not
-  sufficient, and `broca-run` does not yet open scoped sessions. The scope owner
-  is a separate provider so owner-originated routes and sends can be added without
-  changing the Direct test-client identity.
+- Broca-driven tests run under the rig scope too. `m2-agentic-loop` passes `broca-run` the
+  scope with `--scope <owner>/rig/1` (proof on stdin) and `--preset worker`, because a tool
+  call on a scoped route must name its catalog preset. Supervised `ck-broca` admits a scoped
+  session only from the scope's owner, so the owner also serves `session.send` and forwards it
+  to Broca under its own scope, reusing the test's session identity. `module-ship-gate` and
+  `tests/chaos/local-c03.linux.test.ts` send through that relay, build their plan with
+  `broca-session compose-plan --scope`, and add Broca's module principal as a carrier
+  targeting `aft` so Broca can open AFT routes under the scope.
 - Every other sibling module has a contract test named `tests/<module>-contract.test.ts` covering
   what the module owes the daemon: spawn, registration identity and its management surface.
 - Basal runs as the reserved `basal` module (`tests/basal-contract.test.ts`), proving registration,

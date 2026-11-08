@@ -1,8 +1,8 @@
 # Contributing
 
-This repository lands changes by direct push to `master`. CI is currently disabled, so the
-canonical runners below are the gates; a change is ready to push when its checks pass locally
-or on the Linux build server.
+This repository lands changes by direct push to `master`. CI runs on every push (section 1,
+"What CI runs"), but it runs after the push, so the canonical runners below are the gates: a
+change is ready to push when its checks pass locally or on the Linux build server.
 
 ## 1. Gates
 
