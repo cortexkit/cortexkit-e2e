@@ -411,7 +411,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
       const replay = await spawnClient(ttlRig, ttlRoot, session, [
         "subscribe", "--from-cursor", cursor, "--until-runs", "1",
       ]);
-      expect(replay.exitCode, "resubscribe-from-cursor replayed without error after the real close").toBe(0);
+      expect(replay.exitCode, `resubscribe-from-cursor replayed without error after the real close; client stderr: ${replay.stderr}`).toBe(0);
       const replayFinishes = replay.events.filter((e) => e.event === "run_finished");
       expect(replayFinishes.length, "the resubscribe replayed episode 1's terminal from durable storage").toBe(1);
       // No gap: episode 1's tool result is in the replay (a real tool ran post-reopen).
