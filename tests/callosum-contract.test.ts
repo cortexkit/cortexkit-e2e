@@ -229,7 +229,14 @@ gated(() => {
     // quietly locking out modules nobody intended to protect.
     const { exitCode, stderr } = await claimIdentity(rig.connectionFile, "callosum-unrelated", profileFor("unrelated"));
     expect(stderr).not.toContain("reserved_module");
-    // Admitted, so it keeps running and is killed by the settle window rather than exiting.
-    expect(exitCode, `the unrelated claim exited instead of staying up; its stderr: ${stderr}`).toBeNull();
+    // Admitted at HELLO. Against a daemon without federated scopes it then keeps running and is
+    // killed by the settle window. Against one with them, callosum next syncs the scopes it owns,
+    // and the daemon refuses that from a process it didn't launch (scope_sync_not_authority),
+    // so callosum exits. That refusal comes after registration, so it also proves admission.
+    if (exitCode !== null) {
+      expect(stderr, `the unrelated claim exited ${exitCode} for a reason other than the scope sync`).toContain(
+        "scope_sync_not_authority",
+      );
+    }
   }, { timeout: CLAIM_TEST_TIMEOUT_MS });
 });
