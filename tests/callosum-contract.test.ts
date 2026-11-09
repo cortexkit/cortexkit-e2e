@@ -230,6 +230,6 @@ gated(() => {
     const { exitCode, stderr } = await claimIdentity(rig.connectionFile, "callosum-unrelated", profileFor("unrelated"));
     expect(stderr).not.toContain("reserved_module");
     // Admitted, so it keeps running and is killed by the settle window rather than exiting.
-    expect(exitCode).toBeNull();
+    expect(exitCode, `the unrelated claim exited instead of staying up; its stderr: ${stderr}`).toBeNull();
   }, { timeout: CLAIM_TEST_TIMEOUT_MS });
 });
