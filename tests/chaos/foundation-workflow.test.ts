@@ -698,7 +698,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // token can only reach repositories named in this list. A checkout added without its
   // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "callosum,engram,prefrontal,thalamus",
+    "callosum,engram,prefrontal,striatum,thalamus",
   );
   // The scope must equal exactly the checkouts that pass the token, derived rather than
   // transcribed: a tokened checkout missing from the scope fails as "repository not
@@ -732,14 +732,14 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // removed, because such a step simply is not in the list it iterates.
-  // The fourteen sibling repositories expected to have checkout steps: subconscious, broca,
-  // magic-context, synapse, commons, callosum, engram, insula, prefrontal, thalamus,
-  // claustrum, astrocyte, basal, and fusiform.
+  // The fifteen sibling repositories expected to have checkout steps: subconscious, broca,
+  // magic-context, synapse, commons, callosum, engram, insula, prefrontal, striatum,
+  // thalamus, claustrum, astrocyte, basal, and fusiform.
   //
   // Fusiform has no separate contract suite: Broca needs its model catalog during
   // tests/m2-agentic-loop.test.ts and exits when the daemon cannot find the module.
   // Its checkout is therefore required even though that test is named for Broca.
-  expect(siblingCheckouts).toHaveLength(14);
+  expect(siblingCheckouts).toHaveLength(15);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -791,15 +791,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const insulaBuild = steps.find((step) => step.name === "Build insula");
   expect(record(insulaBuild, "insula build step").run).toBe("cargo build --locked -p quota-module --bins");
   expect(String(suiteEnv.INSULA_BIN)).toContain("ck-insula");
-  // One repository, two binaries, so both packages must appear in the single build
-  // and each needs its own env entry -- dropping either leaves a binary unbuilt or
-  // unfindable while the other keeps working, which is the quietest half-failure here.
+  // Core and routing are tested together but built from two repositories: routing moved
+  // into Striatum. Each binary needs its own build and env entry, and the routing entry
+  // must point at Striatum's build, not at a stale path in prefrontal.
   const prefrontalBuild = steps.find((step) => step.name === "Build prefrontal");
-  expect(record(prefrontalBuild, "prefrontal build step").run).toBe(
-    "cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins",
-  );
-  expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("ck-prefrontal-core");
-  expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("ck-prefrontal-routing");
+  expect(record(prefrontalBuild, "prefrontal build step").run).toBe("cargo build --locked -p prefrontal-core-module --bins");
+  const striatumBuild = steps.find((step) => step.name === "Build striatum");
+  expect(record(striatumBuild, "striatum build step").run).toBe("cargo build --locked -p prefrontal-routing-module --bins");
+  expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("/prefrontal/target/debug/ck-prefrontal-core");
+  expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("/striatum/target/debug/ck-prefrontal-routing");
   // thalamus reaches broca by git dependency rather than by path, so its build needs
   // cargo to fetch through the token for as long as any of those repositories is private. Pinned
   // because the failure is remote-only and unmistakable in the wrong direction: without
@@ -905,7 +905,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const siblingBuilds = steps.filter(
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
-  expect(siblingBuilds.length).toBe(13);
+  expect(siblingBuilds.length).toBe(14);
 
   // THE FOUR-WAY REQUIREMENT, DERIVED RATHER THAN TRANSCRIBED. The per-module assertions
   // below name specific modules, which means they prove nothing about a module ADDED later:

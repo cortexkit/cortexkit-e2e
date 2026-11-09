@@ -64,7 +64,8 @@ function gated(body: () => void): void {
       test("required dependencies are available", () => {
         throw new Error(
           `[prefrontal-contract] required dependencies missing: ${details}. ` +
-            `Build them: (cd prefrontal && cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins).`,
+            `Build them: (cd prefrontal && cargo build --locked -p prefrontal-core-module --bins) and ` +
+            `(cd striatum && cargo build --locked -p prefrontal-routing-module --bins).`,
         );
       });
     });

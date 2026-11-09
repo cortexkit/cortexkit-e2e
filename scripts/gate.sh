@@ -233,6 +233,7 @@ uncovered e2e ship-gate 'Build insula' 'prepare sibling binaries before the loca
 uncovered e2e ship-gate 'Build basal module and worker' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build astrocyte' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build prefrontal' 'prepare sibling binaries before the local suite'
+uncovered e2e ship-gate 'Build striatum' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build thalamus' 'prepare sibling binaries before the local suite; private Git dependencies require credentials'
 uncovered e2e ship-gate 'Build Synapse binaries' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build callosum module' 'prepare sibling binaries before the local suite'

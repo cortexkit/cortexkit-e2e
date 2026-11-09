@@ -104,7 +104,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: callosum,engram,prefrontal,thalamus
+          repositories: callosum,engram,prefrontal,striatum,thalamus
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -204,13 +204,22 @@ jobs:
           path: astrocyte
           persist-credentials: false
 
-      # One checkout, two supervised modules: prefrontal ships ck-prefrontal-core and
-      # ck-prefrontal-routing from the same repository, and they deploy side by side.
       - name: Checkout prefrontal
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
           repository: cortexkit/prefrontal
           path: prefrontal
+          token: ${{ steps.app-token.outputs.token }}
+          persist-credentials: false
+
+      # Routing (ck-prefrontal-routing) moved out of prefrontal into its own repository,
+      # Striatum, with the same crate, binary and module id. Its workspace has no path
+      # dependency on any sibling.
+      - name: Checkout striatum
+        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
+        with:
+          repository: cortexkit/striatum
+          path: striatum
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
@@ -373,7 +382,13 @@ jobs:
         id: build-prefrontal
         continue-on-error: true
         working-directory: prefrontal
-        run: cargo build --locked -p prefrontal-core-module -p prefrontal-routing-module --bins
+        run: cargo build --locked -p prefrontal-core-module --bins
+
+      - name: Build striatum
+        id: build-striatum
+        continue-on-error: true
+        working-directory: striatum
+        run: cargo build --locked -p prefrontal-routing-module --bins
 
       # thalamus is the only module here that reaches a sibling by GIT DEPENDENCY rather
       # than by path (broca crates at a fixed rev), so cargo fetches through the token.
@@ -477,6 +492,7 @@ jobs:
             astrocyte=${{ steps.build-astrocyte.outcome }}
             basal=${{ steps.build-basal.outcome }}
             prefrontal=${{ steps.build-prefrontal.outcome }}
+            striatum=${{ steps.build-striatum.outcome }}
             thalamus=${{ steps.build-thalamus.outcome }}
             synapse=${{ steps.build-synapse.outcome }}
             callosum=${{ steps.build-callosum.outcome }}
@@ -491,7 +507,7 @@ jobs:
           # zero times, leave `failed` empty, print that every build succeeded and exit 0.
           # A digest check that examined nothing reads exactly like one that passed, so the
           # count is asserted before any verdict is derived from it.
-          expected=13
+          expected=14
           seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
           if [ "$seen" -ne "$expected" ]; then
             echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."
@@ -574,7 +590,7 @@ jobs:
           BASAL_WORKER_BIN: ${{ github.workspace }}/basal/target/release/ck-basal-worker
           BASAL_REQUIRE_VISIBLE_PROC: "1"
           PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
-          PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-routing
+          PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/striatum/target/debug/ck-prefrontal-routing
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus-harness
           CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
           CK_AUTH_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-auth

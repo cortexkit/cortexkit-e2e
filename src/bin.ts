@@ -60,6 +60,8 @@ const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/deb
 const ASTROCYTE_TARGET = join(homedir(), "Work/Projects/CortexKit/astrocyte/target/debug");
 const BASAL_TARGET = join(homedir(), "Work/Projects/CortexKit/basal/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
+// Routing moved out of prefrontal into its own repository, Striatum, with the same binary name.
+const STRIATUM_TARGET = join(homedir(), "Work/Projects/CortexKit/striatum/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
 // Broca fetches its model catalog from fusiform and fails the run when that module is
@@ -76,7 +78,7 @@ const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_CK_AUTH = join(CLAUSTRUM_TARGET, "ck-auth");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
-const DEFAULT_PREFRONTAL_ROUTING = join(PREFRONTAL_TARGET, "ck-prefrontal-routing");
+const DEFAULT_PREFRONTAL_ROUTING = join(STRIATUM_TARGET, "ck-prefrontal-routing");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
