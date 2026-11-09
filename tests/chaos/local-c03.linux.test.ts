@@ -255,9 +255,10 @@ function recordRuntimeArtifact(
  * this function spawns), and the watch resumes strictly after the unit it names. It can't be
  * built from a record's seq: one WAL record can project to several units (a crash seal at seq
  * N yields its error, then run_finished), and since broca 0.3.329 the cursor also names the
- * log's incarnation. Pass back a cursor the observer itself printed, unchanged.
+ * log's incarnation. Pass back a cursor the observer itself printed, unchanged, or `null` to
+ * replay from the start of the session log.
  */
-async function startObserver(connectionFile: string, projectRoot: string, session: string, fromCursor: string): Promise<ObserverHandle> {
+async function startObserver(connectionFile: string, projectRoot: string, session: string, fromCursor: string | null): Promise<ObserverHandle> {
   const env = stripSupervisedIdentity({ ...process.env });
   const child = spawn(
     runner.sessionBin,
@@ -276,8 +277,7 @@ async function startObserver(connectionFile: string, projectRoot: string, sessio
       "--bind-timeout-ms",
       "30000",
       runner.observeVerb,
-      "--from-cursor",
-      fromCursor,
+      ...(fromCursor === null ? ["--from", "start"] : ["--from-cursor", fromCursor]),
       "--until-runs",
       "1",
     ],
@@ -810,7 +810,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       // that seal before the fresh run finishes. The cursor comes from a first observer that
       // replays up to the seal and prints where it stopped, since a crash seal spans two
       // units of one WAL record and only the session observer knows how many.
-      const sealObserver = await startObserver(rig.connectionFile, projectRoot, session, "0:0");
+      const sealObserver = await startObserver(rig.connectionFile, projectRoot, session, null);
       registerKnownProcess(knownProcesses, allHandles, "seal-observer", sealObserver.handle);
       const sealed = await sealObserver.result;
       if (sealed.exitCode !== 0) throw new Error(`seal observer failed code=${sealed.exitCode}: ${sealed.stderr}`);
