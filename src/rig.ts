@@ -1,12 +1,11 @@
-// Daemon rig: boot the real ck-subc daemon supervising one configured module
-// (the fake-aft-stub for harness-mechanics tests, or the real `aft` binary for
-// the contract tests), in an isolated per-rig XDG home. The module is spawned
-// and supervised BY the daemon from subc.jsonc — the daemon appends `--subc
-// <connection-file>` and injects SUBC_MODULE_ID, exactly as production does.
+// Daemon rig: boot the real ck-subc daemon supervising the configured modules in an
+// isolated per-rig XDG home and HOME. Each module is spawned and supervised BY the
+// daemon from subc.jsonc: the daemon appends `--subc <connection-file>` and injects
+// SUBC_MODULE_ID, exactly as production does.
 //
-// Binary paths come from env (SUBC_CORE_BIN / the module's *_BIN), else the
-// sibling checkouts' target/debug. Missing binaries fail loud with the build
-// command, never a silent skip.
+// Binary paths are resolved by ./bin.ts (a *_BIN variable, else the placed or
+// sibling build that CKE2E_BIN_SOURCE selects). A missing daemon or module binary
+// fails Rig.start loudly, never a silent skip.
 
 import { type ChildProcess, spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";

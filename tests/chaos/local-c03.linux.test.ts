@@ -251,11 +251,11 @@ function recordRuntimeArtifact(
 }
 
 /**
- * `fromCursor` is a `<wal_seq>:<sub_index>` token of the session observer (the `broca-session`
- * CLI this function spawns), and the watch resumes strictly
- * after that unit. One WAL record can project to several units, so a cursor can't be derived
- * from a record's seq: a crash seal at seq N is `N:0` (its error) then `N:1` (run_finished).
- * Use a cursor the observer itself printed.
+ * `fromCursor` is an opaque cursor printed by the session observer (the `broca-session` CLI
+ * this function spawns), and the watch resumes strictly after the unit it names. It can't be
+ * built from a record's seq: one WAL record can project to several units (a crash seal at seq
+ * N yields its error, then run_finished), and since broca 0.3.329 the cursor also names the
+ * log's incarnation. Pass back a cursor the observer itself printed, unchanged.
  */
 async function startObserver(connectionFile: string, projectRoot: string, session: string, fromCursor: string): Promise<ObserverHandle> {
   const env = stripSupervisedIdentity({ ...process.env });

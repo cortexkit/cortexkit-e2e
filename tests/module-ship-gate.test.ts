@@ -383,8 +383,13 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
       const o0 = await spawnClient(ttlRig, ttlRoot, session, ["subscribe", "--from", "start", "--until-runs", "1"]);
       expect(o0.exitCode).toBe(0);
       expect(o0.events.find((e) => e.event === "run_finished")?.reason).toBe("Completed");
-      const cursor = o0.events.find((e) => e.event === "observed")?.cursor as string;
-      expect(cursor, "the observer reported its last-processed durable cursor").toMatch(/^\d+:\d+$/);
+      // The cursor is opaque (it also names the log's incarnation, so a recreated log can't be
+      // resumed by position alone); `wal_seq` is its numeric position, the boundary checked below.
+      const observed = o0.events.find((e) => e.event === "observed");
+      const cursor = observed?.cursor as string;
+      expect(typeof cursor === "string" && cursor.length > 0, "the observer reported its last-processed durable cursor").toBe(true);
+      expect(typeof observed?.wal_seq, "the observer reported the cursor's WAL position").toBe("number");
+      const cSeq = observed!.wal_seq as number;
 
       // The lineage is now idle + no subscribers → the actor idle-closes (800ms TTL). Wait
       // past the TTL, then ASSERT the close actually happened: a fresh status probe sees Idle,
@@ -417,7 +422,6 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
       // No gap: episode 1's tool result is in the replay (a real tool ran post-reopen).
       expect(replay.events.some((e) => e.event === "tool_result"), "episode 1's real tool result is in the cursor replay").toBe(true);
       // No dup: every replayed control event is strictly AFTER the resubscribe cursor seq.
-      const cSeq = Number(cursor.split(":")[0]);
       for (const ev of replay.events) {
         if (typeof ev.seq === "number") {
           expect(ev.seq > cSeq, `replayed event seq=${ev.seq} is strictly after cursor seq ${cSeq}`).toBe(true);
