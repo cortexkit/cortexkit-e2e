@@ -213,8 +213,8 @@ jobs:
           persist-credentials: false
 
       # Routing moved out of prefrontal into its own repository, Striatum, and was renamed to
-      # module id `striatum`, binary `ck-striatum`; its cargo package is still
-      # prefrontal-routing-module. Its workspace has no path dependency on any sibling.
+      # module id `striatum`, binary `ck-striatum`, cargo package `striatum-module`. Its
+      # workspace has no path dependency on any sibling.
       - name: Checkout striatum
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -388,7 +388,7 @@ jobs:
         id: build-striatum
         continue-on-error: true
         working-directory: striatum
-        run: cargo build --locked -p prefrontal-routing-module --bins
+        run: cargo build --locked -p striatum-module --bins
 
       # thalamus is the only module here that reaches a sibling by GIT DEPENDENCY rather
       # than by path (broca crates at a fixed rev), so cargo fetches through the token.

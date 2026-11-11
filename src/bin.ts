@@ -60,7 +60,7 @@ const ASTROCYTE_TARGET = join(homedir(), "Work/Projects/CortexKit/astrocyte/targ
 const BASAL_TARGET = join(homedir(), "Work/Projects/CortexKit/basal/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
 // Routing moved out of prefrontal into its own repository, Striatum, and was renamed: module id
-// `striatum`, binary `ck-striatum` (the cargo package is still prefrontal-routing-module).
+// `striatum`, binary `ck-striatum`, cargo package `striatum-module`.
 const STRIATUM_TARGET = join(homedir(), "Work/Projects/CortexKit/striatum/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");

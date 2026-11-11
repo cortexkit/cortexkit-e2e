@@ -65,7 +65,7 @@ function gated(body: () => void): void {
         throw new Error(
           `[prefrontal-contract] required dependencies missing: ${details}. ` +
             `Build them: (cd prefrontal && cargo build --locked -p prefrontal-core-module --bins) and ` +
-            `(cd striatum && cargo build --locked -p prefrontal-routing-module --bins).`,
+            `(cd striatum && cargo build --locked -p striatum-module --bins).`,
         );
       });
     });
@@ -125,7 +125,7 @@ gated(() => {
       // NOTE this proves ADMISSION, not identity resolution. Both compiled defaults
       // equal their configured ids (DEFAULT_MODULE_ID in prefrontal's
       // crates/prefrontal-core-module/src/main.rs and in striatum's
-      // crates/prefrontal-routing-module/src/main.rs), so a module that never
+      // crates/striatum-module/src/main.rs), so a module that never
       // received SUBC_MODULE_ID would fall back to exactly the string asserted here.
       // Only callosum, whose compiled default differs from its configured id, can
       // prove the variable arrived. Stated so a later reader does not infer coverage
