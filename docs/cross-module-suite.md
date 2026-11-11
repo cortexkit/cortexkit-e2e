@@ -29,19 +29,17 @@ lives here.
   The scope's workdir supplies the project folder; the legacy `project_root` is
   still sent for compatibility. A relative-read test deliberately sends a different
   bind folder to prove that the scope, rather than that field, chooses the root.
-- The consumer in the agentic-loop test is Broca's `broca-run` binary, pointed at the daemon with
-  `--subc` (`tests/m2-agentic-loop.test.ts`). The ship gate runs Broca as a supervised module
-  (`ck-broca`) driven by two or more session clients over the wire
-  (`tests/module-ship-gate.test.ts`). In both, the model's tool calls reach real AFT through the
-  daemon.
-- Broca-driven tests run under the rig scope too. `m2-agentic-loop` passes `broca-run` the
-  scope with `--scope <owner>/rig/1` (proof on stdin) and `--preset worker`, because a tool
-  call on a scoped route must name its catalog preset. Supervised `ck-broca` admits a scoped
+- The agentic-loop test (`tests/m2-agentic-loop.test.ts`) and the ship gate
+  (`tests/module-ship-gate.test.ts`) run Broca as a supervised module (`ck-broca`).
+  `broca-session` observes the run's JSON events over the wire. In both, the model's tool
+  calls reach real AFT through the daemon.
+- Broca-driven tests run under the rig scope too. Supervised `ck-broca` admits a scoped
   session only from the scope's owner, so the owner also serves `session.send` and forwards it
-  to Broca under its own scope, reusing the test's session identity. `module-ship-gate` and
-  `tests/chaos/local-c03.linux.test.ts` send through that relay, build their plan with
-  `broca-session compose-plan --scope`, and add Broca's module principal as a carrier
-  targeting `aft` so Broca can open AFT routes under the scope.
+  to Broca under its own scope, reusing the test's session identity. `m2-agentic-loop`,
+  `module-ship-gate` and `tests/chaos/local-c03.linux.test.ts` send through that relay, build their plan with
+  `broca-session compose-plan --scope` (proof on stdin) using AFT's `worker` preset,
+  and add Broca's module principal as a carrier targeting `aft` so Broca can open AFT
+  routes under the scope.
 - Every other sibling module has a contract test named `tests/<module>-contract.test.ts` covering
   what the module owes the daemon: spawn, registration identity and its management surface.
 - Basal runs as the reserved `basal` module (`tests/basal-contract.test.ts`), proving registration,
@@ -87,8 +85,9 @@ multi-turn script, a distinct marker in each episode's user prompt. Match order 
 
 `src/bin.ts` resolves each binary the suite spawns in this order:
 
-1. An explicit `*_BIN` variable (`SUBC_CORE_BIN`, `AFT_BIN`, `BROCA_RUN_BIN` and the others listed
-   in the "Cross-module E2E suite" step of `.github/workflows/e2e.yml`). CI sets every one.
+1. An explicit `*_BIN` variable (`SUBC_CORE_BIN`, `AFT_BIN`, `BROCA_MODULE_BIN`,
+   `BROCA_SESSION_BIN` and the others listed in the "Cross-module E2E suite" step of
+   `.github/workflows/e2e.yml`). CI sets every one.
 2. Otherwise `CKE2E_BIN_SOURCE` chooses:
    - unset: the released binary the fleet installs in `~/.local/share/cortexkit/bin` if it
      exists, else the sibling build;

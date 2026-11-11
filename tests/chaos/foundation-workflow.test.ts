@@ -779,6 +779,13 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const suiteEnv = record(record(suiteStep, "cross-module suite step").env, "cross-module suite env");
   expect(String(suiteEnv.SUBC_MCP_BIN)).toContain("ck-subc-mcp");
 
+  const brocaBuild = steps.find((step) => step.name === "Build Broca binaries");
+  expect(record(brocaBuild, "Broca build step").run).toBe("cargo build --locked -p broca-module-serve --bins");
+  expect(Object.fromEntries(Object.entries(suiteEnv).filter(([key]) => key.startsWith("BROCA_")))).toEqual({
+    BROCA_MODULE_BIN: "${{ github.workspace }}/broca/target/debug/ck-broca",
+    BROCA_SESSION_BIN: "${{ github.workspace }}/broca/target/debug/broca-session",
+  });
+
   // Driving a module needs FOUR things, and omitting any one fails in a different
   // place: a checkout, a build, an env var pointing at the built path, and (for a
   // private repository) the App token scope. The build/env pair is asserted here

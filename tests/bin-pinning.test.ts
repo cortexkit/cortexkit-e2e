@@ -10,7 +10,6 @@ const overrides = [
   "SUBC_CORE_BIN",
   "CK_BIN",
   "AFT_BIN",
-  "BROCA_RUN_BIN",
   "BROCA_MODULE_BIN",
   "BROCA_SESSION_BIN",
   "SYNAPSE_BIN",
@@ -95,7 +94,6 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
     subc: hardlinkedExecutable(root, "ck-subc"),
     ck: hardlinkedExecutable(root, "ck"),
     aft: hardlinkedExecutable(root, "aft"),
-    brocaRun: hardlinkedExecutable(root, "broca-run"),
     brocaModule: hardlinkedExecutable(root, "ck-broca"),
     brocaSession: hardlinkedExecutable(root, "broca-session"),
     synapse: hardlinkedExecutable(root, "ck-synapse"),
@@ -107,7 +105,6 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
   process.env.SUBC_CORE_BIN = sources.subc;
   process.env.CK_BIN = sources.ck;
   process.env.AFT_BIN = sources.aft;
-  process.env.BROCA_RUN_BIN = sources.brocaRun;
   process.env.BROCA_MODULE_BIN = sources.brocaModule;
   process.env.BROCA_SESSION_BIN = sources.brocaSession;
   process.env.SYNAPSE_BIN = sources.synapse;
@@ -119,7 +116,6 @@ test("environment-selected binaries are snapshotted to stable single-link paths"
     [subcCoreBin(), sources.subc, "ckdev-subc"],
     [ckBin(), sources.ck, "ck"],
     [aftBin(), sources.aft, "aft"],
-    [broca.runBin, sources.brocaRun, "broca-run"],
     [broca.moduleBin, sources.brocaModule, "ckdev-broca"],
     [broca.sessionBin, sources.brocaSession, "broca-session"],
     [synapseBin(), sources.synapse, "ckdev-synapse"],
@@ -429,19 +425,18 @@ test.if(process.platform === "darwin")("a Mach-O copy without a debug map stays 
 });
 
 describe("broca release pairing", () => {
-  // Three real files, so the existence filter keeps them; versions come from the map.
+  // Two real files, so the existence filter keeps them; versions come from the map.
   const dir = mkdtempSync(join(tmpdir(), "cke2e-broca-pair-"));
-  const run = join(dir, "broca-run");
   const module = join(dir, "ck-broca");
   const session = join(dir, "broca-session");
-  for (const path of [run, module, session]) writeFileSync(path, "");
+  for (const path of [module, session]) writeFileSync(path, "");
   const versions = (map: Record<string, string | undefined>) => (path: string) => map[path];
 
   test("accepts a client and module from one release", () => {
     expect(() =>
       assertBrocaReleasePair(
-        { "broca-run": run, "ck-broca": module, "broca-session": session },
-        versions({ [run]: "0.3.249", [module]: "0.3.249", [session]: "0.3.249" }),
+        { "ck-broca": module, "broca-session": session },
+        versions({ [module]: "0.3.249", [session]: "0.3.249" }),
       ),
     ).not.toThrow();
   });
@@ -449,22 +444,22 @@ describe("broca release pairing", () => {
   test("refuses a stale client and names both versions", () => {
     expect(() =>
       assertBrocaReleasePair(
-        { "broca-run": run, "ck-broca": module, "broca-session": session },
-        versions({ [run]: "0.3.198", [module]: "0.3.249", [session]: "0.3.249" }),
+        { "ck-broca": module, "broca-session": session },
+        versions({ [module]: "0.3.249", [session]: "0.3.198" }),
       ),
-    ).toThrow(/broca-run 0\.3\.198[\s\S]*ck-broca 0\.3\.249/);
+    ).toThrow(/ck-broca 0\.3\.249[\s\S]*broca-session 0\.3\.198/);
   });
 
   test("refuses when no binary reports a version, so a broken probe can't pass", () => {
     expect(() =>
-      assertBrocaReleasePair({ "broca-run": run, "ck-broca": module }, versions({})),
+      assertBrocaReleasePair({ "ck-broca": module, "broca-session": session }, versions({})),
     ).toThrow(/no version/);
   });
 
   test("skips binaries that don't exist", () => {
     expect(() =>
       assertBrocaReleasePair(
-        { "broca-run": join(dir, "absent"), "ck-broca": module },
+        { "broca-session": join(dir, "absent"), "ck-broca": module },
         versions({ [module]: "0.3.249" }),
       ),
     ).not.toThrow();

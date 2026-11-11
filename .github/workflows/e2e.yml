@@ -23,7 +23,7 @@ env:
 
 jobs:
   # Cross-module ship gate: boots the REAL spine — real subc-core daemon supervising the
-  # real Broca module + the real AFT module, driven by real broca-session/broca-run
+  # real Broca module + the real AFT module, driven by real broca-session
   # clients, with aimock as the only mock (the LLM). Proves the modules interoperate over
   # the wire, which is the one thing component-repo CIs (subconscious, Broca, AFT,
   # Magic Context) cannot prove in isolation.
@@ -332,7 +332,7 @@ jobs:
         working-directory: subconscious
         run: cargo build --locked -p subc-core -p subc-mcp --bins
 
-      # broca-run drives the M2 loop; broca-module-serve builds ck-broca and broca-session.
+      # broca-module-serve builds the supervised ck-broca module and broca-session client.
       # Line tables only: a full-debug ck-broca grew past the C03 preflight's 512 MiB binary
       # cap (run 41300731047). Backtraces keep file and line; nothing here needs a debugger.
       - name: Build Broca binaries
@@ -341,7 +341,7 @@ jobs:
         working-directory: broca
         env:
           CARGO_PROFILE_DEV_DEBUG: line-tables-only
-        run: cargo build --locked -p broca-run -p broca-module-serve --bins
+        run: cargo build --locked -p broca-module-serve --bins
 
       - name: Build engram
         id: build-engram
@@ -594,7 +594,6 @@ jobs:
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus-harness
           CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
           CK_AUTH_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-auth
-          BROCA_RUN_BIN: ${{ github.workspace }}/broca/target/debug/broca-run
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session
           MC_MODULE_BIN: ${{ github.workspace }}/magic-context/target/release/ck-mc
