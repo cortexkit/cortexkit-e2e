@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 import { binExists, fusiformBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
+import { routeOpenWithRetry } from "../src/route.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const FUSIFORM_BIN = fusiformBin();
@@ -80,7 +81,10 @@ gated(() => {
         survivors.push({ client, routes });
         for (let r = 0; r < 2; r++) {
           step(`open route ${c}-${r}`);
-          routes.push(await client.routeOpen({ kind: "tool_provider", module_id: "fusiform" }, {
+          // The first open waits for Fusiform's first-boot catalog load; on a loaded machine that
+          // can pass the daemon's 12 s bind wait and come back `module_timeout`, which clears by
+          // itself. The victim opens after these, against a warm module, so it needs no retry.
+          routes.push(await routeOpenWithRetry(client, { kind: "tool_provider", module_id: "fusiform" }, {
             project_root: started.dir, harness: "runner", session: `survivor-${c}-${r}`,
           }));
         }
