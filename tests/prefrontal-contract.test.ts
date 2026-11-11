@@ -1,5 +1,5 @@
 // The prefrontal modules' contract through the real production spine: real ck-subc
-// daemon -> supervised prefrontal-core AND prefrontal-routing, together.
+// daemon -> supervised prefrontal-core AND routing (module id striatum), together.
 //
 // TWO MODULES, ONE REPOSITORY, ONE RIG. They ship from the same checkout and are
 // deployed side by side, so supervising them together tests the arrangement
@@ -19,12 +19,12 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { binExists, prefrontalCoreBin, prefrontalRoutingBin } from "../src/bin.js";
+import { binExists, prefrontalCoreBin, striatumBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const CORE_BIN = prefrontalCoreBin();
-const ROUTING_BIN = prefrontalRoutingBin();
+const ROUTING_BIN = striatumBin();
 const SUBC_CORE_BIN = subcCoreBin();
 
 // Production identities, mirrored from the deployed subc.jsonc entries. Neither is
@@ -36,11 +36,11 @@ const SUBC_CORE_BIN = subcCoreBin();
 // other's positive control for the storage assertion: two stores must appear, and
 // neither test needs a third module supervised purely to prove the root exists.
 const CORE_MODULE_ID = "prefrontal-core";
-const ROUTING_MODULE_ID = "prefrontal-routing";
+const ROUTING_MODULE_ID = "striatum";
 
 const dependencies = [
   ["ck-prefrontal-core", CORE_BIN, binExists(CORE_BIN)],
-  ["ck-prefrontal-routing", ROUTING_BIN, binExists(ROUTING_BIN)],
+  ["ck-striatum", ROUTING_BIN, binExists(ROUTING_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
 ] as const;
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
@@ -123,8 +123,9 @@ gated(() => {
       const catalog = await client.catalogList();
       const ids = catalog.map((module) => module.module_id);
       // NOTE this proves ADMISSION, not identity resolution. Both compiled defaults
-      // equal their configured ids (crates/prefrontal-core-module/src/main.rs:73,
-      // crates/prefrontal-routing-module/src/main.rs:65), so a module that never
+      // equal their configured ids (DEFAULT_MODULE_ID in prefrontal's
+      // crates/prefrontal-core-module/src/main.rs and in striatum's
+      // crates/prefrontal-routing-module/src/main.rs), so a module that never
       // received SUBC_MODULE_ID would fall back to exactly the string asserted here.
       // Only callosum, whose compiled default differs from its configured id, can
       // prove the variable arrived. Stated so a later reader does not infer coverage

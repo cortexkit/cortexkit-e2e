@@ -212,9 +212,9 @@ jobs:
           token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
-      # Routing (ck-prefrontal-routing) moved out of prefrontal into its own repository,
-      # Striatum, with the same crate, binary and module id. Its workspace has no path
-      # dependency on any sibling.
+      # Routing moved out of prefrontal into its own repository, Striatum, and was renamed to
+      # module id `striatum`, binary `ck-striatum`; its cargo package is still
+      # prefrontal-routing-module. Its workspace has no path dependency on any sibling.
       - name: Checkout striatum
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -590,7 +590,7 @@ jobs:
           BASAL_WORKER_BIN: ${{ github.workspace }}/basal/target/release/ck-basal-worker
           BASAL_REQUIRE_VISIBLE_PROC: "1"
           PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal-core
-          PREFRONTAL_ROUTING_BIN: ${{ github.workspace }}/striatum/target/debug/ck-prefrontal-routing
+          STRIATUM_BIN: ${{ github.workspace }}/striatum/target/debug/ck-striatum
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus-harness
           CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
           CK_AUTH_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-auth

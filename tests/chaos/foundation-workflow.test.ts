@@ -806,7 +806,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const striatumBuild = steps.find((step) => step.name === "Build striatum");
   expect(record(striatumBuild, "striatum build step").run).toBe("cargo build --locked -p prefrontal-routing-module --bins");
   expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("/prefrontal/target/debug/ck-prefrontal-core");
-  expect(String(suiteEnv.PREFRONTAL_ROUTING_BIN)).toContain("/striatum/target/debug/ck-prefrontal-routing");
+  expect(String(suiteEnv.STRIATUM_BIN)).toContain("/striatum/target/debug/ck-striatum");
   // thalamus reaches broca by git dependency rather than by path, so its build needs
   // cargo to fetch through the token for as long as any of those repositories is private. Pinned
   // because the failure is remote-only and unmistakable in the wrong direction: without

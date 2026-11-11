@@ -59,7 +59,8 @@ const INSULA_TARGET = join(homedir(), "Work/Projects/CortexKit/insula/target/deb
 const ASTROCYTE_TARGET = join(homedir(), "Work/Projects/CortexKit/astrocyte/target/debug");
 const BASAL_TARGET = join(homedir(), "Work/Projects/CortexKit/basal/target/debug");
 const PREFRONTAL_TARGET = join(homedir(), "Work/Projects/CortexKit/prefrontal/target/debug");
-// Routing moved out of prefrontal into its own repository, Striatum, with the same binary name.
+// Routing moved out of prefrontal into its own repository, Striatum, and was renamed: module id
+// `striatum`, binary `ck-striatum` (the cargo package is still prefrontal-routing-module).
 const STRIATUM_TARGET = join(homedir(), "Work/Projects/CortexKit/striatum/target/debug");
 const THALAMUS_TARGET = join(homedir(), "Work/Projects/CortexKit/thalamus/target/debug");
 const CLAUSTRUM_TARGET = join(homedir(), "Work/Projects/CortexKit/claustrum/target/debug");
@@ -77,7 +78,7 @@ const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_CK_AUTH = join(CLAUSTRUM_TARGET, "ck-auth");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
-const DEFAULT_PREFRONTAL_ROUTING = join(STRIATUM_TARGET, "ck-prefrontal-routing");
+const DEFAULT_STRIATUM = join(STRIATUM_TARGET, "ck-striatum");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
@@ -465,9 +466,9 @@ export function prefrontalCoreBin(): string {
   return pin(process.env.PREFRONTAL_CORE_BIN ?? siblingDefault(DEFAULT_PREFRONTAL_CORE, "ck-prefrontal-core"), "ck-prefrontal-core");
 }
 
-/** The prefrontal routing module path, selected by PREFRONTAL_ROUTING_BIN when set and then pinned. */
-export function prefrontalRoutingBin(): string {
-  return pin(process.env.PREFRONTAL_ROUTING_BIN ?? siblingDefault(DEFAULT_PREFRONTAL_ROUTING, "ck-prefrontal-routing"), "ck-prefrontal-routing");
+/** The routing module (module id `striatum`), selected by STRIATUM_BIN when set and then pinned. */
+export function striatumBin(): string {
+  return pin(process.env.STRIATUM_BIN ?? siblingDefault(DEFAULT_STRIATUM, "ck-striatum"), "ck-striatum");
 }
 
 /** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */
