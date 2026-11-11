@@ -69,7 +69,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
     "chaos-foundation/validation/Free runner disk",
     "e2e/ship-gate/Prepare chaos specimen",
     "e2e/ship-gate/Provision SHA-verified Synapse fixtures",
-    "e2e/ship-gate/Acquire reviewed AFT v0.63.4 binary",
+    "e2e/ship-gate/Acquire reviewed AFT v0.64.0 binary",
     "e2e/ship-gate/Install dependencies",
     "e2e/nightly-alarm/File an issue naming the run",
     "e2e/nightly-close/Close the matching open nightly issue",
@@ -1309,7 +1309,7 @@ test("invokes the reviewed authenticated AFT acquisition outside the private App
   const jobs = record(e2e.jobs, "E2E jobs");
   const shipGate = record(jobs["ship-gate"], "ship gate");
   const steps = shipGate.steps as Array<Record<string, unknown>>;
-  const acquisitionIndex = steps.findIndex((step) => step.name === "Acquire reviewed AFT v0.63.4 binary");
+  const acquisitionIndex = steps.findIndex((step) => step.name === "Acquire reviewed AFT v0.64.0 binary");
   const bunSetupIndex = steps.findIndex((step) => step.name === "Set up reviewed Bun 1.3.14");
   expect(bunSetupIndex).toBeGreaterThanOrEqual(0);
   expect(acquisitionIndex).toBeGreaterThan(bunSetupIndex);
