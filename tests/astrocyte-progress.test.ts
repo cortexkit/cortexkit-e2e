@@ -13,7 +13,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusiformBin } from "../src/bin.js";
+import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusiformBin, striatumBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
 import { settleCleanup } from "./helpers/cleanup.js";
@@ -23,12 +23,14 @@ const BROCA = brocaContract();
 const FUSIFORM_BIN = fusiformBin();
 const CLAUSTRUM_BIN = claustrumBin();
 const CK_AUTH_BIN = ckAuthBin();
+const STRIATUM_BIN = striatumBin();
 const dependencies = [
   ["ck-astrocyte", ASTROCYTE_BIN],
   ["ck-broca", BROCA.moduleBin],
   ["ck-fusiform", FUSIFORM_BIN],
   ["ck-claustrum", CLAUSTRUM_BIN],
   ["ck-auth", CK_AUTH_BIN],
+  ["ck-striatum", STRIATUM_BIN],
   ["ck-subc", subcCoreBin()],
 ] as const;
 
@@ -50,6 +52,9 @@ function seedRigVault(vaultDir: string, keyPath: string): void {
     ["put", "--id", CREDENTIAL_ID, "--payload-file", payloadFile],
     // Broca reads credentials by grant as its supervised principal, never by handle.
     ["grant", "--principal", "reserved:broca", "--selector-kind", "exact", "--selector", CREDENTIAL_ID, "--operation", "read"],
+    // Routing chooses the account for every Broca run (since broca 0.4.30) from the vault's
+    // credential listing, which is metadata only and never the key.
+    ["grant", "--principal", "reserved:striatum", "--selector-kind", "category", "--selector", "llm-provider", "--operation", "list"],
   ];
   for (const step of steps) {
     const run = spawnSync(CK_AUTH_BIN, ["--data-dir", vaultDir, "--key-path", keyPath, ...step], { encoding: "utf8", env: process.env });
@@ -152,8 +157,16 @@ gated(() => {
           }),
         },
         { moduleId: "fusiform", program: FUSIFORM_BIN },
+        // Since broca 0.4.30 every run asks routing for its account at run start, and with no
+        // routing module reachable Broca refuses the send (`routing_unavailable`); there is
+        // deliberately no fallback that skips routing's policy.
+        { moduleId: "striatum", program: STRIATUM_BIN, reserved: true },
       ],
       beforeStart: ({ configHome, dataHome, connectionFile }) => {
+        // Routing answers `account_not_authorized` to a runner its settings don't list, and
+        // first-party runners aren't enrolled automatically yet. This is the minimum.
+        mkdirSync(join(configHome, "cortexkit"), { recursive: true });
+        writeFileSync(join(configHome, "cortexkit", "striatum.jsonc"), JSON.stringify({ runners: [{ module: "broca" }] }));
         // subc gives each module its store under <data home>/cortexkit/<module id>, so the
         // vault must be seeded there for the supervised claustrum to find it.
         seedRigVault(join(dataHome, "cortexkit", "claustrum"), join(home, "vault-master.key"));
@@ -244,31 +257,67 @@ gated(() => {
     }
   }
 
-  async function admissionReadiness(): Promise<void> {
+  /**
+   * One supervisor operation on channel zero. The TS managed-call API opens data-plane routes;
+   * supervisor.health_probe and supervisor.restart are relayed by the daemon's supervisor instead.
+   */
+  async function supervisorCall(body: Record<string, unknown>): Promise<Record<string, unknown>> {
     const started = await ensureRig();
+    const connection = await readConnectionFile(started.connectionFile);
+    const endpoint = connection.endpoints[0]!;
+    const deadline = Date.now() + 5_000;
+    const socket = await SubcSocket.connect(endpoint.host, endpoint.port, deadline);
+    try {
+      await authenticateClient(socket, connection, deadline);
+      await socket.write(encodeFrame(buildFrame(
+        FrameType.Request, buildFlags(false, Priority.Passive, false), 0, 0, 1n, Buffer.from(JSON.stringify(body)),
+      )), deadline);
+      const frame = await socket.readFrame(deadline, deadline);
+      const reply = JSON.parse(Buffer.from(frame.body).toString()) as Record<string, unknown>;
+      expect(frame.header.ty, `${String(body.op)} failed: ${JSON.stringify(reply)}`).toBe(FrameType.Response);
+      expect(frame.header.corr).toBe(1n);
+      return reply;
+    } finally {
+      socket.close();
+    }
+  }
+
+  /**
+   * Routing answers from state its background loops fill: the vault's credential listing and
+   * Fusiform's catalog. Its first reads may run before claustrum and fusiform register, so it is
+   * restarted once they have (as striatum's own real-daemon test does), then this waits for the
+   * health metrics that show both loops reached their peers.
+   */
+  async function routingReadiness(): Promise<void> {
+    const connected = await consumer();
+    await eventually("claustrum, fusiform and striatum registered", async () => {
+      const ids = (await connected.catalogList()).map((entry) => entry.module_id);
+      return ["claustrum", "fusiform", "striatum"].every((id) => ids.includes(id));
+    });
+    const restarted = await supervisorCall({ op: "supervisor.restart", module_id: "striatum" });
+    expect(restarted.applied, `striatum restart: ${JSON.stringify(restarted)}`).toBe(true);
+    await eventually("routing readiness (credential listing and fusiform catalog reached)", async () => {
+      const health = await supervisorCall({ op: "supervisor.health_probe", module_id: "striatum" });
+      const metrics = health.metrics as {
+        brocaReachability?: { lastReachedAtMs?: unknown };
+        fusiformCatalog?: { reach?: unknown };
+      } | undefined;
+      expect(health.status, `striatum health: ${JSON.stringify(health)}`).toBe("ok");
+      expect(typeof metrics?.brocaReachability?.lastReachedAtMs, `striatum credential listing: ${JSON.stringify(health)}`).toBe("number");
+      expect(metrics?.fusiformCatalog?.reach, `striatum fusiform catalog: ${JSON.stringify(health)}`).toBe("reached");
+      return true;
+    });
+  }
+
+  async function admissionReadiness(): Promise<void> {
     await eventually("broca catalog admission readiness precondition", async () => {
-      // The TS managed-call API opens data-plane routes; health.check is a
-      // channel-zero operation relayed by the daemon's supervisor instead.
-      const connection = await readConnectionFile(started.connectionFile);
-      const endpoint = connection.endpoints[0]!;
-      const deadline = Date.now() + 5_000;
-      const socket = await SubcSocket.connect(endpoint.host, endpoint.port, deadline);
-      try {
-        await authenticateClient(socket, connection, deadline);
-        await socket.write(encodeFrame(buildFrame(
-          FrameType.Request, buildFlags(false, Priority.Passive, false), 0, 0, 1n,
-          Buffer.from(JSON.stringify({ op: "supervisor.health_probe", module_id: "broca" })),
-        )), deadline);
-        const frame = await socket.readFrame(deadline, deadline);
-        const reply = JSON.parse(Buffer.from(frame.body).toString()) as {
-          op: string; module_id: string;
-          metrics?: { catalog_source?: string; catalog_age_ms?: number; catalog_refusals?: number };
-        };
-        expect(frame.header.ty, `broca health probe failed: ${JSON.stringify(reply)}`).toBe(FrameType.Response);
-        expect(frame.header.corr).toBe(1n);
-        expect(reply.op).toBe("supervisor.health_probe");
-        expect(reply.module_id).toBe("broca");
-        const metrics = reply.metrics;
+      const reply = await supervisorCall({ op: "supervisor.health_probe", module_id: "broca" }) as {
+        op: string; module_id: string;
+        metrics?: { catalog_source?: string; catalog_age_ms?: number; catalog_refusals?: number };
+      };
+      expect(reply.op).toBe("supervisor.health_probe");
+      expect(reply.module_id).toBe("broca");
+      const metrics = reply.metrics;
         // A disk-loaded last-known-good catalog also reports source=fusiform.
         // Require an age under one minute, well inside the 30-minute production
         // poll interval: age uses fusiform's resolved_at_ms, not Broca's load time.
@@ -276,17 +325,15 @@ gated(() => {
         expect(metrics?.catalog_source, "broca readiness: catalog source").toBe("fusiform");
         expect(metrics?.catalog_age_ms, "broca readiness: catalog age must be nonnegative").toBeGreaterThanOrEqual(0);
         expect(metrics?.catalog_age_ms, "broca readiness: fusiform catalog is older than one minute").toBeLessThan(60_000);
-        expect(metrics?.catalog_refusals, "broca readiness: repeated catalog refusals").toBeLessThan(3);
-        return true;
-      } finally {
-        socket.close();
-      }
+      expect(metrics?.catalog_refusals, "broca readiness: repeated catalog refusals").toBeLessThan(3);
+      return true;
     });
   }
 
   async function producedRun(): Promise<string> {
     return producing ??= (async () => {
       await ratePrecondition();
+      await routingReadiness();
       await admissionReadiness();
       const response = unwrapRunnerResult<{ run_id: string }>(await (await consumer()).call("broca", "session.send", {
         send_id: "astrocyte-progress-send", prompt: "Report the progress witness.", model: MODEL, tools: [],
