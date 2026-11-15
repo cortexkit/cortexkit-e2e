@@ -276,11 +276,13 @@ fi
 # Start all three jobs before waiting. Each child owns its result file.
 # Optional CKE2E_GATE_LINUX_* values name inputs already present on the runner;
 # never forward local macOS binary paths as though they were Linux executables.
-remote_options=(--env CKE2E_CHAOS_FOUNDATION_LINUX=required)
+# ck motor run refuses `--env` for variables it doesn't forward ("set it inside the command
+# instead"), so the job's variables go to `env` at the front of the remote command.
+remote_env=(env CKE2E_CHAOS_FOUNDATION_LINUX=required)
 for name in SUBC_CORE_BIN AFT_BIN BROCA_MODULE_BIN BROCA_SESSION_BIN CK_BIN CKE2E_ARTIFACT_CACHE CACHE_HIT; do
   variable="CKE2E_GATE_LINUX_$name"
   value="${!variable-}"
-  if [ -n "$value" ]; then remote_options+=(--env "$name=$value"); fi
+  if [ -n "$value" ]; then remote_env+=("$name=$value"); fi
 done
 (
   start=$SECONDS
@@ -293,7 +295,7 @@ done
   for attempt in 1 2 3; do
     : > "$remote_log"
     set +e
-    ck motor run --platform linux --vcpus 8 --timeout 7200 --cwd "$root" "${remote_options[@]}" -- bash scripts/gate.sh --remote-linux 2>&1 | tee -a "$remote_log"
+    ck motor run --platform linux --vcpus 8 --timeout 7200 --cwd "$root" -- "${remote_env[@]}" bash scripts/gate.sh --remote-linux 2>&1 | tee -a "$remote_log"
     rc=${PIPESTATUS[0]}
     set -e
     if [ "$rc" -ne 200 ] || ! grep -q 'refused before start' "$remote_log"; then break; fi
