@@ -108,12 +108,13 @@ export function resolveSiblingDefault(
   publishedName: string,
   mode: string | undefined,
   publishedDir: string = PUBLISHED_BIN_DIR,
+  publishedPath: string = join(publishedDir, publishedName),
 ): { path: string; source: SiblingBinSource } {
   if (mode !== undefined && mode !== "published" && mode !== "source") {
     throw new Error(`CKE2E_BIN_SOURCE must be "published" or "source", got ${JSON.stringify(mode)}`);
   }
   if (mode === "source") return { path: sourcePath, source: "source" };
-  const published = join(publishedDir, publishedName);
+  const published = publishedPath;
   if (mode === "published" || existsSync(published)) return { path: published, source: "published" };
   return { path: sourcePath, source: "source" };
 }
@@ -123,8 +124,8 @@ const announced = new Set<string>();
 // A local run against a published binary tests released code, which can lag sibling
 // master. Saying which source each binary came from keeps a failure against an older
 // release from being misread as a regression on master.
-function siblingDefault(sourcePath: string, publishedName: string): string {
-  const chosen = resolveSiblingDefault(sourcePath, publishedName, process.env.CKE2E_BIN_SOURCE);
+function siblingDefault(sourcePath: string, publishedName: string, publishedPath?: string): string {
+  const chosen = resolveSiblingDefault(sourcePath, publishedName, process.env.CKE2E_BIN_SOURCE, PUBLISHED_BIN_DIR, publishedPath);
   if (!announced.has(publishedName)) {
     announced.add(publishedName);
     console.error(`cke2e: ${publishedName} from ${chosen.source} build ${chosen.path}`);
@@ -312,7 +313,7 @@ function publishSnapshot(source: string, destination: string): void {
     // so a misconfigured binary path spawned instead of failing with EACCES. The
     // snapshot must be a faithful copy, not a more privileged one.
     copyFileSync(source, staging, constants.COPYFILE_EXCL);
-    if (process.platform === "darwin") stripMacDebugMap(staging);
+    if (process.platform === "darwin") prepareMacCopy(staging);
     try {
       linkSync(staging, destination);
     } catch (error) {
@@ -335,7 +336,7 @@ function publishSnapshot(source: string, destination: string): void {
 // when that changes, the key must too: otherwise entries made the old way keep being
 // reused. Entries made before macOS debug maps were stripped carry no tag, so they're
 // never reused and the sweep ages them out.
-const SNAPSHOT_FORMAT = "snapshot-format-v2:strip-macos-debug-map\0";
+const SNAPSHOT_FORMAT = "snapshot-format-v3:strip-macos-debug-map,drop-keychain-entitlements\0";
 
 const MACH_O_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0xcafebabe, 0xbebafeca]);
 
@@ -351,7 +352,18 @@ const MACH_O_MAGICS = new Set([0xfeedface, 0xfeedfacf, 0xcefaedfe, 0xcffaedfe, 0
 // signature: re-signing would replace a real signing identity. A strip or sign that
 // fails stops publication with the tool and file named, rather than spawning a copy
 // that may not run.
-function stripMacDebugMap(path: string): void {
+//
+// A copy whose signature grants keychain access is also re-signed ad hoc, which drops its
+// entitlements. The live daemon (`ck-subc` inside its app bundle) carries
+// `keychain-access-groups`, and its config-gate key is one fixed keychain item not keyed
+// by any folder: an entitled daemon in a test rig could read or replace the live daemon's
+// key whatever the rig's XDG paths say. Without the entitlement, the rig's daemon gets a
+// "missing entitlement" error for that key. A rig's config store is brand new, so no
+// settings record has been sealed with that key yet; in that state the daemon still runs
+// every module and refuses only writes to its stored settings record.
+const KEYCHAIN_ENTITLEMENTS = /<key>(keychain-access-groups|com\.apple\.application-identifier)<\/key>/;
+
+function prepareMacCopy(path: string): void {
   const header = readFileSync(path).subarray(0, 4);
   if (header.length < 4 || !MACH_O_MAGICS.has(header.readUInt32BE(0))) return;
   const run = (tool: string, args: string[]): string => {
@@ -361,8 +373,12 @@ function stripMacDebugMap(path: string): void {
     }
     return result.stdout;
   };
-  if (!/ OSO /.test(run("nm", ["-ap", path]))) return;
-  run("strip", ["-S", path]);
+  const hasDebugMap = / OSO /.test(run("nm", ["-ap", path]));
+  // An unsigned binary makes `codesign -d` exit nonzero; that just means no entitlements.
+  const entitlements = spawnSync("codesign", ["-d", "--entitlements", "-", "--xml", path], { encoding: "utf8" });
+  const keychainEntitled = entitlements.status === 0 && KEYCHAIN_ENTITLEMENTS.test(entitlements.stdout);
+  if (!hasDebugMap && !keychainEntitled) return;
+  if (hasDebugMap) run("strip", ["-S", path]);
   run("codesign", ["--force", "--sign", "-", path]);
 }
 
@@ -411,9 +427,14 @@ export function basalWorkerBin(): string {
   return basalBins()[1];
 }
 
+// Since 17 Nov 2026 the live daemon on macOS runs from inside its app bundle, and placements
+// no longer update the old `bin/ck-subc` (kept only as a rollback copy). The rig copies the
+// bundle's executable; pinning drops its keychain entitlement (see prepareMacCopy).
+const PUBLISHED_SUBC_CORE = join(homedir(), ".local/share/cortexkit/apps/CortexKit Daemon.app/Contents/MacOS/ck-subc");
+
 /** The ck-subc daemon path, selected by SUBC_CORE_BIN when set and then pinned. */
 export function subcCoreBin(): string {
-  return pin(process.env.SUBC_CORE_BIN ?? siblingDefault(DEFAULT_SUBC_CORE, "ck-subc"), "ck-subc");
+  return pin(process.env.SUBC_CORE_BIN ?? siblingDefault(DEFAULT_SUBC_CORE, "ck-subc", PUBLISHED_SUBC_CORE), "ck-subc");
 }
 
 /** The operator CLI path, selected by CK_BIN when set and then pinned. */

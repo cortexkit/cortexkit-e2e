@@ -414,6 +414,24 @@ test.if(process.platform === "darwin")("a copy with a macOS debug map is strippe
   expect(readFileSync(source)).toEqual(sourceBytes);
 });
 
+test.if(process.platform === "darwin")("a copy signed with a keychain entitlement is re-signed without it and still runs", () => {
+  const cache = isolatedCache();
+  const source = compileProgram(join(cache, "src-entitled"), "ck-entitled", false);
+  const plist = join(cache, "keychain.plist");
+  writeFileSync(plist, `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict><key>keychain-access-groups</key><array><string>TEST.io.cortexkit.e2e</string></array></dict></plist>\n`);
+  const signed = Bun.spawnSync(["codesign", "--force", "--sign", "-", "--entitlements", plist, source], { env: process.env });
+  expect(signed.exitCode, signed.stderr.toString()).toBe(0);
+  const entitlementsOf = (path: string) =>
+    Bun.spawnSync(["codesign", "-d", "--entitlements", "-", "--xml", path], { env: process.env }).stdout.toString();
+  // Positive control: the source really carries the entitlement the copy must lose.
+  expect(entitlementsOf(source)).toContain("keychain-access-groups");
+  process.env.CALLOSUM_BIN = source;
+  const pinnedPath = callosumBin();
+  expect(entitlementsOf(pinnedPath)).not.toContain("keychain-access-groups");
+  expect(Bun.spawnSync(["codesign", "--verify", pinnedPath], { env: process.env }).exitCode).toBe(0);
+  expect(Bun.spawnSync([pinnedPath], { env: process.env }).exitCode).toBe(7);
+});
+
 test.if(process.platform === "darwin")("a Mach-O copy without a debug map stays byte-identical", () => {
   const cache = isolatedCache();
   const source = compileProgram(join(cache, "src-plain"), "ck-plain", false);
