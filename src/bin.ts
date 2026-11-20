@@ -77,7 +77,7 @@ const DEFAULT_THALAMUS = join(THALAMUS_TARGET, "ck-thalamus-harness");
 const DEFAULT_CLAUSTRUM = join(CLAUSTRUM_TARGET, "ck-claustrum");
 const DEFAULT_CK_AUTH = join(CLAUSTRUM_TARGET, "ck-auth");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
-const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal-core");
+const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal");
 const DEFAULT_STRIATUM = join(STRIATUM_TARGET, "ck-striatum");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
@@ -482,9 +482,9 @@ export function claustrumBin(): string {
   return pin(process.env.CLAUSTRUM_BIN ?? siblingDefault(DEFAULT_CLAUSTRUM, "ck-claustrum"), "ck-claustrum");
 }
 
-/** The prefrontal core module path, selected by PREFRONTAL_CORE_BIN when set and then pinned. */
+/** The prefrontal core module (module id `prefrontal`, binary `ck-prefrontal`), selected by PREFRONTAL_CORE_BIN when set and then pinned. */
 export function prefrontalCoreBin(): string {
-  return pin(process.env.PREFRONTAL_CORE_BIN ?? siblingDefault(DEFAULT_PREFRONTAL_CORE, "ck-prefrontal-core"), "ck-prefrontal-core");
+  return pin(process.env.PREFRONTAL_CORE_BIN ?? siblingDefault(DEFAULT_PREFRONTAL_CORE, "ck-prefrontal"), "ck-prefrontal");
 }
 
 /** The routing module (module id `striatum`), selected by STRIATUM_BIN when set and then pinned. */

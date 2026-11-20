@@ -1,5 +1,5 @@
 // The prefrontal modules' contract through the real production spine: real ck-subc
-// daemon -> supervised prefrontal-core AND routing (module id striatum), together.
+// daemon -> supervised prefrontal core (module id prefrontal) AND routing (module id striatum), together.
 //
 // TWO MODULES, ONE REPOSITORY, ONE RIG. They ship from the same checkout and are
 // deployed side by side, so supervising them together tests the arrangement
@@ -35,11 +35,11 @@ const SUBC_CORE_BIN = subcCoreBin();
 // subc-mcp both must materialise a managed store. That makes each module the
 // other's positive control for the storage assertion: two stores must appear, and
 // neither test needs a third module supervised purely to prove the root exists.
-const CORE_MODULE_ID = "prefrontal-core";
+const CORE_MODULE_ID = "prefrontal";
 const ROUTING_MODULE_ID = "striatum";
 
 const dependencies = [
-  ["ck-prefrontal-core", CORE_BIN, binExists(CORE_BIN)],
+  ["ck-prefrontal", CORE_BIN, binExists(CORE_BIN)],
   ["ck-striatum", ROUTING_BIN, binExists(ROUTING_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
 ] as const;
@@ -64,7 +64,7 @@ function gated(body: () => void): void {
       test("required dependencies are available", () => {
         throw new Error(
           `[prefrontal-contract] required dependencies missing: ${details}. ` +
-            `Build them: (cd prefrontal && cargo build --locked -p prefrontal-core-module --bins) and ` +
+            `Build them: (cd prefrontal && cargo build --locked -p prefrontal-core-module --bin ck-prefrontal) and ` +
             `(cd striatum && cargo build --locked -p striatum-module --bins).`,
         );
       });

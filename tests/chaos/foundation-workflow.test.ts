@@ -805,7 +805,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(record(prefrontalBuild, "prefrontal build step").run).toBe("cargo build --locked -p prefrontal-core-module --bins");
   const striatumBuild = steps.find((step) => step.name === "Build striatum");
   expect(record(striatumBuild, "striatum build step").run).toBe("cargo build --locked -p striatum-module --bins");
-  expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("/prefrontal/target/debug/ck-prefrontal-core");
+  expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("/prefrontal/target/debug/ck-prefrontal");
   expect(String(suiteEnv.STRIATUM_BIN)).toContain("/striatum/target/debug/ck-striatum");
   // thalamus reaches broca by git dependency rather than by path, so its build needs
   // cargo to fetch through the token for as long as any of those repositories is private. Pinned
