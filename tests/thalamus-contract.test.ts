@@ -7,27 +7,33 @@
 // (thalamus crates/thalamus-harness-module/src/wire.rs, storage_descriptor_for). So a module
 // that registers and stays registered has consumed the descriptor, and its store has to sit
 // at the descriptor's path. The daemon's data home is moved to a folder of its own below, so
-// a store at the module's XDG default could never be mistaken for the descriptor's.
+// a store at the module's XDG default could never be mistaken for the descriptor's. The
+// harness opens that store only after it has read its secrets from the credential vault, so
+// the rig also runs claustrum.
 //
 // Deliberately not covered: hosting agent sessions. With no config file the module starts
 // with no host adapter (each answers "not configured"), so it registers and serves its ops
 // but refuses any session.send naming a harness. thalamus tests its hosts in its own repo.
 
-import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { thalamusBin } from "../src/bin.js";
+import { ckAuthBin, claustrumBin, thalamusBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { requiredBinsAvailable } from "./helpers/required-bins.js";
 
 const THALAMUS_BIN = thalamusBin();
 const SUBC_CORE_BIN = subcCoreBin();
+const CLAUSTRUM_BIN = claustrumBin();
+const CK_AUTH_BIN = ckAuthBin();
 const available = requiredBinsAvailable(
   "thalamus-contract",
-  [["ck-thalamus-harness", THALAMUS_BIN], ["ck-subc", SUBC_CORE_BIN]],
+  [["ck-thalamus-harness", THALAMUS_BIN], ["ck-subc", SUBC_CORE_BIN], ["ck-claustrum", CLAUSTRUM_BIN], ["ck-auth", CK_AUTH_BIN]],
   "Build thalamus: cargo build --locked -p thalamus-harness-module --bin ck-thalamus-harness; " +
     "build subconscious: cargo build --locked -p subc-core --bin ck-subc.",
 );
@@ -58,11 +64,21 @@ describe.if(available)("Thalamus harness module contract", () => {
   let rig: Rig;
   let dataHome: string;
   let descriptorHome: string;
+  let keyDir: string | undefined;
 
   beforeAll(async () => {
+    const masterKey = join(mkdtempSync(join(tmpdir(), "cke2e-thalamus-vault-key-")), "vault-master.key");
+    keyDir = join(masterKey, "..");
     rig = await Rig.start({
       tag: "thalamus-contract",
-      modules: [{ moduleId: MODULE_ID, program: THALAMUS_BIN, args: [], reserved: true }],
+      // The harness keeps its holder secrets in the credential vault and opens its store
+      // only after reading them, with no file fallback; without a vault it registers and
+      // waits. So the rig runs its own claustrum on an empty vault. Its master key sits
+      // outside the data dir, since claustrum refuses a key stored beside the ciphertext.
+      modules: [
+        { moduleId: "claustrum", program: CLAUSTRUM_BIN, reserved: true, env: { CK_MASTER_KEY_PATH: masterKey } },
+        { moduleId: MODULE_ID, program: THALAMUS_BIN, args: [], reserved: true },
+      ],
       beforeStart(paths) {
         dataHome = paths.dataHome;
         descriptorHome = join(dataHome, "daemon-storage");
@@ -70,12 +86,18 @@ describe.if(available)("Thalamus harness module contract", () => {
         const config = JSON.parse(readFileSync(configPath, "utf8"));
         config.storage.data_home = descriptorHome;
         writeFileSync(configPath, JSON.stringify(config));
+        // The daemon gives claustrum its storage under the redirected data home too.
+        const vaultDir = join(descriptorHome, "cortexkit", "claustrum");
+        mkdirSync(vaultDir, { recursive: true });
+        const bootstrap = spawnSync(CK_AUTH_BIN, ["--data-dir", vaultDir, "--key-path", masterKey, "bootstrap"], { encoding: "utf8", env: process.env });
+        if (bootstrap.status !== 0) throw new Error(`ck-auth bootstrap failed (${bootstrap.error?.message ?? `exit ${bootstrap.status}`}): ${bootstrap.stderr}`);
       },
     });
   }, 30_000);
 
   afterAll(async () => {
     if (rig) await rig.stop();
+    if (keyDir) rmSync(keyDir, { recursive: true, force: true });
   }, RIG_STOP_TIMEOUT_MS);
 
   test("stays registered rather than registering and exiting", async () => {
@@ -93,6 +115,9 @@ describe.if(available)("Thalamus harness module contract", () => {
 
   test("creates its store at the daemon's storage descriptor and nowhere else in the rig", async () => {
     const store = join(descriptorHome, "cortexkit", MODULE_ID, "store.db");
+    // The store opens only once the vault has answered, a moment after registration.
+    const deadline = Date.now() + 15_000;
+    while (!existsSync(store) && Date.now() < deadline) await Bun.sleep(100);
     // Walked while the rig still exists: Rig.stop removes its folder.
     const found = harnessStores(rig.dir);
     expect(existsSync(store), `no store at the descriptor's path ${store}; stores in the rig: ${JSON.stringify(found)}`).toBe(true);
