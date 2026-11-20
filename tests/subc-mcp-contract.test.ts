@@ -18,15 +18,13 @@
 // with a stdio harness this repository has no reason to duplicate. What only this
 // repository can see is the seam: a real daemon supervising a real gateway.
 
-import { mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { spawnSync } from "node:child_process";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { binExists, callosumBin, subcMcpBin } from "../src/bin.js";
+import { basalBin, binExists, subcMcpBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
@@ -36,7 +34,7 @@ const SUBC_CORE_BIN = subcCoreBin();
 // positive control for the storage assertion below. See the comment there: without a
 // module that materialises a store in the same rig, "subc-mcp has no store" is satisfied
 // by a rig that materialises no stores at all.
-const CALLOSUM_BIN = callosumBin();
+const BASAL_BIN = basalBin();
 
 // Production identity, mirrored exactly: the module id is the deployed subc.jsonc
 // key, and module mode is the subcommand that entry passes. Verified against the
@@ -44,13 +42,14 @@ const CALLOSUM_BIN = callosumBin();
 const MODULE_ID = "subc-mcp";
 const MODULE_ARGS = ["module"] as const;
 // The control module for the storage assertion. Its own contract is covered by
-// tests/callosum-contract.test.ts; here it exists only to prove a store CAN appear.
-const CONTROL_MODULE_ID = "callosum";
+// tests/basal-contract.test.ts; here it exists only to prove a store CAN appear. Basal
+// opens its store with no config, vault or peer, which is all a control needs.
+const CONTROL_MODULE_ID = "basal";
 
 const dependencies = [
   ["ck-subc-mcp", SUBC_MCP_BIN, binExists(SUBC_MCP_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
-  ["ck-callosum", CALLOSUM_BIN, binExists(CALLOSUM_BIN)],
+  ["ck-basal", BASAL_BIN, binExists(BASAL_BIN)],
 ] as const;
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
 const missing = dependencies.filter(([, , present]) => !present);
@@ -84,33 +83,6 @@ function gated(body: () => void): void {
   describe.skip(name, body);
 }
 
-const roots: string[] = [];
-
-/**
- * The smallest profile callosum will start with: only a device key is required.
- *
- * FED_PROFILE is a PATH to a profile file, not the profile's contents -- passing the
- * JSON inline makes the module report "could not read profile '<the json>'", which
- * reads like a malformed profile rather than a wrong argument kind.
- */
-function callosumProfile(): string {
-  const root = mkdtempSync(join(tmpdir(), "cke2e-mcp-control-"));
-  roots.push(root);
-  const keyPath = join(root, "device-key.json");
-  const keygen = spawnSync(CALLOSUM_BIN, ["keygen", keyPath], { encoding: "utf8" });
-  if (keygen.status === null) {
-    throw new Error(
-      `callosum keygen was killed before exiting (signal ${String(keygen.signal)}). ` +
-        `On macOS the first exec of a newly built binary can block in the security scan; ` +
-        `run ${CALLOSUM_BIN} keygen once by hand to warm it.`,
-    );
-  }
-  if (keygen.status !== 0) throw new Error(`callosum keygen failed: ${keygen.stderr}`);
-  const profilePath = join(root, "profile.json");
-  writeFileSync(profilePath, JSON.stringify({ device_key_path: keyPath }, null, 2));
-  return profilePath;
-}
-
 gated(() => {
   let rig: Rig;
 
@@ -128,8 +100,8 @@ gated(() => {
         },
         {
           moduleId: CONTROL_MODULE_ID,
-          program: CALLOSUM_BIN,
-          env: { FED_PROFILE: callosumProfile() },
+          program: BASAL_BIN,
+          args: [],
         },
       ],
     });
@@ -143,9 +115,6 @@ gated(() => {
       async () => {
         if (rig) await rig.stop();
       },
-      () => {
-        for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
-      },
     ]);
   }, RIG_STOP_TIMEOUT_MS);
 
@@ -154,7 +123,7 @@ gated(() => {
     // subc-mcp is a gateway: its supervision manifest sets owns_schema false and
     // every grant empty (subconscious crates/subc-mcp/src/main.rs supervision_bindings),
     // because per-call identity is supplied when a route is opened rather than held
-    // by the registration. So unlike callosum it must NOT materialise a store.
+    // by the registration. So unlike basal it must NOT materialise a store.
     //
     // This is the assertion that would catch the gateway quietly acquiring managed
     // storage -- a change in what it owns, not merely how it is configured. Verified
@@ -168,7 +137,7 @@ gated(() => {
     // because the rig had materialised no stores whatsoever. It would have passed
     // against a subc-mcp that acquired storage, had the layout moved.
     //
-    // So callosum is supervised in this same rig purely to make the negative legible:
+    // So basal is supervised in this same rig purely to make the negative legible:
     // it owns managed storage, its store must appear, and only once it HAS appeared is
     // subc-mcp's absence a statement about subc-mcp. Waiting on the control also
     // removes the timing hazard -- the daemon materialises a store shortly AFTER

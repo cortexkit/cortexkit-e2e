@@ -9,19 +9,21 @@
 // chaos suite (see docs/chaos-suite-design.md). Nothing below needs a peer, a
 // rendezvous, or a second daemon.
 
-import { mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { spawn, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
-import { binExists, callosumBin } from "../src/bin.js";
+import { binExists, callosumBin, ckAuthBin, claustrumBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const CALLOSUM_BIN = callosumBin();
 const SUBC_CORE_BIN = subcCoreBin();
+const CLAUSTRUM_BIN = claustrumBin();
+const CK_AUTH_BIN = ckAuthBin();
 
 // Production identity, mirrored exactly. The module id and its owned namespace
 // come from the deployed subc.jsonc entry; testing anything else would prove
@@ -39,6 +41,8 @@ const CLAIM_TEST_TIMEOUT_MS = 30_000;
 const dependencies = [
   ["ck-callosum", CALLOSUM_BIN, binExists(CALLOSUM_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
+  ["ck-claustrum", CLAUSTRUM_BIN, binExists(CLAUSTRUM_BIN)],
+  ["ck-auth", CK_AUTH_BIN, binExists(CK_AUTH_BIN)],
 ] as const;
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
 const missing = dependencies.filter(([, , present]) => !present);
@@ -46,10 +50,12 @@ const missing = dependencies.filter(([, , present]) => !present);
 const roots: string[] = [];
 
 /**
- * A device keypair plus the smallest profile the module will load. Only
- * `device_key_path` is required (fed-core RawProfile); rendezvous and peers
- * default, an empty peer list runs no peer validation, and `listen_addr` has no
- * default, so no listener is bound.
+ * The smallest profile the module will load. Callosum keeps its device identity in the
+ * credential vault, creating it there on first start, so `device_key_path` (still a
+ * required member) is only where an old key file would be imported from: it points at a
+ * file that doesn't exist, and nothing is written there. Rendezvous and peers default, an
+ * empty peer list runs no peer validation, and `listen_addr` has no default, so no
+ * listener is bound.
  *
  * The profile must also keep callosum off the local network. Under ck-subc's
  * per-module macOS privacy (0.20.58), each module the rig supervises is its own
@@ -68,20 +74,6 @@ function profileFor(label: string): string {
   const root = mkdtempSync(join(tmpdir(), `cke2e-callosum-${label}-`));
   roots.push(root);
   const keyPath = join(root, "device-key.json");
-  const keygen = spawnSync(CALLOSUM_BIN, ["keygen", keyPath], { encoding: "utf8" });
-  // status is null when the process was killed rather than exiting -- on macOS the
-  // first exec of a freshly built binary can block for seconds in the system
-  // security scan (see CONSTRAINTS #10657), which overruns the hook budget and
-  // kills the spawn with empty stderr. Report that case as itself; a bare
-  // "keygen failed:" with no message sends the reader after the module.
-  if (keygen.status === null) {
-    throw new Error(
-      `callosum keygen was killed before exiting (signal ${String(keygen.signal)}). ` +
-        `On macOS the first exec of a newly built binary can block in the security scan; ` +
-        `run ${CALLOSUM_BIN} keygen once by hand to warm it.`,
-    );
-  }
-  if (keygen.status !== 0) throw new Error(`callosum keygen exited ${keygen.status}: ${keygen.stderr}`);
   const profilePath = join(root, "profile.json");
   writeFileSync(
     profilePath,
@@ -149,9 +141,27 @@ gated(() => {
   let rig: Rig;
 
   beforeAll(async () => {
+    const masterKey = join(mkdtempSync(join(tmpdir(), "cke2e-callosum-vault-key-")), "vault-master.key");
+    roots.push(join(masterKey, ".."));
     rig = await Rig.start({
       tag: "callosum-contract",
+      // Callosum serves only health.check until the vault answers, and creates its device
+      // identity there on first start. The rig's own vault sits in the rig's data home,
+      // bootstrapped empty; its master key sits outside the data dir, since claustrum
+      // refuses a key stored beside the ciphertext it protects.
+      beforeStart: ({ dataHome }) => {
+        const vaultDir = join(dataHome, "cortexkit", "claustrum");
+        mkdirSync(vaultDir, { recursive: true });
+        const bootstrap = spawnSync(CK_AUTH_BIN, ["--data-dir", vaultDir, "--key-path", masterKey, "bootstrap"], { encoding: "utf8", env: process.env });
+        if (bootstrap.status !== 0) throw new Error(`ck-auth bootstrap failed (${bootstrap.error?.message ?? `exit ${bootstrap.status}`}): ${bootstrap.stderr}`);
+      },
       modules: [
+        {
+          moduleId: "claustrum",
+          program: CLAUSTRUM_BIN,
+          reserved: true,
+          env: { CK_MASTER_KEY_PATH: masterKey },
+        },
         {
           moduleId: MODULE_ID,
           program: CALLOSUM_BIN,
