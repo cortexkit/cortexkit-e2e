@@ -3,7 +3,7 @@ import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, rea
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 
-import { aftBin, assertBrocaReleasePair, basalBin, basalWorkerBin, brocaContract, callosumBin, ckBin, pinCacheRoot, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
+import { aftBin, assertBrocaReleasePair, basalBin, basalWorkerBin, brocaContract, callosumBin, ckBin, pinCacheRoot, publishedSubcCore, resolveSiblingDefault, subcCoreBin, sweepPinCache, synapseBin, synapseLlamaWorkerBin, pinCacheRootFromPaths } from "../src/bin.js";
 
 const roots: string[] = [];
 const overrides = [
@@ -355,6 +355,20 @@ test("a sibling binary resolves to the published build when one is placed, else 
   });
   // Nothing placed under that name: fall back to the sibling build rather than failing.
   expect(resolveSiblingDefault(source, "ck-missing", undefined, published)).toEqual({ path: source, source: "source" });
+});
+
+test("the published daemon is the one app bundle that holds a ck-subc, whatever the bundle's name", () => {
+  const apps = join(isolatedCache(), "apps");
+  expect(publishedSubcCore(apps)).toBeUndefined();
+  mkdirSync(join(apps, "Other.app", "Contents", "MacOS"), { recursive: true });
+  const daemon = join(apps, "Subconscious.app", "Contents", "MacOS", "ck-subc");
+  mkdirSync(join(daemon, ".."), { recursive: true });
+  writeFileSync(daemon, "");
+  expect(publishedSubcCore(apps)).toBe(daemon);
+  const second = join(apps, "Renamed.app", "Contents", "MacOS", "ck-subc");
+  mkdirSync(join(second, ".."), { recursive: true });
+  writeFileSync(second, "");
+  expect(() => publishedSubcCore(apps)).toThrow(/more than one app bundle holds a ck-subc/);
 });
 
 test("CKE2E_BIN_SOURCE forces a source, and an unknown value is refused", () => {

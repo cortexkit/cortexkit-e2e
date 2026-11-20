@@ -13,7 +13,7 @@
 // with no host adapter (each answers "not configured"), so it registers and serves its ops
 // but refuses any session.send naming a harness. thalamus tests its hosts in its own repo.
 
-import { readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
@@ -93,9 +93,11 @@ describe.if(available)("Thalamus harness module contract", () => {
 
   test("creates its store at the daemon's storage descriptor and nowhere else in the rig", async () => {
     const store = join(descriptorHome, "cortexkit", MODULE_ID, "store.db");
+    // Walked while the rig still exists: Rig.stop removes its folder.
+    const found = harnessStores(rig.dir);
+    expect(existsSync(store), `no store at the descriptor's path ${store}; stores in the rig: ${JSON.stringify(found)}`).toBe(true);
     expect(realpathSync(store).startsWith(`${realpathSync(dataHome)}/`)).toBe(true);
     expect(readFileSync(store).subarray(0, 16).toString()).toBe("SQLite format 3\0");
-    // Walked while the rig still exists: Rig.stop removes its folder.
-    expect(harnessStores(rig.dir)).toEqual([realpathSync(store)]);
+    expect(found).toEqual([realpathSync(store)]);
   }, 30_000);
 });

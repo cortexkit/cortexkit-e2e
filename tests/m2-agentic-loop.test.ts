@@ -26,7 +26,7 @@ import { join } from "node:path";
 import { Rig, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
-import { aftBin, brocaContract, fusiformBin } from "../src/bin.js";
+import { aftBin, brocaContract, fusiformBin, PLAIN_SESSION_STORAGE, writeBrocaConfig } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
 import { requiredBinsAvailable } from './helpers/required-bins.js';
 
@@ -107,6 +107,8 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
 
     rig = await Rig.start({
       tag: "m2",
+      // No credential vault in this rig, so broca stores sessions unencrypted.
+      beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
       modules: [
         { moduleId: "aft", program: AFT_BIN },
         // Supervised because broca asks subc for it by module id; without it the daemon

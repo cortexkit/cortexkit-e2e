@@ -15,7 +15,7 @@ import {
 } from "node:fs";
 import { join, relative } from "node:path";
 
-import { aftBin, binExists, ckBin, brocaContract, subcCoreBin } from "../../src/bin.js";
+import { aftBin, binExists, ckBin, brocaContract, PLAIN_SESSION_STORAGE, subcCoreBin, writeBrocaConfig } from "../../src/bin.js";
 import { ChaosAimock } from "../../src/chaos/aimock.js";
 import {
   canonicalJson,
@@ -574,6 +574,8 @@ describe.if(available)("local Linux chaos spike C03", () => {
       rig = await Rig.start({
         tag,
         preserveOnFailure: true,
+        // No credential vault in this rig, so broca stores sessions unencrypted.
+        beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
         scopeOwner: {
           workdir: projectRoot, targets: [runner.moduleId, "aft"],
           additionalCarriers: [{ principal: { kind: "reserved", module_id: runner.moduleId }, targets: ["aft"] }],

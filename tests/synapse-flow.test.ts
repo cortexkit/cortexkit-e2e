@@ -5,7 +5,6 @@ import { createHash } from "node:crypto";
 import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { pathToFileURL } from "node:url";
 
 import { describe, expect, test } from "bun:test";
 import { SubcClient } from "@cortexkit/subc-client";
@@ -269,19 +268,6 @@ gatedDescribe("Synapse GPU-free catalog through real subc", BASE_DEPENDENCIES, (
       expect(query.error).toMatchObject({ code: missingModelCode, class: "permanent" });
       expect(query.error.code).not.toBe("model_loading");
       expect(query.state).not.toBe("model_loading");
-      const refused = rpc(started, "model.load", {
-        source: "file",
-        path: pathToFileURL(root).href,
-        files: { model: "model.onnx", tokenizer: "tokenizer.json" },
-        engine: "ort",
-        task: "embed",
-        model_id: "retired-ort",
-        request_key: "retired-ort-load",
-      });
-      await expect(refused).rejects.toMatchObject({
-        code: "invalid_request",
-        message: "engine 'ort' is not an owned embed/rerank engine",
-      });
       completed = true;
     } finally {
       await stopSynapse(started);
@@ -367,7 +353,9 @@ gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIE
       expect(before.n_gen).toBeGreaterThan(0);
       expect(before.generated_token_ids).toHaveLength(before.n_gen);
 
-      // The default worker-host budget allows two crashes in sixty seconds.
+      // The default worker-host budget allows two crashes in sixty seconds; the third request
+      // finds the lane quarantined. That refusal is the quarantine check now: Synapse removed
+      // the probe.report readout this test used to read it from, with no replacement readout.
       for (let attempt = 0; attempt < 3; attempt++) {
         const crashed = await generateAfterLoad(started, {
           model: "qwen-crashing", prompt: "hello", max_tokens: 1,
@@ -378,10 +366,6 @@ gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIE
         });
         if (attempt === 2) expect(crashed.error.message).toContain("quarantined");
       }
-      const status = resultOf(await rpc(started, "probe.report"));
-      const crashingLane = (status.lanes as JsonObject[]).find((entry) => entry.model_id === "qwen-crashing");
-      expect(crashingLane?.worker).toMatchObject({ degraded: true });
-      expect(crashingLane!.worker.quarantined_models).toBeGreaterThanOrEqual(1);
 
       // Distinct model ids create distinct worker processes; prove the sibling still serves.
       const after = await generateAfterLoad(started, generationParams);

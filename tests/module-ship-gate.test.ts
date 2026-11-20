@@ -28,7 +28,7 @@ import { SubcClient } from "@cortexkit/subc-client";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
-import { aftBin, binExists, brocaContract } from "../src/bin.js";
+import { aftBin, binExists, brocaContract, PLAIN_SESSION_STORAGE, writeBrocaConfig } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
 
 const AFT_BIN = aftBin();
@@ -191,6 +191,8 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // tools to aft.
     rig = await Rig.start({
       tag: "ship-gate",
+      // No credential vault in this rig, so broca stores sessions unencrypted.
+      beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
       scopeOwner: {
         workdir: projectRoot, targets: ["broca", "aft"],
         // Broca fetches and calls AFT tools as its supervised module principal.
@@ -354,6 +356,7 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // force the real reopen path), well under the test's waits.
     const ttlRig = await Rig.start({
       tag: "reopen",
+      beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
       scopeOwner: {
         workdir: ttlRoot, targets: ["broca", "aft"],
         additionalCarriers: [{ principal: { kind: "reserved", module_id: "broca" }, targets: ["aft"] }],

@@ -9,6 +9,7 @@ import {
   buildFrame, buildFlags, encodeFrame, FrameType, Priority,
 } from "@cortexkit/subc-client";
 import { spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -39,7 +40,18 @@ const dependencies = [
 // touches the operator's real vault. Recipe from broca's own real-daemon test
 // (crates/broca-module-serve/tests/it/single_turn_module_e2e.rs, seed_vault_credential and
 // the claustrum module config).
-const CREDENTIAL_ID = "apikey:openai";
+// Broca sends a key only to a host its vault record lists (since broca 0.4.69), and the
+// vault's built-in `openai` service lists only api.openai.com and can't be overridden. So the
+// rig registers its own service for the fake provider on loopback, serving the `openai`
+// provider id that routing matches on, and stores the fake key under it.
+const TEST_SERVICE = "e2e-openai";
+const CREDENTIAL_ID = `apikey:${TEST_SERVICE}`;
+// Broca encrypts its session storage by default (since broca 0.4.42) with a key it reads
+// from the vault and never generates: 32 random bytes as 64 lowercase hex characters under
+// this id (broca.jsonc `session_storage.deployment_key_id`, default 1). Until the read
+// succeeds every new session is refused `key_unavailable`. The rig seeds one, as an
+// operator would, so it runs broca's production default rather than plain storage.
+const DEPLOYMENT_KEY_ID = "opaque:broca-deployment:1";
 
 function seedRigVault(vaultDir: string, keyPath: string): void {
   mkdirSync(vaultDir, { recursive: true });
@@ -47,11 +59,17 @@ function seedRigVault(vaultDir: string, keyPath: string): void {
   // so the fake key goes in a file inside the rig's own data home.
   const payloadFile = join(vaultDir, "e2e-payload");
   writeFileSync(payloadFile, "e2e-not-a-real-key", { mode: 0o600 });
+  const deploymentKeyFile = join(vaultDir, "e2e-deployment-key");
+  writeFileSync(deploymentKeyFile, randomBytes(32).toString("hex"), { mode: 0o600 });
   const steps: string[][] = [
     ["bootstrap"],
+    ["provider", "set", "--service", TEST_SERVICE, "--host", "127.0.0.1", "--auth-header", "authorization",
+      "--auth-scheme", "bearer", "--provider-id", "openai", "--category", "llm-provider"],
     ["put", "--id", CREDENTIAL_ID, "--payload-file", payloadFile],
+    ["put", "--id", DEPLOYMENT_KEY_ID, "--payload-file", deploymentKeyFile],
     // Broca reads credentials by grant as its supervised principal, never by handle.
     ["grant", "--principal", "reserved:broca", "--selector-kind", "exact", "--selector", CREDENTIAL_ID, "--operation", "read"],
+    ["grant", "--principal", "reserved:broca", "--selector-kind", "exact", "--selector", DEPLOYMENT_KEY_ID, "--operation", "read"],
     // Routing chooses the account for every Broca run (since broca 0.4.30) from the vault's
     // credential listing, which is metadata only and never the key.
     ["grant", "--principal", "reserved:striatum", "--selector-kind", "category", "--selector", "llm-provider", "--operation", "list"],
@@ -360,7 +378,7 @@ gated(() => {
     await settleCleanup([
       () => { store?.close(); client?.close(); },
       () => mock?.stop(),
-      () => rig?.stop(),
+      () => rig?.stop(process.env.CKE2E_KEEP_RIG ? { removeFiles: false } : undefined),
       () => { if (home) rmSync(home, { recursive: true, force: true }); },
     ]);
   }, RIG_STOP_TIMEOUT_MS);
@@ -422,7 +440,7 @@ gated(() => {
       return facts.length > 0;
     });
     for (const fact of facts) {
-      expect(fact.auth_selection, "broca vault auth selection hop").toBe("apikey:openai");
+      expect(fact.auth_selection, "broca vault auth selection hop").toBe(CREDENTIAL_ID);
       expect(fact.charge_basis, "broca API-key charge-basis routing hop").toBe("metered_api");
       expect(fact.account_ref, "ordinary API key has no vault account reference").toBeNull();
       for (const role of ["input", "output"]) {

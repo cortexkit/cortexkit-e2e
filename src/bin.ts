@@ -35,6 +35,7 @@ import {
   statSync,
   unlinkSync,
   utimesSync,
+  writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative, resolve, sep } from "node:path";
@@ -427,14 +428,29 @@ export function basalWorkerBin(): string {
   return basalBins()[1];
 }
 
-// Since 17 Nov 2026 the live daemon on macOS runs from inside its app bundle, and placements
-// no longer update the old `bin/ck-subc` (kept only as a rollback copy). The rig copies the
-// bundle's executable; pinning drops its keychain entitlement (see prepareMacCopy).
-const PUBLISHED_SUBC_CORE = join(homedir(), ".local/share/cortexkit/apps/CortexKit Daemon.app/Contents/MacOS/ck-subc");
+// Since 17 Nov 2026 the live daemon on macOS runs from inside an app bundle under
+// ~/.local/share/cortexkit/apps/, and placements no longer update the old `bin/ck-subc`
+// (kept only as a rollback copy). The bundle has been renamed once already ("CortexKit
+// Daemon.app" to "Subconscious.app"), so this finds the one bundle that holds a ck-subc
+// rather than naming it, and refuses to guess between two. The rig copies the bundle's
+// executable; pinning drops its keychain entitlement (see prepareMacCopy).
+const PUBLISHED_APPS_DIR = join(homedir(), ".local/share/cortexkit/apps");
+
+export function publishedSubcCore(appsDir: string = PUBLISHED_APPS_DIR): string | undefined {
+  if (!existsSync(appsDir)) return undefined;
+  const daemons = readdirSync(appsDir)
+    .filter((entry) => entry.endsWith(".app"))
+    .map((bundle) => join(appsDir, bundle, "Contents", "MacOS", "ck-subc"))
+    .filter((path) => existsSync(path));
+  if (daemons.length > 1) {
+    throw new Error(`more than one app bundle holds a ck-subc; set SUBC_CORE_BIN to the live one: ${daemons.join(", ")}`);
+  }
+  return daemons[0];
+}
 
 /** The ck-subc daemon path, selected by SUBC_CORE_BIN when set and then pinned. */
 export function subcCoreBin(): string {
-  return pin(process.env.SUBC_CORE_BIN ?? siblingDefault(DEFAULT_SUBC_CORE, "ck-subc", PUBLISHED_SUBC_CORE), "ck-subc");
+  return pin(process.env.SUBC_CORE_BIN ?? siblingDefault(DEFAULT_SUBC_CORE, "ck-subc", publishedSubcCore()), "ck-subc");
 }
 
 /** The operator CLI path, selected by CK_BIN when set and then pinned. */
@@ -564,6 +580,22 @@ export function assertBrocaReleasePair(
       `-p broca-module-serve --bins).`,
   );
 }
+
+/**
+ * Write a rig's broca.jsonc where broca reads it, <config home>/cortexkit/broca/broca.jsonc.
+ *
+ * Broca encrypts new sessions by default with a key it reads from the credential vault
+ * (`opaque:broca-deployment:1`) and never generates, and until that read succeeds it refuses
+ * every new session with `key_unavailable`. A rig with no vault passes PLAIN_SESSION_STORAGE,
+ * as broca's own real-daemon rigs do; a rig with a vault can seed the key instead.
+ */
+export function writeBrocaConfig(configHome: string, config: Record<string, unknown>): void {
+  const directory = join(configHome, "cortexkit", "broca");
+  mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, "broca.jsonc"), JSON.stringify(config));
+}
+
+export const PLAIN_SESSION_STORAGE = { session_storage: { encryption: "off" } } as const;
 
 /** Resolve the active Broca contract after the coordinated clean cut. */
 export function brocaContract(): BrocaContract {
