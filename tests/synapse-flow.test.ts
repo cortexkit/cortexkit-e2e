@@ -356,23 +356,15 @@ gatedDescribe("Synapse llama quarantine through real subc", [...BASE_DEPENDENCIE
       // The default worker-host budget allows two crashes in sixty seconds; the third request
       // finds the lane quarantined. That refusal is the quarantine check now: Synapse removed
       // the probe.report readout this test used to read it from, with no replacement readout.
-      // Synapse is changing that refusal from permanent `probe_required` to transient
-      // `engine_crashed` carrying `details.quarantined` and the cool-down's `retry_after_ms`.
-      // Both forms are accepted while installed Synapse builds still send the permanent one;
-      // once every build this suite runs sends the transient form, drop the other branch.
+      // A quarantined lane answers transient `engine_crashed` carrying `details.quarantined`
+      // and the cool-down's `retry_after_ms`; the quarantine lifts after the cool-down.
       for (let attempt = 0; attempt < 3; attempt++) {
         const crashed = await generateAfterLoad(started, {
           model: "qwen-crashing", prompt: "hello", max_tokens: 1,
         });
-        if (attempt < 2) {
-          expect(crashed.error, JSON.stringify(crashed)).toMatchObject({ code: "engine_crashed", class: "transient" });
-        } else if (crashed.error?.code === "probe_required") {
-          expect(crashed.error, JSON.stringify(crashed)).toMatchObject({ class: "permanent" });
-          expect(crashed.error.message).toContain("quarantined");
-        } else {
-          expect(crashed.error, JSON.stringify(crashed)).toMatchObject({
-            code: "engine_crashed", class: "transient", details: { quarantined: true },
-          });
+        expect(crashed.error, JSON.stringify(crashed)).toMatchObject({ code: "engine_crashed", class: "transient" });
+        if (attempt === 2) {
+          expect(crashed.error, JSON.stringify(crashed)).toMatchObject({ details: { quarantined: true } });
           expect(typeof crashed.error.retry_after_ms, JSON.stringify(crashed)).toBe("number");
         }
       }
