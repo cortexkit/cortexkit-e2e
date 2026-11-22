@@ -203,8 +203,9 @@ gated(() => {
   test("core opened its store rather than falling back to read-only", () => {
     // The store file exists even when core refuses to open it, so its presence proves
     // nothing. Core's own tables do: its read-only fail-safe never creates them, and it
-    // logs "no such table: ask_owner_lease" and "... provider_registry" when it falls
-    // back. Both appear only once core has opened and migrated the store.
+    // logs "no such table: ask_owner_lease" when it falls back. That table appears only
+    // once core has opened and migrated the store. (This also checked provider_registry
+    // until prefrontal deleted that table along with the plugin host provider registry.)
     const store = join(rig.dir, "data", "cortexkit", CORE_MODULE_ID, "store.db");
     const db = new Database(store, { readonly: true });
     try {
@@ -213,7 +214,6 @@ gated(() => {
         .all()
         .map((row) => row.name);
       expect(tables, `core store tables: ${tables.join(", ")}`).toContain("ask_owner_lease");
-      expect(tables, `core store tables: ${tables.join(", ")}`).toContain("provider_registry");
     } finally {
       db.close();
     }
