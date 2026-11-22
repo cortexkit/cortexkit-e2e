@@ -406,6 +406,15 @@ gated(() => {
     await producedRun();
     const index = join(rig!.dir, "data", "cortexkit", "broca", "run-index.db");
     expect(existsSync(index), `broca's run index is not at ${index}, where Astrocyte reads it`).toBe(true);
+    // Astrocyte reads only the export tables in that file (broca 0.4.86 dropped its older
+    // run_index table from it), so check the table Astrocyte drains, not just the file.
+    const tables = new Database(index, { readonly: true });
+    try {
+      const exportFacts = tables.query("SELECT name FROM sqlite_master WHERE type='table' AND name='export_facts'").all();
+      expect(exportFacts, `broca's run index at ${index} has no export_facts table for Astrocyte to drain`).toHaveLength(1);
+    } finally {
+      tables.close();
+    }
   }, 60_000);
 
   test("progress: autonomous drain commits the produced run and advances its durable cursor", async () => {
