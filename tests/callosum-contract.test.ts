@@ -17,7 +17,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 
 import { binExists, callosumBin, ckAuthBin, claustrumBin } from "../src/bin.js";
-import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
+import { Rig, type RigPaths, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const CALLOSUM_BIN = callosumBin();
@@ -93,9 +93,22 @@ async function claimIdentity(
   connectionFile: string,
   moduleId: string,
   profilePath: string,
+  rigPaths: RigPaths,
 ): Promise<{ exitCode: number | null; stderr: string }> {
   const child = spawn(CALLOSUM_BIN, ["--subc", connectionFile], {
-    env: { ...process.env, SUBC_MODULE_ID: moduleId, FED_PROFILE: profilePath },
+    // The claimant runs outside supervision, so it doesn't get the rig's isolated folders from
+    // the daemon. Without them it wrote its logs under the real ~/.local/share/cortexkit,
+    // as folders named for the claimed ids.
+    env: {
+      ...process.env,
+      SUBC_MODULE_ID: moduleId,
+      FED_PROFILE: profilePath,
+      HOME: rigPaths.home,
+      XDG_CONFIG_HOME: rigPaths.configHome,
+      XDG_DATA_HOME: rigPaths.dataHome,
+      XDG_CACHE_HOME: rigPaths.cacheHome,
+      XDG_RUNTIME_DIR: rigPaths.runtimeDir,
+    },
     stdio: ["ignore", "pipe", "pipe"],
   });
   let stderr = "";
@@ -139,6 +152,7 @@ function gated(body: () => void): void {
 
 gated(() => {
   let rig: Rig;
+  let rigPaths: RigPaths;
 
   beforeAll(async () => {
     const masterKey = join(mkdtempSync(join(tmpdir(), "cke2e-callosum-vault-key-")), "vault-master.key");
@@ -149,7 +163,9 @@ gated(() => {
       // identity there on first start. The rig's own vault sits in the rig's data home,
       // bootstrapped empty; its master key sits outside the data dir, since claustrum
       // refuses a key stored beside the ciphertext it protects.
-      beforeStart: ({ dataHome }) => {
+      beforeStart: (paths) => {
+        rigPaths = paths;
+        const { dataHome } = paths;
         const vaultDir = join(dataHome, "cortexkit", "claustrum");
         mkdirSync(vaultDir, { recursive: true });
         const bootstrap = spawnSync(CK_AUTH_BIN, ["--data-dir", vaultDir, "--key-path", masterKey, "bootstrap"], { encoding: "utf8", env: process.env });
@@ -210,7 +226,7 @@ gated(() => {
   }, { timeout: CLAIM_TEST_TIMEOUT_MS });
 
   test("refuses another process claiming its exact identity", async () => {
-    const { exitCode, stderr } = await claimIdentity(rig.connectionFile, MODULE_ID, profileFor("impostor-exact"));
+    const { exitCode, stderr } = await claimIdentity(rig.connectionFile, MODULE_ID, profileFor("impostor-exact"), rigPaths);
     expect(exitCode).toBe(1);
     expect(stderr).toContain("reserved_module");
     expect(stderr).toContain(`module_id '${MODULE_ID}' is reserved`);
@@ -226,7 +242,7 @@ gated(() => {
     // callosum actually publishes -- that lives in their tree, and if they change
     // the prefix this test keeps passing while no longer mirroring production.
     const claimed = `${RESERVED_PREFIXES[0]}peerA:tool`;
-    const { exitCode, stderr } = await claimIdentity(rig.connectionFile, claimed, profileFor("impostor-prefix"));
+    const { exitCode, stderr } = await claimIdentity(rig.connectionFile, claimed, profileFor("impostor-prefix"), rigPaths);
     expect(exitCode).toBe(1);
     expect(stderr).toContain("reserved_module");
     expect(stderr).toContain(`matches reserved prefix '${RESERVED_PREFIXES[0]}'`);
@@ -237,7 +253,7 @@ gated(() => {
     // a guard that over-matched -- reserving every id, or every id merely
     // resembling the prefix -- would satisfy both refusal tests above while
     // quietly locking out modules nobody intended to protect.
-    const { exitCode, stderr } = await claimIdentity(rig.connectionFile, "callosum-unrelated", profileFor("unrelated"));
+    const { exitCode, stderr } = await claimIdentity(rig.connectionFile, "callosum-unrelated", profileFor("unrelated"), rigPaths);
     expect(stderr).not.toContain("reserved_module");
     // Admitted at HELLO. Against a daemon without federated scopes it then keeps running and is
     // killed by the settle window. Against one with them, callosum next syncs the scopes it owns,
