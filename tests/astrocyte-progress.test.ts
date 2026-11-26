@@ -180,7 +180,7 @@ gated(() => {
         // deliberately no fallback that skips routing's policy.
         { moduleId: "striatum", program: STRIATUM_BIN, reserved: true },
       ],
-      beforeStart: ({ configHome, dataHome, connectionFile }) => {
+      beforeStart: ({ configHome, dataHome }) => {
         // Routing answers `account_not_authorized` to a runner its settings don't list, and
         // first-party runners aren't enrolled automatically yet. This is the minimum.
         mkdirSync(join(configHome, "cortexkit"), { recursive: true });
@@ -194,14 +194,14 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These six fields match Astrocyte's closed production decoder (`DecodedConfig` in
+        // These four fields match Astrocyte's closed production decoder (`DecodedConfig` in
         // crates/astrocyte-module/src/config.rs), which rejects unknown fields and requires
         // every member. When --check-config rejects this seed, re-derive it from that struct.
-        // Fusiform is reached through the daemon; broca is read from its store file.
+        // Astrocyte reaches Fusiform and Insula over its own daemon connection (the config's
+        // old connection-file members are retired and refused by name); broca is read from
+        // its store file.
         const bytes = JSON.stringify({
           poll_interval_secs: 1,
-          qta_connection_file: null,
-          fusiform_connection_file: connectionFile,
           // Providers whose reasoning tokens are priced at the output rate (a root member
           // since astrocyte 5fcad52; it used to sit inside subscription_multiplier). Empty, as
           // before the move: this suite's facts carry input and output tokens only.
