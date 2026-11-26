@@ -170,6 +170,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
   stub("bin/ck", `echo "ck $*" >> "$GATE_TEST_LOG"
     printf 'gate-result\\tremote-probe\\tPASS\\t1s\\n'
     exit "\${GATE_TEST_REMOTE_RC:-0}"`);
+  stub("scripts/check-cortexkit-layout.sh", 'echo layout-check >> "$GATE_TEST_LOG"');
   stub("node_modules/.bin/tsc", 'echo root-tsc >> "$GATE_TEST_LOG"; exit "${GATE_TEST_TSC_RC:-0}"');
   stub(".github/chaos-foundation/node_modules/.bin/tsc", 'echo foundation-tsc >> "$GATE_TEST_LOG"');
   const runGate = (args: string[], hour: string, overrides: Record<string, string> = {}) => {
@@ -305,9 +306,10 @@ test("the foundation job checks authority reachability after the crate is built"
 
 // .cortexkit/ is git-ignored, and `git add -f` can still put a file from it into the index. The
 // step that refuses that is the only check that sees it, so a deleted or emptied step would leave
-// every run green. This pins the step by name and runs its script against two fixture
-// repositories: one with nothing tracked under .cortexkit, which must pass, and one with a
-// force-added file, which must fail and name the file.
+// every run green. This pins the step by name and runs the layout check it calls against fixture
+// repositories: one with only allowed files tracked, which must pass; one with a force-added
+// private file, and one where a stray `!` rule un-ignores a private file, which must both fail
+// naming the file.
 test("the foundation job refuses tracked files under the ignored .cortexkit directory", () => {
   const foundation = workflow(join(import.meta.dir, "../../.github/workflows/chaos-foundation.yml"));
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
@@ -316,23 +318,41 @@ test("the foundation job refuses tracked files under the ignored .cortexkit dire
   expect(guard, "the .cortexkit tracking guard step must exist").toBeDefined();
   expect(guard!.if, "the .cortexkit tracking guard must run unconditionally").toBeUndefined();
   const script = String(guard!.run ?? "");
-  expect(script).toContain("git ls-files -ci --exclude-standard -- .cortexkit");
+  expect(script).toContain("scripts/check-cortexkit-layout.sh");
+  const layoutCheck = readFileSync(join(import.meta.dir, "../../scripts/check-cortexkit-layout.sh"), "utf8");
 
-  const root = mkdtempSync(join(tmpdir(), "cortexkit-tracking-guard-"));
-  roots.push(root);
-  expect(git(root, "init", "--quiet").exitCode).toBe(0);
-  writeFileSync(join(root, ".gitignore"), ".cortexkit/\n");
-  mkdirSync(join(root, ".cortexkit"));
-  writeFileSync(join(root, ".cortexkit", "notes.md"), "internal\n");
-  expect(git(root, "add", ".gitignore").exitCode).toBe(0);
+  const fixture = (gitignore: string): string => {
+    const root = mkdtempSync(join(tmpdir(), "cortexkit-tracking-guard-"));
+    roots.push(root);
+    expect(git(root, "init", "--quiet").exitCode).toBe(0);
+    mkdirSync(join(root, "scripts"));
+    writeFileSync(join(root, "scripts", "check-cortexkit-layout.sh"), layoutCheck);
+    writeFileSync(join(root, ".gitignore"), gitignore);
+    mkdirSync(join(root, ".cortexkit"));
+    writeFileSync(join(root, ".cortexkit", "WORKER.md"), "guide\n");
+    writeFileSync(join(root, ".cortexkit", "notes.md"), "internal\n");
+    expect(git(root, "add", ".gitignore", ".cortexkit/WORKER.md").exitCode).toBe(0);
+    return root;
+  };
+  const run = (root: string) => Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env: process.env });
+  const repositoryRules = ".cortexkit/*\n!.cortexkit/WORKER.md\n";
 
-  const clean = Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env: process.env });
-  expect(clean.exitCode, clean.stderr.toString()).toBe(0);
+  const clean = fixture(repositoryRules);
+  const cleanRun = run(clean);
+  expect(cleanRun.exitCode, cleanRun.stderr.toString()).toBe(0);
 
-  expect(git(root, "add", "-f", ".cortexkit/notes.md").exitCode).toBe(0);
-  const tracked = Bun.spawnSync(["bash", "-e", "-c", script], { cwd: root, env: process.env });
-  expect(tracked.exitCode).not.toBe(0);
-  expect(tracked.stderr.toString()).toContain(".cortexkit/notes.md");
+  expect(git(clean, "add", "-f", ".cortexkit/notes.md").exitCode).toBe(0);
+  const forced = run(clean);
+  expect(forced.exitCode).toBe(1);
+  expect(forced.stderr.toString()).toContain(".cortexkit/notes.md");
+
+  // A file un-ignored by a stray rule is tracked but no longer ignored, which `ls-files -ci`
+  // would never list.
+  const unignored = fixture(`${repositoryRules}!.cortexkit/notes.md\n`);
+  expect(git(unignored, "add", ".cortexkit/notes.md").exitCode).toBe(0);
+  const unignoredRun = run(unignored);
+  expect(unignoredRun.exitCode).toBe(1);
+  expect(unignoredRun.stderr.toString()).toContain(".cortexkit/notes.md");
 });
 
 const ledgerShaA = "a".repeat(40);

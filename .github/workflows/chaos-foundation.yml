@@ -52,17 +52,11 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
 
-      # .cortexkit/ is git-ignored: it holds agent state and internal documents that are backed
-      # up outside git. A file force-added past the ignore rule would be published with the
-      # repository, and nothing else in CI would notice, so a tracked path there fails the job.
+      # .cortexkit/ holds agent state and internal documents that are backed up outside git.
+      # A private file tracked there would be published with the repository, and nothing else
+      # in CI would notice, so any tracked path outside the fleet's allowed set fails the job.
       - name: Refuse tracked files under .cortexkit
-        run: |
-          tracked="$(git ls-files -ci --exclude-standard -- .cortexkit)"
-          if [ -n "$tracked" ]; then
-            echo "tracked files under the git-ignored .cortexkit directory:" >&2
-            echo "$tracked" >&2
-            exit 1
-          fi
+        run: bash scripts/check-cortexkit-layout.sh
 
       - name: Set up reviewed Bun 1.3.14
         uses: ./.github/actions/setup-reviewed-bun

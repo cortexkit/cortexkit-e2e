@@ -1,5 +1,10 @@
 # cortexkit-e2e
 
+> [!WARNING]
+> **Alpha.** cortexkit-e2e is in early development and is not yet released for general use.
+> Breaking changes will happen between versions, including changes to its settings,
+> stored data and interfaces. Pin an exact version if you depend on it.
+
 cortexkit-e2e is the CortexKit fleet's cross-module end-to-end gate and the verification engine
 for its chaos suite. The cross-module suite boots the real `ck-subc` daemon from built sibling
 binaries, lets it supervise the real modules (AFT, Broca, Engram, Synapse and the rest), and

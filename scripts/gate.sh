@@ -121,12 +121,7 @@ git show 3cd333305918da3cffb5def7e10ea9756b589f72:src/chaos/schema/active-campai
 git merge-base --is-ancestor 3cd333305918da3cffb5def7e10ea9756b589f72 "$GITHUB_SHA"
 CHECK
 check fast tracked-agent-files always <<'CHECK'
-tracked="$(git ls-files -ci --exclude-standard -- .cortexkit)"
-if [ -n "$tracked" ]; then
-  echo "tracked files under the git-ignored .cortexkit directory:" >&2
-  echo "$tracked" >&2
-  exit 1
-fi
+bash scripts/check-cortexkit-layout.sh
 CHECK
 check fast typecheck always <<'CHECK'
 node_modules/.bin/tsc --noEmit -p tsconfig.json
