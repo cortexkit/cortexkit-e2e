@@ -194,26 +194,14 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These four fields match Astrocyte's closed production decoder (`DecodedConfig` in
+        // These two fields match Astrocyte's closed production config (`AstrocyteConfig` in
         // crates/astrocyte-module/src/config.rs), which rejects unknown fields and requires
         // every member. When --check-config rejects this seed, re-derive it from that struct.
-        // Astrocyte reaches Fusiform and Insula over its own daemon connection (the config's
-        // old connection-file members are retired and refused by name); broca is read from
-        // its store file.
+        // Astrocyte reaches Fusiform and Insula over its own daemon connection, and takes
+        // pricing rules and plan facts from Fusiform and the vault rather than from settings;
+        // broca is read from its store file.
         const bytes = JSON.stringify({
           poll_interval_secs: 1,
-          // Providers whose reasoning tokens are priced at the output rate (a root member
-          // since astrocyte 5fcad52; it used to sit inside subscription_multiplier). Empty, as
-          // before the move: this suite's facts carry input and output tokens only.
-          reasoning_billed_as_output: [],
-          // Astrocyte's own empty form (NO_MULTIPLIER in its config tests): no subscription
-          // plans to derive a multiplier for. This suite prices a metered API fact, which the
-          // multiplier does not touch.
-          subscription_multiplier: {
-            api_twins: {},
-            plan_price_overrides: {},
-            quota_providers: {},
-          },
           // Every producer on, as in Astrocyte's docs/prod-config/astrocyte-v2.jsonc. BROCA
           // must stay enabled: this suite asserts the drain picks up the run broca produced.
           harness_ingest: { enabled: true, exclude: [] },
