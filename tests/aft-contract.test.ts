@@ -150,11 +150,13 @@ describe.if(available)("real AFT #294 contract through subc", () => {
     // Checks that AFT's manifest, as subc serves it, exposes every required core tool
     // with the expected schemas and execution modes. AFT's source of truth for these
     // schemas is crates/aft/src/subc_tool_schemas.json in the aft repository.
-    for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"]) {
+    // `status` is not required: AFT stopped listing it (aft 617ea713a1, Nov 2026) and only
+    // honours sessions already pinned to it. The AFT release CI pins may still list it.
+    for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "write"]) {
       expect(byName.has(name), `core tool '${name}' in manifest`).toBe(true);
     }
-    // execution_mode per AFT's mapping: 6 readers pure, edit/write mutating.
-    for (const name of ["status", "read", "grep", "search", "outline", "inspect"]) {
+    // execution_mode per AFT's mapping: the readers are pure, edit/write mutating.
+    for (const name of ["read", "grep", "search", "outline", "inspect"]) {
       expect(byName.get(name)!.execution_mode).toBe("pure");
     }
     expect(byName.get("edit")!.execution_mode).toBe("mutating");

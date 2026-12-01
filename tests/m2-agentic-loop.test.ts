@@ -185,8 +185,9 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     const names = plan.composition.providers.find((provider) => provider.provider === "aft")?.tools.map((tool) => tool.name) ?? [];
     // Floating-release gate: the aft tool surface grows (8 → 21+); assert the
     // core tools were discovered rather than pinning the exact count.
-    expect(names.length).toBeGreaterThanOrEqual(8);
-    for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "status", "write"]) {
+    // `status` is not required: AFT stopped listing it (aft 617ea713a1, Nov 2026).
+    expect(names.length).toBeGreaterThanOrEqual(7);
+    for (const name of ["edit", "grep", "inspect", "outline", "read", "search", "write"]) {
       expect(names, `core tool '${name}' discovered`).toContain(name);
     }
   });
