@@ -109,8 +109,14 @@ const MODEL = { provider: "openai", model: "gpt-4o-mini" };
 const MODEL_KEY = `${MODEL.provider}/${MODEL.model}`;
 const pause = () => new Promise((resolve) => setTimeout(resolve, 100));
 
-async function eventually(label: string, check: () => boolean | Promise<boolean>): Promise<void> {
-  const deadline = Date.now() + 30_000;
+// Broca fetches Fusiform's catalog at start and, while Fusiform isn't answering yet, retries
+// with a doubling delay from 5 s (CATALOG_RETRY_FIRST in broca-module-serve's
+// catalog_refresh.rs). On a slow runner where Fusiform registers late, the fetch that
+// succeeds can come a few minutes after start, so this wait covers several retries.
+const BROCA_CATALOG_WAIT_MS = 180_000;
+
+async function eventually(label: string, check: () => boolean | Promise<boolean>, timeoutMs = 30_000): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
   let detail = "condition remained false";
   do {
     try {
@@ -120,7 +126,7 @@ async function eventually(label: string, check: () => boolean | Promise<boolean>
     }
     await pause();
   } while (Date.now() < deadline);
-  throw new Error(`${label}: timed out after 30000ms; ${detail}`);
+  throw new Error(`${label}: timed out after ${timeoutMs}ms; ${detail}`);
 }
 
 gated(() => {
@@ -337,7 +343,7 @@ gated(() => {
         expect(metrics?.catalog_age_ms, "broca readiness: fusiform catalog predates this rig").toBeLessThanOrEqual(Date.now() - rigStartedAtMs!);
       expect(metrics?.catalog_refusals, "broca readiness: repeated catalog refusals").toBeLessThan(3);
       return true;
-    });
+    }, BROCA_CATALOG_WAIT_MS);
   }
 
   async function producedRun(): Promise<string> {
@@ -389,7 +395,7 @@ gated(() => {
 
   test("precondition: broca catalog admission is ready", async () => {
     await admissionReadiness();
-  }, 60_000);
+  }, BROCA_CATALOG_WAIT_MS + 30_000);
 
   // Astrocyte treats a missing broca index as "no broca usage" and quietly drops broca's
   // runtime row, so a path mismatch between the two would otherwise surface only as the
