@@ -212,7 +212,7 @@
     "deadlineMs": 120000,
     "maxMetadataBytes": 131072,
     "maxChecksumBytes": 65536,
-    "maxBinaryBytes": 134217728,
+    "maxBinaryBytes": 268435456,
     "maxRedirects": 3
   },
   "probe": {
