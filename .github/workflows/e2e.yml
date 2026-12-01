@@ -531,6 +531,24 @@ jobs:
           fi
           echo "All $seen sibling builds succeeded."
 
+      # The sibling builds leave their intermediates (deps, build scripts, incremental caches),
+      # tens of GB that nothing later reads, and the suite's image builds then ran out of disk.
+      # The binaries the suite runs stay: on Linux cargo publishes each one as a hard link to
+      # its copy under deps/, so removing deps/ keeps the published file. This repository's own
+      # target/ stays as it is, and so does Synapse's: its llama backend is built by a build
+      # script, and its binaries may load libraries from under build/.
+      - name: Drop sibling build intermediates
+        if: always()
+        run: |
+          df -h /
+          for repo in subconscious broca engram insula astrocyte basal prefrontal striatum thalamus callosum claustrum magic-context fusiform; do
+            for profile in "$repo"/target/*/; do
+              [ -d "$profile" ] || continue
+              rm -rf "$profile"deps "$profile"build "$profile"incremental "$profile".fingerprint
+            done
+          done
+          df -h /
+
       # Cache the immutable, digest-keyed layout consumed by the suite. Provisioning always
       # verifies bytes, including cache hits, before publishing the sidecars Synapse ingests.
       - name: Restore Synapse fixture cache

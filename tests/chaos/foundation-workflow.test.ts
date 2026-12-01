@@ -66,6 +66,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
   // Keep the names explicit so a new run step cannot silently become "setup".
   const setupSteps = new Set([
     "e2e/ship-gate/Free runner disk",
+    "e2e/ship-gate/Drop sibling build intermediates",
     "chaos-foundation/validation/Free runner disk",
     "e2e/ship-gate/Prepare chaos specimen",
     "e2e/ship-gate/Provision SHA-verified Synapse fixtures",
