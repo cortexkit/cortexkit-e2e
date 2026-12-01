@@ -129,6 +129,7 @@ gated(() => {
   let home: string;
   let rig: Rig | undefined;
   let starting: Promise<Rig> | undefined;
+  let rigStartedAtMs: number | undefined;
   let configurationChecked = false;
   let client: SubcClient | undefined;
   let store: Database | undefined;
@@ -148,6 +149,7 @@ gated(() => {
   });
 
   function ensureRig(): Promise<Rig> {
+    rigStartedAtMs ??= Date.now();
     return starting ??= Rig.start({
       tag: "astrocyte-progress",
       modules: [
@@ -324,13 +326,15 @@ gated(() => {
       expect(reply.op).toBe("supervisor.health_probe");
       expect(reply.module_id).toBe("broca");
       const metrics = reply.metrics;
-        // A disk-loaded last-known-good catalog also reports source=fusiform.
-        // Require an age under one minute, well inside the 30-minute production
-        // poll interval: age uses fusiform's resolved_at_ms, not Broca's load time.
-        // Three refusals degrade health too slowly to prove fresh admission alone.
+        // A disk-loaded last-known-good catalog also reports source=fusiform, so the age
+        // must show the catalog was resolved by this rig's own Fusiform: no older than the
+        // rig. Age uses fusiform's resolved_at_ms, not Broca's load time. (A fixed one-minute
+        // bound failed on slow CI runners, where the rig reaches this point minutes after
+        // Fusiform's first resolve.) Three refusals degrade health too slowly to prove fresh
+        // admission alone.
         expect(metrics?.catalog_source, "broca readiness: catalog source").toBe("fusiform");
         expect(metrics?.catalog_age_ms, "broca readiness: catalog age must be nonnegative").toBeGreaterThanOrEqual(0);
-        expect(metrics?.catalog_age_ms, "broca readiness: fusiform catalog is older than one minute").toBeLessThan(60_000);
+        expect(metrics?.catalog_age_ms, "broca readiness: fusiform catalog predates this rig").toBeLessThanOrEqual(Date.now() - rigStartedAtMs!);
       expect(metrics?.catalog_refusals, "broca readiness: repeated catalog refusals").toBeLessThan(3);
       return true;
     });
