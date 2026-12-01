@@ -326,10 +326,14 @@ jobs:
       #
       # Attempting all ten costs a few minutes of runner time on an already-failing run
       # and buys the complete picture in one pass.
+      # Line tables only, as for Broca below: a full-debug ck-subc grew past the C03
+      # preflight's 512 MiB binary cap (run 46583228556).
       - name: Build ck-subc and the MCP gateway
         id: build-subconscious
         continue-on-error: true
         working-directory: subconscious
+        env:
+          CARGO_PROFILE_DEV_DEBUG: line-tables-only
         run: cargo build --locked -p subc-core -p subc-mcp --bins
 
       # broca-module-serve builds the supervised ck-broca module and broca-session client.
