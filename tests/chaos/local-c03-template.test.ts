@@ -111,11 +111,15 @@ test("local C03 template validates its ordering references and honest unknown-he
   expect(preflight?.predicate.all.some((clause) => clause.path.startsWith("binaries."))).toBe(false);
   expect(preflight?.predicate.all.some((clause) => clause.path.startsWith("reviewedBinaryArtifacts."))).toBe(false);
 
-  expect(spec.assertions.find((assertion) => assertion.id === "post-wal")?.predicate.all).toContainEqual({
-    path: "fenceTransitionCount",
-    op: "gte",
-    value: 1,
-  });
+  // Recovery's own seal (reason runner_crash, provider code previous_process_ended_unsealed)
+  // proves a later process sealed the killed run, not the one that was killed.
+  expect(spec.assertions.find((assertion) => assertion.id === "post-heal-run-status")?.predicate.all).toEqual(
+    expect.arrayContaining([
+      { path: "reason", op: "eq", value: "runner_crash" },
+      { path: "errorProviderCode", op: "eq", value: "previous_process_ended_unsealed" },
+    ]),
+  );
+  expect(spec.sources.some((source) => source.id === "wal")).toBe(false);
 
   const supervisorHealthClauses = spec.assertions
     .filter((assertion) => assertion.sourceId === "supervisor")
@@ -146,8 +150,20 @@ test("local C03 distinguishes replayed admission from Interrupted settlement and
     expect(clauses(id)).toContainEqual({ path: "commandId", op: "eq", value: 4 });
     expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "interrupted" });
   }
-  expect(clauses("post-wal")).toContainEqual({ path: "runFinishedCount", op: "eq", value: 1 });
-  expect(clauses("post-wal")).toContainEqual({ path: "runFinishReasons.0", op: "eq", value: "interrupted" });
+  for (const id of ["pre-fault-run-status", "pre-fault-session-head"]) {
+    expect(spec.assertions.find((assertion) => assertion.id === id)?.checkerId).toBe("DUR");
+  }
+  expect(clauses("pre-fault-run-status")).toContainEqual({ path: "state", op: "eq", value: "active" });
+  expect(clauses("post-heal-run-status")).toContainEqual({ path: "state", op: "eq", value: "interrupted" });
+  expect(clauses("final-control-replay")).toEqual(expect.arrayContaining([
+    { path: "runFinishedCount", op: "eq", value: 2 },
+    { path: "killedRunFinishedCount", op: "eq", value: 1 },
+    { path: "finishes.0.runId", op: "eq", value: { binding: "runId" } },
+    { path: "finishes.0.reason", op: "eq", value: "Interrupted" },
+    { path: "startedRunIds.1", op: "eq", value: { binding: "freshRunId" } },
+    { path: "finishes.1.reason", op: "eq", value: "Completed" },
+    { path: "reachedHead", op: "eq", value: true },
+  ]));
   expect(clauses("command-5-intent")).toContainEqual({ path: "params.send_id", op: "eq", value: "send-0-fresh" });
   expect(clauses("fresh-send-result")).toContainEqual({ path: "commandId", op: "eq", value: 5 });
   expect(clauses("fresh-run-terminal")).toContainEqual({ path: "commandId", op: "eq", value: 6 });

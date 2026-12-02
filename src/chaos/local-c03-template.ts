@@ -149,7 +149,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     // reason, and executes nothing (broca 47d61ea6, v0.3.146). Brocas built before that
     // commit echo the original admission as state "active" instead; that answer fails
     // here by design, so rebuild broca rather than widening this to accept both.
-    // run_status and the WAL still prove Interrupted with exactly one seal, independently.
+    // run_status and the control-lane replay still prove Interrupted with exactly one seal, independently.
     assertion("same-send-redrive", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 3),
@@ -238,30 +238,63 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       assertion(`forbid-provider-${kind}`, "provider", [eq("kind", kind)], { exact: 0 }),
     ),
 
-    assertion("pre-wal", "wal", [
-      eq("kind", "WalSnapshot"),
+    // Broca's state is read only through its ops (run.status, session.head, and a session
+    // subscription replayed from the start), never from its private session files.
+    // Nothing can be read from Broca at the guard cut: every op goes through the subc daemon
+    // the guard stops. The pre-fault pair below (run started, no terminal, read just before
+    // the guard is requested) and the post-heal single Interrupted terminal take the place of
+    // a snapshot at the cut, because Broca's recovery seals only a run with no end record.
+    assertion("pre-fault-run-status", "session-state", [
+      eq("kind", "RunStatusRead"),
       eq("phase", "pre-fault"),
       gte("size", 1),
-      eq("runStartedCount", 1),
-      eq("runFinishedCount", 0),
-    ]),
-    assertion("guard-cut-wal", "wal", [
-      eq("kind", "WalSnapshot"),
-      eq("phase", "guard-cut"),
-      gte("size", 1),
-      eq("runStartedCount", 1),
-      eq("runFinishedCount", 0),
+      eq("runId", { binding: "runId" }),
+      eq("state", "active"),
     ], { checkerId: "DUR" }),
-    assertion("post-wal", "wal", [
-      eq("kind", "WalSnapshot"),
+    assertion("pre-fault-session-head", "session-state", [
+      eq("kind", "SessionHeadRead"),
+      eq("phase", "pre-fault"),
+      gte("size", 1),
+      eq("headPresent", true),
+      eq("lastRunId", { binding: "runId" }),
+      eq("lastRunState", "active"),
+    ], { checkerId: "DUR" }),
+    // runner_crash with previous_process_ended_unsealed is the seal Broca's startup recovery
+    // writes for a run a killed process left open; a graceful seal carries neither.
+    assertion("post-heal-run-status", "session-state", [
+      eq("kind", "RunStatusRead"),
       eq("phase", "post-heal"),
       gte("size", 1),
-      eq("runStartedCount", 1),
-      eq("runFinishedCount", 1),
-      gte("fenceTransitionCount", 1),
-      eq("runIds.0", { binding: "runId" }),
-      eq("runFinishReasons.0", "interrupted"),
+      eq("runId", { binding: "runId" }),
+      eq("state", "interrupted"),
+      eq("reason", "runner_crash"),
+      eq("errorProviderCode", "previous_process_ended_unsealed"),
+      eq("indeterminateToolCallCount", 0),
     ], { checkerId: "SET" }),
+    assertion("final-control-replay", "session-state", [
+      eq("kind", "ControlReplay"),
+      eq("phase", "final"),
+      gte("size", 1),
+      eq("runStartedCount", 2),
+      eq("runFinishedCount", 2),
+      eq("startedRunIds.0", { binding: "runId" }),
+      eq("startedRunIds.1", { binding: "freshRunId" }),
+      eq("finishes.0.runId", { binding: "runId" }),
+      eq("finishes.0.reason", "Interrupted"),
+      eq("finishes.1.runId", { binding: "freshRunId" }),
+      eq("finishes.1.reason", "Completed"),
+      eq("killedRunFinishedCount", 1),
+      eq("killedRunFinishReasons", ["Interrupted"]),
+      eq("reachedHead", true),
+    ], { checkerId: "SET" }),
+    assertion("final-session-head", "session-state", [
+      eq("kind", "SessionHeadRead"),
+      eq("phase", "final"),
+      gte("size", 1),
+      eq("headPresent", true),
+      eq("lastRunId", { binding: "freshRunId" }),
+      eq("lastRunState", "completed"),
+    ]),
 
     assertion("supervisor-baseline-class", "supervisor", [eq("kind", "SupervisorSnapshot"), eq("phase", "baseline")], {
       exact: undefined,
@@ -355,9 +388,20 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     { id: "daemon-log", sourceId: "runtime", predicate: predicate(eq("artifact", "daemon-log")), pathField: "path", digestField: "sha256", sizeField: "size" },
     { id: "observer-stdout", sourceId: "runtime", predicate: predicate(eq("artifact", "observer-stdout")), pathField: "path", digestField: "sha256", sizeField: "size" },
     { id: "observer-stderr", sourceId: "runtime", predicate: predicate(eq("artifact", "observer-stderr")), pathField: "path", digestField: "sha256", sizeField: "size" },
-    { id: "wal-pre", sourceId: "wal", predicate: predicate(eq("phase", "pre-fault")), pathField: "path", digestField: "sha256", sizeField: "size" },
-    { id: "wal-guard", sourceId: "wal", predicate: predicate(eq("phase", "guard-cut")), pathField: "path", digestField: "sha256", sizeField: "size" },
-    { id: "wal-post", sourceId: "wal", predicate: predicate(eq("phase", "post-heal")), pathField: "path", digestField: "sha256", sizeField: "size" },
+    ...([
+      ["run-status-pre", "RunStatusRead", "pre-fault"],
+      ["session-head-pre", "SessionHeadRead", "pre-fault"],
+      ["run-status-post", "RunStatusRead", "post-heal"],
+      ["session-head-final", "SessionHeadRead", "final"],
+      ["control-replay-final", "ControlReplay", "final"],
+    ] as const).map(([id, kind, phase]) => ({
+      id,
+      sourceId: "session-state",
+      predicate: predicate(eq("kind", kind), eq("phase", phase)),
+      pathField: "path",
+      digestField: "sha256",
+      sizeField: "size",
+    })),
     ...[1, 2, 3].map((ordinal) => ({
       id: `provider-request-${ordinal}`,
       sourceId: "provider",
@@ -392,7 +436,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       { id: "workload", path: "workload.jsonl", format: "jsonl" },
       { id: "aimock", path: "aimock/aimock-episodes.jsonl", format: "jsonl" },
       { id: "provider", path: "aimock/provider-traffic.jsonl", format: "jsonl" },
-      { id: "wal", path: "wal-snapshots.jsonl", format: "jsonl" },
+      { id: "session-state", path: "session-state.jsonl", format: "jsonl" },
       { id: "supervisor", path: "supervisor.jsonl", format: "jsonl" },
       { id: "observer", path: "observer-events.jsonl", format: "jsonl" },
       { id: "causal-order", path: "causal-order.jsonl", format: "jsonl" },
@@ -406,6 +450,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       { id: "workload", sourceId: "process", predicate: predicate(eq("role", "workload-baseline")), selectPath: "identity" },
       { id: "replacement", sourceId: "process", predicate: predicate(eq("role", "target-replacement")), selectPath: "identity" },
       { id: "runId", sourceId: "workload", predicate: predicate(eq("kind", "CommandResult"), eq("commandId", 1)), selectPath: "result.run_id" },
+      { id: "freshRunId", sourceId: "workload", predicate: predicate(eq("kind", "CommandResult"), eq("commandId", 5)), selectPath: "result.run_id" },
     ],
     assertions,
     orderings: [

@@ -44,7 +44,6 @@ export const foundationTestInventory = [
   "tests/chaos/aimock.test.ts",
   "tests/chaos/preflight.test.ts",
   "tests/chaos/runner-wire.test.ts",
-  "tests/chaos/runner-wal.test.ts",
   "tests/chaos/local-c03-template.test.ts",
   "tests/chaos/linux-process.test.ts",
   "tests/chaos/injection-guard.linux.test.ts",

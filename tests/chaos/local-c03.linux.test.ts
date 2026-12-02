@@ -1,18 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
-import {
-  closeSync,
-  constants,
-  existsSync,
-  fstatSync,
-  fsyncSync,
-  mkdirSync,
-  openSync,
-  readFileSync,
-  readSync,
-  readdirSync,
-  statSync,
-} from "node:fs";
+import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
 import { aftBin, binExists, ckBin, brocaContract, PLAIN_SESSION_STORAGE, subcCoreBin, writeBrocaConfig } from "../../src/bin.js";
@@ -30,7 +18,6 @@ import {
 import { ChaosEvidence } from "../../src/chaos/evidence.js";
 import { stripSupervisedIdentity } from "../../src/supervised-identity.js";
 import { InjectionGuard } from "../../src/chaos/injection-guard.js";
-import { decodeRunnerWal, MAX_RUNNER_WAL_BYTES, summarizeSingleRunWal } from "../../src/chaos/runner-wal.js";
 import {
   freezeProcessTree,
   isTerminalProcessState,
@@ -123,112 +110,165 @@ function recordDeath(journal: DurableJournal, role: string, proof: ProcessDeathP
   });
 }
 
-function walkFiles(root: string): string[] {
-  const files: string[] = [];
-  for (const entry of readdirSync(root, { withFileTypes: true })) {
-    const path = join(root, entry.name);
-    if (entry.isDirectory()) files.push(...walkFiles(path));
-    else if (entry.isFile()) files.push(path);
-  }
-  return files;
+interface SessionTarget {
+  connectionFile: string;
+  projectRoot: string;
+  session: string;
 }
 
-async function waitForWal(root: string, timeoutMs: number): Promise<string> {
+interface SessionRead {
+  // The exact stdout bytes, kept as evidence.
+  bytes: Buffer;
+  // The reply's `result` object.
+  reply: JsonRecord;
+}
+
+// Broca's run.status states that a later read may still change. Anything else is the run's
+// settled answer, so polling stops there and the scenario judges it.
+const NONTERMINAL_RUN_STATES = new Set(["active", "pending", "paused"]);
+
+/**
+ * Runs one unary `broca-session` command bound to the scenario's session (the same project
+ * root, harness and session the workload sends on) and returns its exact stdout bytes.
+ * Broca's session files are its private, encrypted format, so every read of Broca's state in
+ * this scenario goes through its ops like this one.
+ */
+async function readSessionOp(target: SessionTarget, args: string[]): Promise<SessionRead> {
+  const child = Bun.spawn([
+    runner.sessionBin, "--subc", target.connectionFile, "--project-root", target.projectRoot,
+    "--harness", "runner", "--session", target.session, "--module-id", runner.moduleId,
+    "--bind-timeout-ms", "30000", ...args,
+  ], { stdin: "ignore", stdout: "pipe", stderr: "pipe", env: stripSupervisedIdentity({ ...process.env }) });
+  const [stdout, stderr, exitCode] = await Promise.all([
+    new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited,
+  ]);
+  const bytes = Buffer.from(stdout);
+  if (exitCode !== 0) throw new Error(`broca-session ${args.join(" ")} exited ${exitCode}: ${stderr}${bytes.toString()}`);
+  const reply: unknown = JSON.parse(bytes.toString("utf8"));
+  // A served reply is wrapped as {"result": ...}; anything else (a refusal) fails the read.
+  const result = (reply as { result?: unknown } | null)?.result;
+  if (typeof result !== "object" || result === null || Array.isArray(result)) {
+    throw new Error(`broca-session ${args.join(" ")} printed no result object: ${bytes.toString()}`);
+  }
+  return { bytes, reply: result as JsonRecord };
+}
+
+/** `run.status {run_id}`: Broca's authoritative lifecycle state for one run, as exact reply bytes. */
+function readRunStatus(target: SessionTarget, runId: string): Promise<SessionRead> {
+  return readSessionOp(target, ["status", "--run-id", runId, "--raw"]);
+}
+
+/** `session.head`: the session's last run state and the cursor of its last control unit. */
+function readSessionHead(target: SessionTarget): Promise<SessionRead> {
+  return readSessionOp(target, ["raw", "--op", "session.head"]);
+}
+
+/**
+ * Broca seals a run the previous process left open during its startup recovery, which may
+ * still be running when the replacement first answers, so read until the run settles.
+ */
+async function pollRunStatusUntilSettled(
+  target: SessionTarget,
+  runId: string,
+  timeoutMs: number,
+): Promise<SessionRead & { polls: number }> {
   const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (existsSync(root)) {
-      const candidates = walkFiles(root).filter((path) => path.endsWith(".wal"));
-      if (candidates.length === 1 && statSync(candidates[0]!).size > 0) return candidates[0]!;
-      if (candidates.length > 1) throw new Error(`expected one session WAL, found ${candidates.join(", ")}`);
+  for (let polls = 1; ; polls += 1) {
+    const read = await readRunStatus(target, runId);
+    if (!NONTERMINAL_RUN_STATES.has(String(read.reply.state))) return { ...read, polls };
+    if (Date.now() >= deadline) {
+      throw new Error(`run ${runId} did not settle within ${timeoutMs}ms: ${read.bytes.toString()}`);
     }
-    await new Promise((resolve) => setTimeout(resolve, 20));
+    await new Promise((resolve) => setTimeout(resolve, 100));
   }
-  throw new Error(`one nonempty WAL did not appear under ${root} within ${timeoutMs}ms`);
 }
 
-interface StableWalMetadata {
-  dev: bigint;
-  ino: bigint;
-  size: bigint;
-  mtimeNs: bigint;
-  ctimeNs: bigint;
-  mode: bigint;
-  nlink: bigint;
-}
-
-function stableWalMetadata(fd: number, wal: string): StableWalMetadata {
-  const stat = fstatSync(fd, { bigint: true });
-  if (!stat.isFile()) throw new Error(`session WAL is not a regular file: ${wal}`);
+function summarizeRunStatus(runId: string, reply: JsonRecord): JsonRecord {
+  const error = reply.error as JsonRecord | undefined;
+  const indeterminate = Array.isArray(reply.indeterminate_tool_calls) ? reply.indeterminate_tool_calls : [];
   return {
-    dev: stat.dev,
-    ino: stat.ino,
-    size: stat.size,
-    mtimeNs: stat.mtimeNs,
-    ctimeNs: stat.ctimeNs,
-    mode: stat.mode,
-    nlink: stat.nlink,
+    runId,
+    state: reply.state ?? null,
+    reason: reply.reason ?? null,
+    errorClass: error?.class ?? null,
+    errorProviderCode: error?.provider_code ?? null,
+    indeterminateToolCalls: indeterminate,
+    indeterminateToolCallCount: indeterminate.length,
   };
 }
 
-function sameWalMetadata(left: StableWalMetadata, right: StableWalMetadata): boolean {
+function summarizeSessionHead(reply: JsonRecord): JsonRecord {
+  const lastRun = reply.last_run_state as JsonRecord | undefined;
+  return {
+    lastRunId: lastRun?.run_id ?? null,
+    lastRunState: lastRun?.state ?? null,
+    headPresent: typeof reply.head === "object" && reply.head !== null,
+    head: reply.head ?? null,
+    incarnation: reply.incarnation ?? null,
+  };
+}
+
+/**
+ * Whether the replay's last processed control unit is the session's head. session.head's
+ * `head` is the cursor of the log's last control unit, and both share one cursor domain
+ * (Broca docs/module-surface.md, "A subscribe cursor is {wal_seq, sub_index, incarnation,
+ * digest}" in §4a), so equality means the replay read every control unit in the log.
+ */
+function replayReachedHead(replayCursor: JsonRecord, headReply: JsonRecord): boolean {
+  const head = headReply.head as JsonRecord | undefined;
+  if (!head || head.incarnation === undefined || head.digest === undefined) return false;
   return (
-    left.dev === right.dev &&
-    left.ino === right.ino &&
-    left.size === right.size &&
-    left.mtimeNs === right.mtimeNs &&
-    left.ctimeNs === right.ctimeNs &&
-    left.mode === right.mode &&
-    left.nlink === right.nlink
+    replayCursor.wal_seq === head.wal_seq &&
+    replayCursor.sub_index === head.sub_index &&
+    replayCursor.incarnation === head.incarnation &&
+    replayCursor.digest === head.digest
   );
 }
 
-function readStableWalSnapshot(wal: string): Buffer {
-  const fd = openSync(wal, constants.O_RDWR | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const before = stableWalMetadata(fd, wal);
-    if (before.size > BigInt(MAX_RUNNER_WAL_BYTES)) {
-      throw new Error(`session WAL size ${before.size} exceeds ${MAX_RUNNER_WAL_BYTES}`);
-    }
-    fsyncSync(fd);
-    const bytes = Buffer.alloc(Number(before.size));
-    let offset = 0;
-    while (offset < bytes.byteLength) {
-      const count = readSync(fd, bytes, offset, bytes.byteLength - offset, offset);
-      if (count === 0) throw new Error(`session WAL ended during snapshot: ${wal}`);
-      offset += count;
-    }
-    const after = stableWalMetadata(fd, wal);
-    if (!sameWalMetadata(before, after)) throw new Error(`session WAL changed during snapshot: ${wal}`);
-    return bytes;
-  } finally {
-    closeSync(fd);
+/**
+ * Counts the replayed control lane by run. A resumed run keeps its run id and writes no new
+ * run_started, so terminals are attributed by run_finished's own run_id, never by the most
+ * recent run_started.
+ */
+function summarizeControlReplay(events: JsonRecord[], killedRunId: string, freshRunId: string): JsonRecord {
+  const started = events.filter((event) => event.event === "run_started");
+  const finished = events.filter((event) => event.event === "run_finished");
+  const observed = events.filter((event) => event.event === "observed");
+  if (observed.length !== 1 || typeof observed[0]!.cursor !== "string") {
+    throw new Error(`control replay did not end with one observed cursor: ${JSON.stringify(observed)}`);
   }
+  const reasonsFor = (runId: string) => finished.filter((event) => event.run_id === runId).map((event) => event.reason ?? null);
+  return {
+    eventKinds: events.map((event) => String(event.event)),
+    runStartedCount: started.length,
+    runFinishedCount: finished.length,
+    startedRunIds: started.map((event) => event.run_id ?? null),
+    finishes: finished.map((event) => ({
+      runId: event.run_id ?? null,
+      reason: event.reason ?? null,
+      indeterminateToolCallCount: Array.isArray(event.indeterminate_tool_calls) ? event.indeterminate_tool_calls.length : 0,
+    })),
+    killedRunFinishedCount: reasonsFor(killedRunId).length,
+    killedRunFinishReasons: reasonsFor(killedRunId),
+    freshRunFinishReasons: reasonsFor(freshRunId),
+    replayCursor: JSON.parse(observed[0]!.cursor) as JsonRecord,
+  };
 }
 
-async function snapshotWal(
+/** Keeps a read's exact reply bytes in the specimen and journals them with their summary. */
+function recordSessionRead(
   specimenRoot: string,
   journal: DurableJournal,
-  walRoot: string,
-  expectedRunId: string,
-  phase: "pre-fault" | "guard-cut" | "post-heal",
-): Promise<JsonRecord> {
-  const wal = await waitForWal(walRoot, 5_000);
-  const bytes = readStableWalSnapshot(wal);
-  const summary = summarizeSingleRunWal(bytes, expectedRunId, phase === "post-heal" ? "settled" : "active");
-  if (summary.runId !== expectedRunId) {
-    throw new Error(`WAL snapshot run ID ${String(summary.runId)} does not match requested run ${expectedRunId}`);
-  }
-  const destination = join(specimenRoot, "runtime", `wal-${phase}.bin`);
+  kind: "RunStatusRead" | "SessionHeadRead" | "ControlReplay",
+  phase: "pre-fault" | "post-heal" | "final",
+  fileName: string,
+  bytes: Buffer,
+  summary: JsonRecord,
+): JsonRecord {
+  const destination = join(specimenRoot, "runtime", fileName);
   writeDurableBytes(destination, bytes);
-  const record = {
-    phase,
-    sourcePath: wal,
-    path: relative(specimenRoot, destination),
-    sha256: sha256(bytes),
-    size: bytes.byteLength,
-    ...summary,
-  };
-  journal.append("WalSnapshot", record);
+  const record = { phase, path: relative(specimenRoot, destination), sha256: sha256(bytes), size: bytes.byteLength, ...summary };
+  journal.append(kind, record);
   return record;
 }
 
@@ -253,12 +293,22 @@ function recordRuntimeArtifact(
 /**
  * `fromCursor` is an opaque cursor printed by the session observer (the `broca-session` CLI
  * this function spawns), and the watch resumes strictly after the unit it names. It can't be
- * built from a record's seq: one WAL record can project to several units (a crash seal at seq
+ * built from a record's seq: one log record can project to several units (a crash seal at seq
  * N yields its error, then run_finished), and since broca 0.3.329 the cursor also names the
  * log's incarnation. Pass back a cursor the observer itself printed, unchanged, or `null` to
  * replay from the start of the session log.
+ *
+ * The observer exits after `untilRuns` run_finished units. A subscription never ends on its
+ * own: after replaying it stays attached for later runs (Broca docs/module-surface.md §8 and
+ * §16), so `untilRuns` must not exceed the terminals the session will write.
  */
-async function startObserver(connectionFile: string, projectRoot: string, session: string, fromCursor: string | null): Promise<ObserverHandle> {
+async function startObserver(
+  connectionFile: string,
+  projectRoot: string,
+  session: string,
+  fromCursor: string | null,
+  untilRuns = 1,
+): Promise<ObserverHandle> {
   const env = stripSupervisedIdentity({ ...process.env });
   const child = spawn(
     runner.sessionBin,
@@ -279,7 +329,7 @@ async function startObserver(connectionFile: string, projectRoot: string, sessio
       runner.observeVerb,
       ...(fromCursor === null ? ["--from", "start"] : ["--from-cursor", fromCursor]),
       "--until-runs",
-      "1",
+      String(untilRuns),
     ],
     { env, stdio: ["ignore", "pipe", "pipe"] },
   );
@@ -526,7 +576,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
     });
     const evidence = new ChaosEvidence(specimenRoot, template);
     const processJournal = evidence.openSourceJournal("process");
-    const walJournal = evidence.openSourceJournal("wal");
+    const sessionStateJournal = evidence.openSourceJournal("session-state");
     const supervisorJournal = evidence.openSourceJournal("supervisor");
     const observerJournal = evidence.openSourceJournal("observer");
     const causalOrderJournal = evidence.openSourceJournal("causal-order");
@@ -563,8 +613,9 @@ describe.if(available)("local Linux chaos spike C03", () => {
     try {
       mock = await ChaosAimock.start(specimenRoot, nonce, "chaos-input.txt");
       const tag = `chaos-${campaignId}`;
-      // Broca's state root is set explicitly, to production's <data home>/cortexkit/broca, so
-      // the WAL this test reads is at a path the test chose rather than at broca's default.
+      // Broca's state root is set explicitly, to production's <data home>/cortexkit/broca, so its
+      // session store lives inside the rig directory a failed run preserves. The test reads
+      // that state only through Broca's ops, never from these files.
       const providerBaseUrl = mock.providerBaseUrl;
       const runnerEnv = ({ dataHome }: RigPaths): Record<string, string> => ({
         [runner.providerBaseUrlEnv]: providerBaseUrl,
@@ -599,7 +650,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       recordProcess(processJournal, "target-baseline", target.identity);
       recordProcess(processJournal, "neighbor-baseline", neighbor.identity);
 
-      const stateRoot = join(rig.dir, "data", "cortexkit", "broca", "wal");
+      const sessionTarget: SessionTarget = { connectionFile: rig.connectionFile, projectRoot, session };
       const itemsFile = join(rig.dir, "tool-items.json");
       writeDurableJson(itemsFile, {
         tool_items: [{ provider: "aft", preset: "worker", params: {} }],
@@ -660,7 +711,17 @@ describe.if(available)("local Linux chaos spike C03", () => {
       if (sessionStatus.state !== "active") throw new Error(`session status was not Active at gate: ${JSON.stringify(sessionStatus)}`);
       evidence.transition("GateObserved");
 
-      await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "pre-fault");
+      // Every Broca op goes through the subc daemon, which the injection guard stops along
+      // with the target, so nothing can be read from Broca at the cut itself. This read, the
+      // last step before the guard is requested, shows the run started and not ended; the
+      // post-heal read shows exactly one terminal for it, Interrupted. Broca's recovery seals
+      // only a run with no end record, so together they prove the run had none at the cut.
+      const preFaultStatus = await readRunStatus(sessionTarget, runId);
+      recordSessionRead(specimenRoot, sessionStateJournal, "RunStatusRead", "pre-fault", "run-status-pre-fault.json",
+        preFaultStatus.bytes, summarizeRunStatus(runId, preFaultStatus.reply));
+      const preFaultHead = await readSessionHead(sessionTarget);
+      recordSessionRead(specimenRoot, sessionStateJournal, "SessionHeadRead", "pre-fault", "session-head-pre-fault.json",
+        preFaultHead.bytes, summarizeSessionHead(preFaultHead.reply));
       evidence.transition("PreFaultCaptured");
       evidence.transition("DurabilityBarrierAcknowledged");
       for (const handle of snapshotProcessGroup(rig.processGroupId!, knownProcesses.map((process) => process.handle))) {
@@ -688,13 +749,11 @@ describe.if(available)("local Linux chaos spike C03", () => {
           }
           const held = mock!.state(actionId, 0);
           if (held.state !== "Held") throw new Error(`aimock changed before cut: ${JSON.stringify(held)}`);
-          const guardWal = await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "guard-cut");
           evidence.captureBoundary("workload-cut");
           evidence.captureBoundary("aimock-cut");
           return {
             activeRecordDigest: sha256(JSON.stringify(activeRecord)),
             held,
-            guardWal,
           };
         },
         async (reason) => mock!.abortBeforeDelivery(actionId, 0, reason),
@@ -770,6 +829,11 @@ describe.if(available)("local Linux chaos spike C03", () => {
       evidence.transition("HealProven");
       evidence.transition("Reconciling");
 
+      const settled = await pollRunStatusUntilSettled(sessionTarget, runId, 15_000);
+      const settledStatus = recordSessionRead(specimenRoot, sessionStateJournal, "RunStatusRead", "post-heal",
+        "run-status-post-heal.json", settled.bytes, { ...summarizeRunStatus(runId, settled.reply), polls: settled.polls });
+      expect(settledStatus.state).toBe("interrupted");
+
       const redrive = await workload.command<SendOutcome>("send", sendParams);
       if (redrive.state !== "finished" || redrive.reason !== "interrupted" || redrive.run_id !== runId) {
         throw new Error(`same-send resend did not report the sealed run as finished/interrupted: ${JSON.stringify(redrive)}`);
@@ -791,9 +855,6 @@ describe.if(available)("local Linux chaos spike C03", () => {
       expect(interrupted.state).toBe("interrupted");
       // The resend only reports the sealed run; recovery does not resume it, so only a
       // fresh send may consume the next armed provider episode.
-      const settledWal = await snapshotWal(specimenRoot, walJournal, stateRoot, runId, "post-heal");
-      expect(settledWal.runFinishedCount).toBe(1);
-      expect(settledWal.runFinishReasons).toEqual(["interrupted"]);
       expect(mock.providerTraffic.records().filter((record) => record.kind === "RequestCaptured")).toHaveLength(1);
       expect(mock.state(actionId, 1)).toMatchObject({ state: "Armed" });
 
@@ -811,7 +872,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       // Resume after the old run's seal: replaying from the start would stop the observer at
       // that seal before the fresh run finishes. The cursor comes from a first observer that
       // replays up to the seal and prints where it stopped, since a crash seal spans two
-      // units of one WAL record and only the session observer knows how many.
+      // units of one log record and only the session observer knows how many.
       const sealObserver = await startObserver(rig.connectionFile, projectRoot, session, null);
       registerKnownProcess(knownProcesses, allHandles, "seal-observer", sealObserver.handle);
       const sealed = await sealObserver.result;
@@ -863,18 +924,32 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "process",
         targetPostRecord,
       );
-      // Re-read the live WAL after the fresh run so a later duplicate seal cannot
-      // hide behind the earlier single-run snapshot. Finish records inherit the
-      // most recent run_started ID rather than carrying their own run_id.
-      const finalRecords = decodeRunnerWal(readStableWalSnapshot(await waitForWal(stateRoot, 5_000)));
-      expect(finalRecords.filter(({ record }) => record.type === "run_started" && record.run_id === runId)).toHaveLength(1);
-      let currentRunId: unknown;
-      const oldRunFinishes = finalRecords.filter(({ record }) => {
-        if (record.type === "run_started") currentRunId = record.run_id;
-        return currentRunId === runId && record.type === "run_finished";
-      });
-      expect(oldRunFinishes).toHaveLength(1);
-      expect(oldRunFinishes[0]?.record.reason).toBe("interrupted");
+      // Replay the whole control lane after the fresh run so a later duplicate seal cannot
+      // hide behind the earlier reads. The subscription stays attached after replaying, so
+      // the observer stops at the session's two expected terminals; session.head, read after
+      // it stops, must name the very unit it stopped at, which proves no control unit (a
+      // duplicate seal included) follows in the log.
+      const freshRunId = fresh.run_id!;
+      const replayObserver = await startObserver(rig.connectionFile, projectRoot, session, null, 2);
+      registerKnownProcess(knownProcesses, allHandles, "replay-observer", replayObserver.handle);
+      const replayed = await replayObserver.result;
+      if (replayed.exitCode !== 0) throw new Error(`replay observer failed code=${replayed.exitCode}: ${replayed.stderr}`);
+      const finalHead = await readSessionHead(sessionTarget);
+      recordSessionRead(specimenRoot, sessionStateJournal, "SessionHeadRead", "final", "session-head-final.json",
+        finalHead.bytes, summarizeSessionHead(finalHead.reply));
+      const replaySummary = summarizeControlReplay(replayed.events, runId, freshRunId);
+      const replay = recordSessionRead(specimenRoot, sessionStateJournal, "ControlReplay", "final", "control-replay-final.jsonl",
+        Buffer.from(replayed.stdout), {
+          ...replaySummary,
+          killedRunId: runId,
+          freshRunId,
+          reachedHead: replayReachedHead(replaySummary.replayCursor as JsonRecord, finalHead.reply),
+        });
+      expect(replay.startedRunIds).toEqual([runId, freshRunId]);
+      expect(replay.killedRunFinishedCount).toBe(1);
+      expect(replay.killedRunFinishReasons).toEqual(["Interrupted"]);
+      expect(replay.freshRunFinishReasons).toEqual(["Completed"]);
+      expect(replay.reachedHead).toBe(true);
 
       const toolResults = observed.events.filter((event) => event.event === "tool_result");
       expect(toolResults).toHaveLength(1);
@@ -897,7 +972,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
       daemonStderrCaptured = true;
 
       processJournal.close();
-      walJournal.close();
+      sessionStateJournal.close();
       supervisorJournal.close();
       observerJournal.close();
       causalOrderJournal.close();
@@ -1004,7 +1079,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
           }
           evidence.actions.close();
           processJournal.close();
-          walJournal.close();
+          sessionStateJournal.close();
           supervisorJournal.close();
           observerJournal.close();
           causalOrderJournal.close();
