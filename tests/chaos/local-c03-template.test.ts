@@ -111,14 +111,20 @@ test("local C03 template validates its ordering references and honest unknown-he
   expect(preflight?.predicate.all.some((clause) => clause.path.startsWith("binaries."))).toBe(false);
   expect(preflight?.predicate.all.some((clause) => clause.path.startsWith("reviewedBinaryArtifacts."))).toBe(false);
 
-  // Recovery's own seal (reason runner_crash, provider code previous_process_ended_unsealed)
-  // proves a later process sealed the killed run, not the one that was killed.
-  expect(spec.assertions.find((assertion) => assertion.id === "post-heal-run-status")?.predicate.all).toEqual(
+  // A crash cut before any tool call no longer ends the run: the same run, in the same step,
+  // continues and completes, so no Interrupted seal (runner_crash) may be expected anywhere.
+  expect(spec.assertions.find((assertion) => assertion.id === "post-heal-run-completed")?.predicate.all).toEqual(
     expect.arrayContaining([
-      { path: "reason", op: "eq", value: "runner_crash" },
-      { path: "errorProviderCode", op: "eq", value: "previous_process_ended_unsealed" },
+      { path: "runId", op: "eq", value: { binding: "runId" } },
+      { path: "state", op: "eq", value: "completed" },
+      { path: "indeterminateToolCallCount", op: "eq", value: 0 },
     ]),
   );
+  expect(spec.assertions.some((assertion) => assertion.id === "post-heal-run-status")).toBe(false);
+  const expectedValues = JSON.stringify(spec.assertions.map((assertion) => assertion.predicate.all));
+  for (const sealed of ["runner_crash", "previous_process_ended_unsealed", "interrupted", "Interrupted"]) {
+    expect(expectedValues).not.toContain(`"${sealed}"`);
+  }
   expect(spec.sources.some((source) => source.id === "wal")).toBe(false);
 
   const supervisorHealthClauses = spec.assertions
@@ -137,40 +143,77 @@ test("local C03 template validates its ordering references and honest unknown-he
   }
 });
 
-test("local C03 distinguishes replayed admission from Interrupted settlement and fresh recovery", () => {
+test("local C03 proves the cut run continues: identical resend, one completed end, no second run", () => {
   const spec = template();
-  const clauses = (id: string) => spec.assertions.find((assertion) => assertion.id === id)?.predicate.all;
-  for (const id of ["same-send-redrive", "same-send-redrive-hh"]) {
+  const find = (id: string) => spec.assertions.find((assertion) => assertion.id === id);
+  const clauses = (id: string) => find(id)?.predicate.all;
+
+  // The resent request must be the cut attempt's bytes, by digest, as its own assertion.
+  expect(spec.bindings).toContainEqual({
+    id: "cutRequestDigest",
+    sourceId: "provider",
+    predicate: { all: [{ path: "kind", op: "eq", value: "RequestCaptured" }, { path: "ordinal", op: "eq", value: 1 }] },
+    selectPath: "sha256",
+  });
+  expect(find("resent-request-identical")).toMatchObject({ sourceId: "provider", exact: 1, checkerId: "SET" });
+  expect(clauses("resent-request-identical")).toEqual([
+    { path: "kind", op: "eq", value: "RequestCaptured" },
+    { path: "ordinal", op: "eq", value: 2 },
+    { path: "sha256", op: "eq", value: { binding: "cutRequestDigest" } },
+  ]);
+  expect(clauses("episode0-matched")).toContainEqual({ path: "request.ordinal", op: "eq", value: 1 });
+  expect(clauses("episode1-matched")).toContainEqual({ path: "request.ordinal", op: "eq", value: 2 });
+  expect(clauses("provider-response-1")).toContainEqual({ path: "request.ordinal", op: "eq", value: 2 });
+  expect(clauses("provider-response-2")).toContainEqual({ path: "request.ordinal", op: "eq", value: 3 });
+  expect(clauses("episode0-abandoned")).toContainEqual({ path: "episode", op: "eq", value: 0 });
+  expect(clauses("episode1-delivery-complete")).toContainEqual({ path: "episode", op: "eq", value: 1 });
+  expect(spec.assertions.some((assertion) => assertion.id === "provider-request-4")).toBe(false);
+
+  // While the resend is held, the killed run is active again in the step the crash cut.
+  expect(clauses("resumed-run-status")).toEqual(expect.arrayContaining([
+    { path: "runId", op: "eq", value: { binding: "runId" } },
+    { path: "state", op: "eq", value: "active" },
+    { path: "stepId", op: "eq", value: { binding: "cutStepId" } },
+    { path: "stepPhase", op: "eq", value: "awaiting_response" },
+  ]));
+
+  for (const id of ["same-send-redrive-completed", "same-send-redrive-completed-hh"]) {
     expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "finished" });
-    expect(clauses(id)).toContainEqual({ path: "result.reason", op: "eq", value: "interrupted" });
-    expect(clauses(id)).not.toContainEqual({ path: "result.state", op: "eq", value: "active" });
+    expect(clauses(id)).toContainEqual({ path: "result.reason", op: "eq", value: "completed" });
     expect(clauses(id)).toContainEqual({ path: "result.run_id", op: "eq", value: { binding: "runId" } });
   }
-  for (const id of ["run-terminal-set", "run-terminal-rec"]) {
+  for (const id of ["run-completed-set", "run-completed-rec"]) {
     expect(clauses(id)).toContainEqual({ path: "commandId", op: "eq", value: 4 });
-    expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "interrupted" });
+    expect(clauses(id)).toContainEqual({ path: "result.state", op: "eq", value: "completed" });
   }
+  expect(clauses("command-4-intent")).toContainEqual({ path: "params.run_id", op: "eq", value: { binding: "runId" } });
   for (const id of ["pre-fault-run-status", "pre-fault-session-head"]) {
-    expect(spec.assertions.find((assertion) => assertion.id === id)?.checkerId).toBe("DUR");
+    expect(find(id)?.checkerId).toBe("DUR");
   }
   expect(clauses("pre-fault-run-status")).toContainEqual({ path: "state", op: "eq", value: "active" });
-  expect(clauses("post-heal-run-status")).toContainEqual({ path: "state", op: "eq", value: "interrupted" });
   expect(clauses("final-control-replay")).toEqual(expect.arrayContaining([
-    { path: "runFinishedCount", op: "eq", value: 2 },
-    { path: "killedRunFinishedCount", op: "eq", value: 1 },
+    { path: "runStartedCount", op: "eq", value: 1 },
+    { path: "runFinishedCount", op: "eq", value: 1 },
+    { path: "startedRunIds.0", op: "eq", value: { binding: "runId" } },
     { path: "finishes.0.runId", op: "eq", value: { binding: "runId" } },
-    { path: "finishes.0.reason", op: "eq", value: "Interrupted" },
-    { path: "startedRunIds.1", op: "eq", value: { binding: "freshRunId" } },
-    { path: "finishes.1.reason", op: "eq", value: "Completed" },
+    { path: "finishes.0.reason", op: "eq", value: "Completed" },
+    { path: "killedRunFinishReasons", op: "eq", value: ["Completed"] },
+    { path: "runPausedCount", op: "eq", value: 1 },
+    { path: "pauses.0.reason", op: "eq", value: "Restart" },
+    { path: "stepStartedSteps", op: "eq", value: [1, 1, 2] },
     { path: "reachedHead", op: "eq", value: true },
   ]));
-  expect(clauses("command-5-intent")).toContainEqual({ path: "params.send_id", op: "eq", value: "send-0-fresh" });
-  expect(clauses("fresh-send-result")).toContainEqual({ path: "commandId", op: "eq", value: 5 });
-  expect(clauses("fresh-run-terminal")).toContainEqual({ path: "commandId", op: "eq", value: 6 });
-  expect(clauses("fresh-run-terminal")).toContainEqual({ path: "result.state", op: "eq", value: "completed" });
-  expect(clauses("catalog-result")).toContainEqual({ path: "commandId", op: "eq", value: 7 });
+  expect(clauses("final-session-head")).toContainEqual({ path: "lastRunId", op: "eq", value: { binding: "runId" } });
+
+  // No second run: the fresh send and its binding are gone, and the workload's command list
+  // ends with the catalog read and close.
+  expect(spec.bindings.some((binding) => binding.id === "freshRunId")).toBe(false);
+  expect(JSON.stringify(spec)).not.toContain("-fresh");
+  expect(spec.assertions.some((assertion) => assertion.id.startsWith("fresh-"))).toBe(false);
+  expect(find("command-6-intent")).toBeUndefined();
+  expect(clauses("catalog-result")).toContainEqual({ path: "commandId", op: "eq", value: 5 });
   for (const id of ["close-intent", "close-result"]) {
-    expect(clauses(id)).toContainEqual({ path: "commandId", op: "eq", value: 8 });
+    expect(clauses(id)).toContainEqual({ path: "commandId", op: "eq", value: 6 });
   }
 });
 

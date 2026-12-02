@@ -133,7 +133,10 @@ const NONTERMINAL_RUN_STATES = new Set(["active", "pending", "paused"]);
  * Broca's session files are its private, encrypted format, so every read of Broca's state in
  * this scenario goes through its ops like this one.
  */
-async function readSessionOp(target: SessionTarget, args: string[]): Promise<SessionRead> {
+async function spawnSessionOp(
+  target: SessionTarget,
+  args: string[],
+): Promise<{ bytes: Buffer; stderr: string; exitCode: number }> {
   const child = Bun.spawn([
     runner.sessionBin, "--subc", target.connectionFile, "--project-root", target.projectRoot,
     "--harness", "runner", "--session", target.session, "--module-id", runner.moduleId,
@@ -142,8 +145,10 @@ async function readSessionOp(target: SessionTarget, args: string[]): Promise<Ses
   const [stdout, stderr, exitCode] = await Promise.all([
     new Response(child.stdout).arrayBuffer(), new Response(child.stderr).text(), child.exited,
   ]);
-  const bytes = Buffer.from(stdout);
-  if (exitCode !== 0) throw new Error(`broca-session ${args.join(" ")} exited ${exitCode}: ${stderr}${bytes.toString()}`);
+  return { bytes: Buffer.from(stdout), stderr, exitCode };
+}
+
+function parseServedReply(args: string[], bytes: Buffer): SessionRead {
   const reply: unknown = JSON.parse(bytes.toString("utf8"));
   // A served reply is wrapped as {"result": ...}; anything else (a refusal) fails the read.
   const result = (reply as { result?: unknown } | null)?.result;
@@ -153,9 +158,67 @@ async function readSessionOp(target: SessionTarget, args: string[]): Promise<Ses
   return { bytes, reply: result as JsonRecord };
 }
 
+async function readSessionOp(target: SessionTarget, args: string[]): Promise<SessionRead> {
+  const { bytes, stderr, exitCode } = await spawnSessionOp(target, args);
+  if (exitCode !== 0) throw new Error(`broca-session ${args.join(" ")} exited ${exitCode}: ${stderr}${bytes.toString()}`);
+  return parseServedReply(args, bytes);
+}
+
 /** `run.status {run_id}`: Broca's authoritative lifecycle state for one run, as exact reply bytes. */
 function readRunStatus(target: SessionTarget, runId: string): Promise<SessionRead> {
   return readSessionOp(target, ["status", "--run-id", runId, "--raw"]);
+}
+
+/**
+ * Broca refuses run.status for a run a crash cut off until the session's next open records
+ * what happens to it (Broca crates/broca-module/src/store_status.rs, `predicted_end`): the
+ * open may pause the run and send its cut step again, or end it, and only the log decides.
+ * The refusal is a transient error whose message starts `run_end_unrecorded: the run <id>`;
+ * `broca-session status --raw` prints it as one `ERROR ...` line and exits 1.
+ */
+function unrecordedEndRefusal(runId: string, exitCode: number, stdout: string): boolean {
+  return exitCode === 1 && stdout.includes(`run_end_unrecorded: the run ${runId} `);
+}
+
+interface PolledRunStatus extends SessionRead {
+  polls: number;
+  // How many reads were refused `run_end_unrecorded` before Broca answered, and the last such
+  // refusal's exact text, kept as evidence of the recovery window.
+  unrecordedRefusals: number;
+  lastUnrecordedRefusal: string | null;
+}
+
+/**
+ * Reads `run.status` until `done` accepts a served reply. A `run_end_unrecorded` refusal means
+ * Broca has not yet reopened the session after the crash, so it counts as not yet settled;
+ * any other refusal fails the read.
+ */
+async function pollRunStatus(
+  target: SessionTarget,
+  runId: string,
+  timeoutMs: number,
+  done: (reply: JsonRecord) => boolean,
+): Promise<PolledRunStatus> {
+  const args = ["status", "--run-id", runId, "--raw"];
+  const deadline = Date.now() + timeoutMs;
+  let unrecordedRefusals = 0;
+  let lastUnrecordedRefusal: string | null = null;
+  for (let polls = 1; ; polls += 1) {
+    const { bytes, stderr, exitCode } = await spawnSessionOp(target, args);
+    let last: string;
+    if (unrecordedEndRefusal(runId, exitCode, bytes.toString("utf8"))) {
+      unrecordedRefusals += 1;
+      lastUnrecordedRefusal = bytes.toString("utf8");
+      last = lastUnrecordedRefusal;
+    } else {
+      if (exitCode !== 0) throw new Error(`broca-session ${args.join(" ")} exited ${exitCode}: ${stderr}${bytes.toString()}`);
+      const read = parseServedReply(args, bytes);
+      if (done(read.reply)) return { ...read, polls, unrecordedRefusals, lastUnrecordedRefusal };
+      last = bytes.toString("utf8");
+    }
+    if (Date.now() >= deadline) throw new Error(`run ${runId} status was not settled within ${timeoutMs}ms: ${last}`);
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
 }
 
 /** `session.head`: the session's last run state and the cursor of its last control unit. */
@@ -163,33 +226,16 @@ function readSessionHead(target: SessionTarget): Promise<SessionRead> {
   return readSessionOp(target, ["raw", "--op", "session.head"]);
 }
 
-/**
- * Broca seals a run the previous process left open during its startup recovery, which may
- * still be running when the replacement first answers, so read until the run settles.
- */
-async function pollRunStatusUntilSettled(
-  target: SessionTarget,
-  runId: string,
-  timeoutMs: number,
-): Promise<SessionRead & { polls: number }> {
-  const deadline = Date.now() + timeoutMs;
-  for (let polls = 1; ; polls += 1) {
-    const read = await readRunStatus(target, runId);
-    if (!NONTERMINAL_RUN_STATES.has(String(read.reply.state))) return { ...read, polls };
-    if (Date.now() >= deadline) {
-      throw new Error(`run ${runId} did not settle within ${timeoutMs}ms: ${read.bytes.toString()}`);
-    }
-    await new Promise((resolve) => setTimeout(resolve, 100));
-  }
-}
-
 function summarizeRunStatus(runId: string, reply: JsonRecord): JsonRecord {
   const error = reply.error as JsonRecord | undefined;
+  const step = reply.step as JsonRecord | undefined;
   const indeterminate = Array.isArray(reply.indeterminate_tool_calls) ? reply.indeterminate_tool_calls : [];
   return {
     runId,
     state: reply.state ?? null,
     reason: reply.reason ?? null,
+    stepId: step?.step_id ?? null,
+    stepPhase: step?.phase ?? null,
     errorClass: error?.class ?? null,
     errorProviderCode: error?.provider_code ?? null,
     indeterminateToolCalls: indeterminate,
@@ -230,10 +276,11 @@ function replayReachedHead(replayCursor: JsonRecord, headReply: JsonRecord): boo
  * run_started, so terminals are attributed by run_finished's own run_id, never by the most
  * recent run_started.
  */
-function summarizeControlReplay(events: JsonRecord[], killedRunId: string, freshRunId: string): JsonRecord {
+function summarizeControlReplay(events: JsonRecord[], killedRunId: string): JsonRecord {
   const started = events.filter((event) => event.event === "run_started");
   const finished = events.filter((event) => event.event === "run_finished");
   const observed = events.filter((event) => event.event === "observed");
+  const paused = events.filter((event) => event.event === "run_paused");
   if (observed.length !== 1 || typeof observed[0]!.cursor !== "string") {
     throw new Error(`control replay did not end with one observed cursor: ${JSON.stringify(observed)}`);
   }
@@ -250,7 +297,11 @@ function summarizeControlReplay(events: JsonRecord[], killedRunId: string, fresh
     })),
     killedRunFinishedCount: reasonsFor(killedRunId).length,
     killedRunFinishReasons: reasonsFor(killedRunId),
-    freshRunFinishReasons: reasonsFor(freshRunId),
+    // Broca writes no record for an attempt a crash cut: the step's start without an end,
+    // then the restart pause, is its trace, and the resumed run starts that step again.
+    runPausedCount: paused.length,
+    pauses: paused.map((event) => ({ runId: event.run_id ?? null, reason: event.reason ?? null })),
+    stepStartedSteps: events.filter((event) => event.event === "step_started").map((event) => event.step ?? null),
     replayCursor: JSON.parse(observed[0]!.cursor) as JsonRecord,
   };
 }
@@ -260,7 +311,7 @@ function recordSessionRead(
   specimenRoot: string,
   journal: DurableJournal,
   kind: "RunStatusRead" | "SessionHeadRead" | "ControlReplay",
-  phase: "pre-fault" | "post-heal" | "final",
+  phase: "pre-fault" | "resumed" | "post-heal" | "final",
   fileName: string,
   bytes: Buffer,
   summary: JsonRecord,
@@ -529,7 +580,7 @@ function closeHandles(handles: Array<ProcessHandle | undefined>): void {
 }
 
 describe.if(available)("local Linux chaos spike C03", () => {
-  test("kills a target-local active runner and settles the same run exactly once", async () => {
+  test("kills a target-local runner mid model step and the same run continues to one completed end", async () => {
     const campaignId = `local-c03-${process.pid}-${Date.now()}`;
     const actionId = `${campaignId}-kill-0`;
     const nonce = `C03-NONCE-${campaignId}`;
@@ -713,9 +764,9 @@ describe.if(available)("local Linux chaos spike C03", () => {
 
       // Every Broca op goes through the subc daemon, which the injection guard stops along
       // with the target, so nothing can be read from Broca at the cut itself. This read, the
-      // last step before the guard is requested, shows the run started and not ended; the
-      // post-heal read shows exactly one terminal for it, Interrupted. Broca's recovery seals
-      // only a run with no end record, so together they prove the run had none at the cut.
+      // last step before the guard is requested, shows the run started and not ended, in its
+      // first model step. The post-heal reads show that same run, in that same step, waiting
+      // on the resent request, and later its one Completed end.
       const preFaultStatus = await readRunStatus(sessionTarget, runId);
       recordSessionRead(specimenRoot, sessionStateJournal, "RunStatusRead", "pre-fault", "run-status-pre-fault.json",
         preFaultStatus.bytes, summarizeRunStatus(runId, preFaultStatus.reply));
@@ -800,6 +851,8 @@ describe.if(available)("local Linux chaos spike C03", () => {
       evidence.transition("HealRequested");
 
       await mock.abandonAfterTargetDeath(actionId, 0, targetDeath);
+      // Armed before the daemon resumes: the replacement's boot recovery resends the cut step
+      // on its own, without waiting for any client op.
       mock.arm({ actionId, episode: 1, promptMarker: nonce });
       await guard.resumeParticipants();
       replacement = await waitForDirectChildHandle(rig.daemonPid, target.identity.executableSha256, 10_000, target.identity);
@@ -829,61 +882,43 @@ describe.if(available)("local Linux chaos spike C03", () => {
       evidence.transition("HealProven");
       evidence.transition("Reconciling");
 
-      const settled = await pollRunStatusUntilSettled(sessionTarget, runId, 15_000);
-      const settledStatus = recordSessionRead(specimenRoot, sessionStateJournal, "RunStatusRead", "post-heal",
-        "run-status-post-heal.json", settled.bytes, { ...summarizeRunStatus(runId, settled.reply), polls: settled.polls });
-      expect(settledStatus.state).toBe("interrupted");
-
-      const redrive = await workload.command<SendOutcome>("send", sendParams);
-      if (redrive.state !== "finished" || redrive.reason !== "interrupted" || redrive.run_id !== runId) {
-        throw new Error(`same-send resend did not report the sealed run as finished/interrupted: ${JSON.stringify(redrive)}`);
+      // Broca's crash contract (docs/architecture.md, run loop; docs/module-lifecycle.md,
+      // drain step 4): a run a crash left mid model step, with no tool call of that step
+      // dispatched, is paused for the restart by the replacement's boot recovery and continues.
+      // The cut step is sent again from its start, rendered from the records, so its request
+      // bytes are the cut attempt's. That resend is the next request carrying the prompt
+      // marker without a tool result, so it lands on episode 1, armed before the heal.
+      await mock.waitHeld(actionId, 1, 30_000);
+      const capturedRequests = () => mock!.providerTraffic.records().filter((record) => record.kind === "RequestCaptured");
+      const [cutRequest, resentRequest] = capturedRequests();
+      expect(capturedRequests()).toHaveLength(2);
+      expect(mock.state(actionId, 0)).toMatchObject({ requestPath: cutRequest!.path, requestDigest: cutRequest!.sha256 });
+      expect(mock.state(actionId, 1)).toMatchObject({ requestPath: resentRequest!.path, requestDigest: resentRequest!.sha256 });
+      // Byte equality of the two bodies is Broca's promise, not a tolerance: a resend that
+      // differs is a finding to report, never a reason to compare less.
+      if (resentRequest!.sha256 !== cutRequest!.sha256) {
+        throw new Error(`resent model request differs from the cut attempt: ${JSON.stringify({
+          cut: { path: cutRequest!.path, sha256: cutRequest!.sha256, size: cutRequest!.size },
+          resent: { path: resentRequest!.path, sha256: resentRequest!.sha256, size: resentRequest!.size },
+        })}`);
       }
-      const redriveRecords = DurableJournal.read(evidence.sourcePath("workload")).filter(
-        (record) => record.kind === "CommandResult" && record.commandId === 3,
-      );
-      if (redriveRecords.length !== 1) throw new Error(`redrive produced ${redriveRecords.length} journal results`);
-      const redriveRecord = redriveRecords[0]!;
-      recordCausalOrder(
-        causalOrderJournal,
-        "supervisor-post-before-redrive",
-        "supervisor",
-        supervisorPostRecord,
-        "workload",
-        redriveRecord,
-      );
-      const interrupted = await workload.command<RunStatus>("run_status", { run_id: runId });
-      expect(interrupted.state).toBe("interrupted");
-      // The resend only reports the sealed run; recovery does not resume it, so only a
-      // fresh send may consume the next armed provider episode.
-      expect(mock.providerTraffic.records().filter((record) => record.kind === "RequestCaptured")).toHaveLength(1);
-      expect(mock.state(actionId, 1)).toMatchObject({ state: "Armed" });
+      // While the resend is held the run can be nowhere but awaiting that response, in the step
+      // the crash cut, under the run id the original send admitted.
+      const resumed = await pollRunStatus(sessionTarget, runId, 15_000, () => true);
+      const resumedStatus = recordSessionRead(specimenRoot, sessionStateJournal, "RunStatusRead", "resumed",
+        "run-status-resumed.json", resumed.bytes, {
+          ...summarizeRunStatus(runId, resumed.reply),
+          polls: resumed.polls,
+          unrecordedRefusals: resumed.unrecordedRefusals,
+          lastUnrecordedRefusal: resumed.lastUnrecordedRefusal,
+        });
+      expect(resumedStatus).toMatchObject({ state: "active", stepPhase: "awaiting_response" });
+      expect(typeof resumedStatus.stepId).toBe("number");
+      expect(resumedStatus.stepId).toBe(summarizeRunStatus(runId, preFaultStatus.reply).stepId);
 
-      const fresh = await workload.command<SendOutcome>("send", { ...sendParams, send_id: `${sendId}-fresh` });
-      expect(fresh.state).toBe("active");
-      expect(fresh.run_id).toBeDefined();
-      expect(fresh.run_id).not.toBe(runId);
-      await mock.waitHeld(actionId, 1, 10_000);
-      const freshRequests = mock.providerTraffic.records().filter((record) => record.kind === "RequestCaptured");
-      expect(freshRequests).toHaveLength(2);
-      expect(mock.state(actionId, 1)).toMatchObject({
-        requestPath: freshRequests[1]!.path,
-        requestDigest: freshRequests[1]!.sha256,
-      });
-      // Resume after the old run's seal: replaying from the start would stop the observer at
-      // that seal before the fresh run finishes. The cursor comes from a first observer that
-      // replays up to the seal and prints where it stopped, since a crash seal spans two
-      // units of one log record and only the session observer knows how many.
-      const sealObserver = await startObserver(rig.connectionFile, projectRoot, session, null);
-      registerKnownProcess(knownProcesses, allHandles, "seal-observer", sealObserver.handle);
-      const sealed = await sealObserver.result;
-      if (sealed.exitCode !== 0) throw new Error(`seal observer failed code=${sealed.exitCode}: ${sealed.stderr}`);
-      const sealFinishes = sealed.events.filter((event) => event.event === "run_finished");
-      if (sealFinishes.length !== 1 || sealFinishes[0]!.run_id !== runId || sealFinishes[0]!.reason !== "Interrupted") {
-        throw new Error(`seal observer did not stop at the interrupted run: ${sealed.stdout}`);
-      }
-      const sealCursor = sealed.events.findLast((event) => typeof event.cursor === "string")?.cursor;
-      if (typeof sealCursor !== "string") throw new Error(`seal observer printed no cursor: ${sealed.stdout}`);
-      observer = await startObserver(rig.connectionFile, projectRoot, session, sealCursor);
+      // A subscription replayed from the start of the session log stays attached and sees the
+      // resumed run through its tool call and final answer, then exits at its one terminal.
+      observer = await startObserver(rig.connectionFile, projectRoot, session, null);
       registerKnownProcess(knownProcesses, allHandles, "observer", observer.handle);
       mock.release(actionId, 1);
       const observed = await observer.result;
@@ -905,8 +940,44 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "runtime/observer-stderr.log",
       );
 
-      const terminal = await workload.command<RunStatus>("run_status", { run_id: fresh.run_id });
+      const settled = await pollRunStatus(
+        sessionTarget, runId, 15_000, (reply) => !NONTERMINAL_RUN_STATES.has(String(reply.state)),
+      );
+      const settledStatus = recordSessionRead(specimenRoot, sessionStateJournal, "RunStatusRead", "post-heal",
+        "run-status-post-heal.json", settled.bytes, {
+          ...summarizeRunStatus(runId, settled.reply),
+          polls: settled.polls,
+          unrecordedRefusals: settled.unrecordedRefusals,
+          lastUnrecordedRefusal: settled.lastUnrecordedRefusal,
+        });
+      expect(settledStatus).toMatchObject({ state: "completed", indeterminateToolCallCount: 0 });
+
+      // The original client resends the same send. Broca answers a keyed resend of a finished
+      // run with {state: "finished", run_id, reason} and starts nothing (docs/module-surface.md,
+      // session.send), so it must name the killed run, now completed.
+      const redrive = await workload.command<SendOutcome>("send", sendParams);
+      if (redrive.state !== "finished" || redrive.reason !== "completed" || redrive.run_id !== runId) {
+        throw new Error(`same-send resend did not report the resumed run as finished/completed: ${JSON.stringify(redrive)}`);
+      }
+      const redriveRecords = DurableJournal.read(evidence.sourcePath("workload")).filter(
+        (record) => record.kind === "CommandResult" && record.commandId === 3,
+      );
+      if (redriveRecords.length !== 1) throw new Error(`redrive produced ${redriveRecords.length} journal results`);
+      const redriveRecord = redriveRecords[0]!;
+      recordCausalOrder(
+        causalOrderJournal,
+        "supervisor-post-before-redrive",
+        "supervisor",
+        supervisorPostRecord,
+        "workload",
+        redriveRecord,
+      );
+      const terminal = await workload.command<RunStatus>("run_status", { run_id: runId });
       if (terminal.state !== "completed") throw new Error(`run did not settle completed: ${JSON.stringify(terminal)}`);
+      // One answered provider request per step: the cut attempt (episode 0, abandoned), its
+      // resend (episode 1), and the request after the tool result. A third copy of the first
+      // step would have been captured here too.
+      expect(capturedRequests()).toHaveLength(3);
       await workload.command("catalog");
       const daemonPost = readProcessIdentity(rig.daemonPid);
       const neighborPost = readProcessIdentity(neighbor.identity.pid);
@@ -924,31 +995,30 @@ describe.if(available)("local Linux chaos spike C03", () => {
         "process",
         targetPostRecord,
       );
-      // Replay the whole control lane after the fresh run so a later duplicate seal cannot
-      // hide behind the earlier reads. The subscription stays attached after replaying, so
-      // the observer stops at the session's two expected terminals; session.head, read after
-      // it stops, must name the very unit it stopped at, which proves no control unit (a
-      // duplicate seal included) follows in the log.
-      const freshRunId = fresh.run_id!;
-      const replayObserver = await startObserver(rig.connectionFile, projectRoot, session, null, 2);
+      // Replay the whole control lane after the redrive so a later duplicate end or a second
+      // run cannot hide behind the earlier reads. The subscription stays attached after
+      // replaying, so the observer stops at the session's one expected terminal; session.head,
+      // read after it stops, must name the very unit it stopped at, which proves no control
+      // unit (a duplicate end included) follows in the log.
+      const replayObserver = await startObserver(rig.connectionFile, projectRoot, session, null, 1);
       registerKnownProcess(knownProcesses, allHandles, "replay-observer", replayObserver.handle);
       const replayed = await replayObserver.result;
       if (replayed.exitCode !== 0) throw new Error(`replay observer failed code=${replayed.exitCode}: ${replayed.stderr}`);
       const finalHead = await readSessionHead(sessionTarget);
       recordSessionRead(specimenRoot, sessionStateJournal, "SessionHeadRead", "final", "session-head-final.json",
         finalHead.bytes, summarizeSessionHead(finalHead.reply));
-      const replaySummary = summarizeControlReplay(replayed.events, runId, freshRunId);
+      const replaySummary = summarizeControlReplay(replayed.events, runId);
       const replay = recordSessionRead(specimenRoot, sessionStateJournal, "ControlReplay", "final", "control-replay-final.jsonl",
         Buffer.from(replayed.stdout), {
           ...replaySummary,
           killedRunId: runId,
-          freshRunId,
           reachedHead: replayReachedHead(replaySummary.replayCursor as JsonRecord, finalHead.reply),
         });
-      expect(replay.startedRunIds).toEqual([runId, freshRunId]);
-      expect(replay.killedRunFinishedCount).toBe(1);
-      expect(replay.killedRunFinishReasons).toEqual(["Interrupted"]);
-      expect(replay.freshRunFinishReasons).toEqual(["Completed"]);
+      expect(replay.startedRunIds).toEqual([runId]);
+      expect(replay.runFinishedCount).toBe(1);
+      expect(replay.killedRunFinishReasons).toEqual(["Completed"]);
+      expect(replay.pauses).toEqual([{ runId, reason: "Restart" }]);
+      expect(replay.stepStartedSteps).toEqual([1, 1, 2]);
       expect(replay.reachedHead).toBe(true);
 
       const toolResults = observed.events.filter((event) => event.event === "tool_result");

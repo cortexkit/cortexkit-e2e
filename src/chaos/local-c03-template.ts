@@ -105,7 +105,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     ], { checkerId: "REC" }),
 
     assertion("driver-ready", "workload", [eq("kind", "DriverReady"), eq("pid", { binding: "workload.pid" })]),
-    ...[1, 2, 3, 4, 5, 6, 7].map((commandId) =>
+    ...[1, 2, 3, 4, 5].map((commandId) =>
       assertion(
         `command-${commandId}-intent`,
         "workload",
@@ -113,7 +113,8 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
           eq("kind", "CommandIntent"),
           eq("commandId", commandId),
           ...(commandId === 1 || commandId === 3 ? [eq("params.send_id", options.sendId)] : []),
-          ...(commandId === 5 ? [eq("params.send_id", `${options.sendId}-fresh`)] : []),
+          // The terminal read asks about the killed run itself, not whichever run is latest.
+          ...(commandId === 4 ? [eq("params.run_id", { binding: "runId" })] : []),
         ],
       ),
     ),
@@ -145,53 +146,49 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       checkerId: "DUR",
       boundaryId: "workload-cut",
     }),
-    // A same-send_id resend of the sealed run reports it finished, with its recorded
-    // reason, and executes nothing (broca 47d61ea6, v0.3.146). Brocas built before that
-    // commit echo the original admission as state "active" instead; that answer fails
-    // here by design, so rebuild broca rather than widening this to accept both.
-    // run_status and the control-lane replay still prove Interrupted with exactly one seal, independently.
-    assertion("same-send-redrive", "workload", [
+    // A same-send_id resend of a finished run reports it finished, with its recorded
+    // reason, and executes nothing (Broca docs/module-surface.md, session.send: "A keyed
+    // resend of a terminal run returns {state:\"finished\", run_id, reason} without starting
+    // another episode"). The run the crash cut continued after the restart and completed,
+    // so the resend names that same run as completed; any other answer fails here by design.
+    assertion("same-send-redrive-completed", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 3),
       eq("op", "send"),
       eq("result.state", "finished"),
-      eq("result.reason", "interrupted"),
+      eq("result.reason", "completed"),
       eq("result.run_id", { binding: "runId" }),
     ], { checkerId: "REC", reusable: true }),
-    assertion("same-send-redrive-hh", "workload", [
+    assertion("same-send-redrive-completed-hh", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 3),
       eq("op", "send"),
       eq("result.state", "finished"),
-      eq("result.reason", "interrupted"),
+      eq("result.reason", "completed"),
       eq("result.run_id", { binding: "runId" }),
     ], { checkerId: "HH", reusable: true }),
-    assertion("run-terminal-set", "workload", [
+    assertion("run-completed-set", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 4),
       eq("op", "run_status"),
-      eq("result.state", "interrupted"),
+      eq("result.state", "completed"),
     ], { checkerId: "SET", reusable: true }),
-    assertion("run-terminal-rec", "workload", [
+    assertion("run-completed-rec", "workload", [
       eq("kind", "CommandResult"),
       eq("commandId", 4),
       eq("op", "run_status"),
-      eq("result.state", "interrupted"),
+      eq("result.state", "completed"),
     ], { checkerId: "REC", reusable: true }),
-    assertion("fresh-send-result", "workload", [
-      eq("kind", "CommandResult"), eq("commandId", 5), eq("op", "send"), eq("result.state", "active"),
-    ], { checkerId: "REC" }),
-    assertion("fresh-run-terminal", "workload", [
-      eq("kind", "CommandResult"), eq("commandId", 6), eq("op", "run_status"), eq("result.state", "completed"),
-    ], { checkerId: "REC" }),
-    assertion("catalog-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 7), eq("op", "catalog")]),
-    assertion("close-intent", "workload", [eq("kind", "CommandIntent"), eq("commandId", 8), eq("op", "close")]),
-    assertion("close-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 8), eq("op", "close")]),
+    assertion("catalog-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 5), eq("op", "catalog")]),
+    assertion("close-intent", "workload", [eq("kind", "CommandIntent"), eq("commandId", 6), eq("op", "close")]),
+    assertion("close-result", "workload", [eq("kind", "CommandResult"), eq("commandId", 6), eq("op", "close")]),
     assertion("driver-closed", "workload", [eq("kind", "DriverClosed")]),
     assertion("no-workload-errors", "workload", [eq("kind", "CommandError")], { exact: 0 }),
 
     assertion("episode0-armed", "aimock", [eq("kind", "Armed"), eq("actionId", options.actionId), eq("episode", 0), eq("promptMarker", options.nonce)]),
-    assertion("episode0-matched", "aimock", [eq("kind", "Matched"), eq("actionId", options.actionId), eq("episode", 0)]),
+    assertion("episode0-matched", "aimock", [
+      eq("kind", "Matched"), eq("actionId", options.actionId), eq("episode", 0), eq("request.ordinal", 1),
+    ]),
     assertion("episode0-entered", "aimock", [eq("kind", "HandlerEntered"), eq("actionId", options.actionId), eq("episode", 0)]),
     assertion("episode0-held", "aimock", [eq("kind", "Held"), eq("actionId", options.actionId), eq("episode", 0)], { checkerId: "DUR" }),
     assertion("cut-episode0-held", "aimock", [eq("kind", "Held"), eq("actionId", options.actionId), eq("episode", 0)], {
@@ -212,7 +209,11 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     ], { checkerId: "ACT" }),
     assertion("episode0-abandoned", "aimock", [eq("kind", "Abandoned"), eq("actionId", options.actionId), eq("episode", 0)], { checkerId: "SET" }),
     assertion("episode1-armed", "aimock", [eq("kind", "Armed"), eq("actionId", options.actionId), eq("episode", 1), eq("promptMarker", options.nonce)]),
-    assertion("episode1-matched", "aimock", [eq("kind", "Matched"), eq("actionId", options.actionId), eq("episode", 1)]),
+    // Episode 1 is not a new run's request: Broca resends the step the crash cut, so the
+    // second captured provider request is the one episode 1 holds (see resent-request-identical).
+    assertion("episode1-matched", "aimock", [
+      eq("kind", "Matched"), eq("actionId", options.actionId), eq("episode", 1), eq("request.ordinal", 2),
+    ]),
     assertion("episode1-entered", "aimock", [eq("kind", "HandlerEntered"), eq("actionId", options.actionId), eq("episode", 1)]),
     assertion("episode1-held", "aimock", [eq("kind", "Held"), eq("actionId", options.actionId), eq("episode", 1)]),
     assertion("episode1-released", "aimock", [eq("kind", "Released"), eq("actionId", options.actionId), eq("episode", 1)]),
@@ -229,11 +230,34 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       "AbortedBeforeDelivery",
     ].map((kind) => assertion(`forbid-${kind}`, "aimock", [eq("kind", kind)], { exact: 0 })),
 
+    // One answered provider request per step: request 1 is the cut attempt (episode 0,
+    // abandoned, never answered), request 2 its resend (episode 1, answered with the tool
+    // call), request 3 the step after the tool result. A fourth request, or a third copy of
+    // the first step (which chaos-aimock would reject as DuplicateRejected), is unclassified
+    // or forbidden above, so it fails the specimen.
     assertion("provider-request-1", "provider", [eq("kind", "RequestCaptured"), eq("ordinal", 1)]),
-    assertion("provider-request-2", "provider", [eq("kind", "RequestCaptured"), eq("ordinal", 2)]),
-    assertion("provider-response-1", "provider", [eq("kind", "ResponseDelivered"), eq("response.ordinal", 1)]),
+    assertion("provider-request-2", "provider", [eq("kind", "RequestCaptured"), eq("ordinal", 2)], { reusable: true }),
+    // Broca renders the resent step from its records "exactly as the cut attempt was sent"
+    // (its docs/module-lifecycle.md: "with the cut attempt's request bytes"), so the two
+    // captured bodies must have one digest.
+    assertion("resent-request-identical", "provider", [
+      eq("kind", "RequestCaptured"),
+      eq("ordinal", 2),
+      eq("sha256", { binding: "cutRequestDigest" }),
+    ], { checkerId: "SET", reusable: true }),
+    assertion("provider-response-1", "provider", [
+      eq("kind", "ResponseDelivered"),
+      eq("response.ordinal", 1),
+      eq("request.ordinal", 2),
+      eq("actionId", options.actionId),
+      eq("episode", 1),
+    ]),
     assertion("provider-request-3", "provider", [eq("kind", "RequestCaptured"), eq("ordinal", 3)]),
-    assertion("provider-response-2", "provider", [eq("kind", "ResponseDelivered"), eq("response.ordinal", 2)]),
+    assertion("provider-response-2", "provider", [
+      eq("kind", "ResponseDelivered"),
+      eq("response.ordinal", 2),
+      eq("request.ordinal", 3),
+    ]),
     ...["ActionRequestRejected", "UpstreamFailedBeforeStart", "ResponseAmbiguous"].map((kind) =>
       assertion(`forbid-provider-${kind}`, "provider", [eq("kind", kind)], { exact: 0 }),
     ),
@@ -241,15 +265,18 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     // Broca's state is read only through its ops (run.status, session.head, and a session
     // subscription replayed from the start), never from its private session files.
     // Nothing can be read from Broca at the guard cut: every op goes through the subc daemon
-    // the guard stops. The pre-fault pair below (run started, no terminal, read just before
-    // the guard is requested) and the post-heal single Interrupted terminal take the place of
-    // a snapshot at the cut, because Broca's recovery seals only a run with no end record.
+    // the guard stops. The pre-fault pair below (run started, no terminal, its first model
+    // step awaiting the held response, read just before the guard is requested) and the
+    // post-heal reads of that same run in that same step, then completed once, take the place
+    // of a snapshot at the cut.
     assertion("pre-fault-run-status", "session-state", [
       eq("kind", "RunStatusRead"),
       eq("phase", "pre-fault"),
       gte("size", 1),
       eq("runId", { binding: "runId" }),
       eq("state", "active"),
+      gte("stepId", 1),
+      eq("stepPhase", "awaiting_response"),
     ], { checkerId: "DUR" }),
     assertion("pre-fault-session-head", "session-state", [
       eq("kind", "SessionHeadRead"),
@@ -259,32 +286,50 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("lastRunId", { binding: "runId" }),
       eq("lastRunState", "active"),
     ], { checkerId: "DUR" }),
-    // runner_crash with previous_process_ended_unsealed is the seal Broca's startup recovery
-    // writes for a run a killed process left open; a graceful seal carries neither.
-    assertion("post-heal-run-status", "session-state", [
+    // A crash mid model step, with no tool call of that step dispatched, no longer ends the
+    // run: the replacement's recovery pauses it for the restart and sends the cut step again
+    // (Broca docs/architecture.md, run loop). Read while that resend is held, the run is the
+    // killed one, still active, in the step the crash cut, awaiting the response again.
+    assertion("resumed-run-status", "session-state", [
+      eq("kind", "RunStatusRead"),
+      eq("phase", "resumed"),
+      gte("size", 1),
+      eq("runId", { binding: "runId" }),
+      eq("state", "active"),
+      eq("stepId", { binding: "cutStepId" }),
+      eq("stepPhase", "awaiting_response"),
+    ], { checkerId: "SET" }),
+    // The continued run then ends normally. An end with an unknown tool outcome would name
+    // the call in indeterminate_tool_calls; this run's cut came before any tool call.
+    assertion("post-heal-run-completed", "session-state", [
       eq("kind", "RunStatusRead"),
       eq("phase", "post-heal"),
       gte("size", 1),
       eq("runId", { binding: "runId" }),
-      eq("state", "interrupted"),
-      eq("reason", "runner_crash"),
-      eq("errorProviderCode", "previous_process_ended_unsealed"),
+      eq("state", "completed"),
+      eq("errorClass", null),
       eq("indeterminateToolCallCount", 0),
     ], { checkerId: "SET" }),
+    // The whole control lane holds one run, the killed one, started once and ended once,
+    // Completed; reachedHead proves nothing follows that end in the log.
     assertion("final-control-replay", "session-state", [
       eq("kind", "ControlReplay"),
       eq("phase", "final"),
       gte("size", 1),
-      eq("runStartedCount", 2),
-      eq("runFinishedCount", 2),
+      eq("runStartedCount", 1),
+      eq("runFinishedCount", 1),
       eq("startedRunIds.0", { binding: "runId" }),
-      eq("startedRunIds.1", { binding: "freshRunId" }),
       eq("finishes.0.runId", { binding: "runId" }),
-      eq("finishes.0.reason", "Interrupted"),
-      eq("finishes.1.runId", { binding: "freshRunId" }),
-      eq("finishes.1.reason", "Completed"),
+      eq("finishes.0.reason", "Completed"),
+      eq("finishes.0.indeterminateToolCallCount", 0),
       eq("killedRunFinishedCount", 1),
-      eq("killedRunFinishReasons", ["Interrupted"]),
+      eq("killedRunFinishReasons", ["Completed"]),
+      // The crash's trace in the log: step 1 started, the restart pause, step 1 started again
+      // (the resend), then step 2 after the tool result.
+      eq("runPausedCount", 1),
+      eq("pauses.0.runId", { binding: "runId" }),
+      eq("pauses.0.reason", "Restart"),
+      eq("stepStartedSteps", [1, 1, 2]),
       eq("reachedHead", true),
     ], { checkerId: "SET" }),
     assertion("final-session-head", "session-state", [
@@ -292,7 +337,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("phase", "final"),
       gte("size", 1),
       eq("headPresent", true),
-      eq("lastRunId", { binding: "freshRunId" }),
+      eq("lastRunId", { binding: "runId" }),
       eq("lastRunState", "completed"),
     ]),
 
@@ -391,6 +436,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     ...([
       ["run-status-pre", "RunStatusRead", "pre-fault"],
       ["session-head-pre", "SessionHeadRead", "pre-fault"],
+      ["run-status-resumed", "RunStatusRead", "resumed"],
       ["run-status-post", "RunStatusRead", "post-heal"],
       ["session-head-final", "SessionHeadRead", "final"],
       ["control-replay-final", "ControlReplay", "final"],
@@ -450,7 +496,15 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       { id: "workload", sourceId: "process", predicate: predicate(eq("role", "workload-baseline")), selectPath: "identity" },
       { id: "replacement", sourceId: "process", predicate: predicate(eq("role", "target-replacement")), selectPath: "identity" },
       { id: "runId", sourceId: "workload", predicate: predicate(eq("kind", "CommandResult"), eq("commandId", 1)), selectPath: "result.run_id" },
-      { id: "freshRunId", sourceId: "workload", predicate: predicate(eq("kind", "CommandResult"), eq("commandId", 5)), selectPath: "result.run_id" },
+      // The body digest of the request the crash cut, which the resend must repeat.
+      { id: "cutRequestDigest", sourceId: "provider", predicate: predicate(eq("kind", "RequestCaptured"), eq("ordinal", 1)), selectPath: "sha256" },
+      // The step the crash cut, which the resumed run must still be in.
+      {
+        id: "cutStepId",
+        sourceId: "session-state",
+        predicate: predicate(eq("kind", "RunStatusRead"), eq("phase", "pre-fault")),
+        selectPath: "stepId",
+      },
     ],
     assertions,
     orderings: [
@@ -467,7 +521,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       {
         id: "supervisor-post-before-redrive",
         beforeAssertionId: "supervisor-post-lifecycle-honest",
-        afterAssertionId: "same-send-redrive-hh",
+        afterAssertionId: "same-send-redrive-completed-hh",
         checkerId: "HH",
         authority: {
           sourceId: "causal-order",
@@ -476,7 +530,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       },
       {
         id: "redrive-before-target-post",
-        beforeAssertionId: "same-send-redrive-hh",
+        beforeAssertionId: "same-send-redrive-completed-hh",
         afterAssertionId: "target-post",
         checkerId: "HH",
         authority: {
