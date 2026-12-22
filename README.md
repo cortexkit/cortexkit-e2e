@@ -22,6 +22,7 @@ gate that checks all of it on every push.
 | `src/chaos/` | The chaos suite in TypeScript: schemas (`schema/`), generated schema registries, evidence and provenance records, the runner wire, the supervisor, and the Bun listener (`aimock/production/listener/`). |
 | `native/chaos-wire/` | The Rust crate (the workspace's only member): the aimock authority sidecar, bootstrap-v2 and v3 wire validation, generated registries and schema catalogs, and the `chaos-aimock-authority` and `cortexkit-authority-run-init` binaries. |
 | `scripts/` | Test runners, generators, verifiers and CI helpers. `scripts/probes/` holds one-off verification scripts. |
+| `stack/` | All modules at once: installs everything with the real `ck setup` on an empty Linux computer and checks that the modules work together ([stack/README.md](stack/README.md)). |
 | `tests/` | The cross-module suite: one `<module>-contract.test.ts` per sibling module, plus the agentic-loop and ship-gate tests. `tests/chaos/` holds the chaos foundation suite. |
 | `chaos/` | Reviewed pins (sibling sources, toolchains, the AFT release), platform versions, capabilities, and the chaos container Dockerfiles. |
 

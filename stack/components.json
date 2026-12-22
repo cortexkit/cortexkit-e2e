@@ -1,0 +1,152 @@
+{
+  "core": {
+    "programs": [
+      "ck",
+      "ck-subc",
+      "ck-subc-mcp",
+      "ck-script-runner-bun",
+      "ck-script-runner-python",
+      "ck-nats-engine",
+      "ck-nats-server",
+      "ck-bus",
+      "ck-menu",
+      "ck-mcp-stdio-adapter"
+    ],
+    "extra": {
+      "linux-x64": [
+        "ck-sandbox-launch"
+      ],
+      "linux-arm64": [
+        "ck-sandbox-launch"
+      ]
+    }
+  },
+  "aft": {
+    "programs": [
+      "ck-aft"
+    ]
+  },
+  "mc": {
+    "programs": [
+      "ck-mc"
+    ]
+  },
+  "insula": {
+    "programs": [
+      "ck-insula"
+    ]
+  },
+  "claustrum": {
+    "programs": [
+      "ck-claustrum",
+      "ck-auth"
+    ],
+    "stores": {
+      "store.db": 81
+    }
+  },
+  "synapse": {
+    "programs": [
+      "ck-synapse"
+    ],
+    "extra": {
+      "linux-x64": [
+        "ck-synapse-worker-llama",
+        "ck-synapse-worker-cuda",
+        "ck-synapse-worker-vulkan"
+      ],
+      "linux-arm64": [
+        "ck-synapse-worker-llama",
+        "ck-synapse-worker-cuda",
+        "ck-synapse-worker-vulkan"
+      ]
+    }
+  },
+  "fusiform": {
+    "programs": [
+      "ck-fusiform",
+      "ck-models"
+    ]
+  },
+  "cingulate": {
+    "programs": [
+      "ck-cingulate"
+    ]
+  },
+  "entorhinal": {
+    "programs": [
+      "ck-entorhinal"
+    ]
+  },
+  "astrocyte": {
+    "programs": [
+      "ck-astrocyte"
+    ]
+  },
+  "striatum": {
+    "programs": [
+      "ck-striatum"
+    ]
+  },
+  "broca": {
+    "programs": [
+      "ck-broca",
+      "broca-session"
+    ]
+  },
+  "cerebellum": {
+    "programs": [
+      "ck-cerebellum"
+    ]
+  },
+  "plexus": {
+    "programs": [
+      "ck-plexus",
+      "ck-plexus-admin"
+    ],
+    "archives": [
+      "ck-plexus-catalog"
+    ]
+  },
+  "basal": {
+    "programs": [
+      "ck-basal",
+      "ck-basal-worker"
+    ]
+  },
+  "callosum": {
+    "programs": [
+      "ck-callosum"
+    ]
+  },
+  "thalamus": {
+    "programs": [
+      "ck-thalamus-harness"
+    ]
+  },
+  "prefrontal": {
+    "programs": [
+      "ck-prefrontal"
+    ]
+  },
+  "occipital": {
+    "programs": [
+      "ck-occipital"
+    ]
+  },
+  "colliculus": {
+    "programs": [
+      "ck-colliculus"
+    ]
+  },
+  "engram": {
+    "programs": [
+      "ck-engram"
+    ]
+  },
+  "account": {
+    "programs": [
+      "ck-account"
+    ]
+  }
+}

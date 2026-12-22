@@ -1,0 +1,187 @@
+#!/usr/bin/env bun
+/**
+ * Installs every CortexKit module on an empty Linux computer with the real `ck setup`, and checks
+ * that they all become ready, understand each other, and come back after a restart.
+ *
+ *   bun stack/run.ts --packages <folder> --ck <test-support ck> [--with ck-broca=/path/to/build]...
+ *
+ * It creates a Linux user called `cktest` and deletes that user at the start of each run, so run
+ * it on a throwaway computer: systemd, sudo without a password, and nothing else named cktest.
+ */
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+
+import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
+import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
+
+const USER = "cktest";
+const PORT = 8765;
+const READY_WAIT_MS = 300_000;
+// How long nothing may complain once everything is ready. Retries that began during the start
+// pause for up to two minutes, so a shorter wait before it would catch their last words.
+const SETTLE_MS = 150_000;
+const QUIET_MS = 60_000;
+
+/** Parts Setup may leave out on a computer without the hardware for them. */
+const MAY_BE_UNSUPPORTED = ["synapse"];
+
+interface Result { exitCode: number; output: string }
+
+function shell(command: string, user?: string): Result {
+  const env = 'export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; cd ~;';
+  const args = user ? ["sudo", "-n", "-u", user, "-H", "bash", "-c", `${env} ${command}`] : ["bash", "-c", command];
+  // From /: sudo refuses to start in a folder the other user can't read.
+  const result = Bun.spawnSync(args, { cwd: "/", env: process.env, stdout: "pipe", stderr: "pipe" });
+  return { exitCode: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
+}
+
+function must(command: string, user?: string): string {
+  const result = shell(command, user);
+  if (result.exitCode !== 0) throw new Error(`exit ${result.exitCode}: ${command}\n${result.output.slice(-3000)}`);
+  return result.output;
+}
+
+const failures: string[] = [];
+function check(what: string, ok: boolean, detail = ""): void {
+  console.log(`${ok ? "PASS" : "FAIL"}  ${what}${detail ? `\n      ${detail.replaceAll("\n", "\n      ")}` : ""}`);
+  if (!ok) failures.push(what);
+}
+
+function freshUser(ck: string): void {
+  if (shell(`id ${USER}`).exitCode === 0) {
+    shell("systemctl --user stop cortexkit-subc.service", USER);
+    shell(`sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo userdel -rf ${USER}`);
+  }
+  must(`sudo useradd -m -s /bin/bash ${USER} && sudo loginctl enable-linger ${USER}`);
+  must(`for i in $(seq 1 30); do sudo test -S /run/user/$(id -u ${USER})/bus && exit 0; sleep 1; done; exit 1`);
+  must(`sudo install -o ${USER} -m 755 ${ck} /home/${USER}/ck`);
+}
+
+interface ModuleState { name: string; state: string; health: string }
+
+function modules(): ModuleState[] {
+  const result = shell("./ck stack status --json 2>/dev/null", USER);
+  try {
+    return (JSON.parse(result.output) as { modules: ModuleState[] }).modules;
+  } catch {
+    return []; // The daemon isn't answering yet.
+  }
+}
+
+/** Wait until every module runs and is healthy. Returns the seconds it took, or the ones that aren't. */
+function waitForAll(expected: number): { seconds: number; waiting: string[] } {
+  const started = Date.now();
+  let waiting: string[] = ["no answer from the daemon"];
+  while (Date.now() - started < READY_WAIT_MS) {
+    const current = modules();
+    waiting = current.filter((m) => m.state !== "running" || m.health !== "healthy").map((m) => `${m.name}: ${m.state}, ${m.health}`);
+    if (current.length < expected) waiting.push(`${current.length} of ${expected} modules listed`);
+    if (waiting.length === 0) break;
+    Bun.sleepSync(2_000);
+  }
+  return { seconds: Math.round((Date.now() - started) / 1000), waiting };
+}
+
+const readLines = new Map<string, number>();
+
+/** What the logs complained about since the last call. */
+function newComplaints(): Complaint[] {
+  const list = must("find ~/.local/share/cortexkit -path '*/logs/*.log' -type f", USER).trim().split("\n").filter(Boolean);
+  const found = new Map<string, Complaint>();
+  for (const file of list) {
+    const lines = must(`cat '${file}'`, USER).split("\n");
+    const fresh = lines.slice(readLines.get(file) ?? 0, -1);
+    readLines.set(file, lines.length - 1);
+    const parts = file.split("/");
+    const folder = parts[parts.length - 3]!;
+    const module = folder === "run" ? parts[parts.length - 1]!.split(".")[0]! : folder;
+    // A module may write the same line to its own log and to the daemon's copy of its stderr.
+    for (const complaint of complaintsIn(module, fresh)) {
+      const key = `${module} ${complaint.text}`;
+      const seen = found.get(key);
+      if (!seen) found.set(key, complaint);
+      else seen.count = Math.max(seen.count, complaint.count);
+    }
+  }
+  return [...found.values()].filter((complaint) => !isKnown(complaint));
+}
+
+const show = (complaints: Complaint[]): string => complaints.map((c) => `${c.module} (${c.count}x): ${c.text.slice(0, 400)}`).join("\n");
+
+function checkLogs(when: string): void {
+  Bun.sleepSync(SETTLE_MS);
+  const starting = newComplaints();
+  const misunderstood = starting.filter((c) => c.misunderstanding);
+  check(`${when}: no module misunderstood another one`, misunderstood.length === 0, show(misunderstood));
+  Bun.sleepSync(QUIET_MS);
+  const later = newComplaints();
+  check(`${when}: no complaint in a quiet minute afterwards`, later.length === 0, show(later));
+  const unhealthy = modules().filter((m) => m.health !== "healthy").map((m) => `${m.name}: ${m.health}`);
+  check(`${when}: everything is still healthy`, unhealthy.length === 0, unhealthy.join("\n"));
+}
+
+function options(argv: string[]): { packages: string; ck: string; replacements: Record<string, string> } {
+  const replacements: Record<string, string> = {};
+  let packages = "", ck = "";
+  for (let i = 0; i < argv.length; i += 2) {
+    const [flag, value] = [argv[i], argv[i + 1]];
+    if (!value) throw new Error(`${flag} needs a value`);
+    if (flag === "--packages") packages = resolve(value);
+    else if (flag === "--ck") ck = resolve(value);
+    else if (flag === "--with" && value.includes("=")) replacements[value.slice(0, value.indexOf("="))] = resolve(value.slice(value.indexOf("=") + 1));
+    else throw new Error(`unknown option ${flag} ${value}`);
+  }
+  if (!packages || !ck) throw new Error("usage: bun stack/run.ts --packages <folder> --ck <test-support ck> [--with name=path]...");
+  return { packages, ck, replacements };
+}
+
+const { packages, ck, replacements } = options(process.argv.slice(2));
+const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
+if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
+const shape = must(`${ck} --ck-build-shape`).trim();
+if (shape !== "test-support: on") throw new Error(`${ck} can't install from a test list (${shape})`);
+
+const served = mkdtempSync(join(tmpdir(), "ck-stack-"));
+const baseUrl = `http://127.0.0.1:${PORT}`;
+console.log(`packing ${target} from ${packages}${Object.entries(replacements).map(([name, path]) => `, ${name} from ${path}`).join("")}`);
+const list = packAll({ target, packages, ck, replacements }, served, baseUrl);
+const server = serveList(list, served, PORT);
+try {
+  freshUser(ck);
+  const started = Date.now();
+  // Setup runs beside this process, which has to stay free to serve the packages.
+  const setup = Bun.spawn(["sudo", "-n", "-u", USER, "-H", "bash", "-c",
+    `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus CK_RELEASE_INDEX_URL=${baseUrl}/index.json CK_TEST_RELEASE_INDEX_PUBKEY=${LIST_PUBLIC_KEY}; cd ~; ./ck setup --yes --first-computer --safety-level balanced --key-path ~/vault.key --verbose > setup.log 2>&1`],
+    { cwd: "/", env: process.env });
+  const exitCode = await setup.exited;
+  const log = must("cat setup.log", USER);
+  const summary = log.slice(log.lastIndexOf("\nDone.") + 1).split("\n").filter(Boolean);
+  check(`Setup installs everything (${Math.round((Date.now() - started) / 1000)} s)`, exitCode === 0, exitCode === 0 ? summary[0] : log.slice(-3000));
+  if (exitCode === 0) {
+    const left = summary.filter((line) => /^\s+-\s/.test(line) && !MAY_BE_UNSUPPORTED.some((name) => line.includes(`(${name})`)));
+    check("Setup leaves nothing out", left.length === 0, left.join("\n"));
+
+    const first = waitForAll(1);
+    const count = modules().length;
+    check(`all ${count} modules are healthy after ${first.seconds} s`, first.waiting.length === 0, first.waiting.join("\n"));
+    checkLogs("after the installation");
+
+    // What a reboot does. `ck stack stop` would ask a person to confirm.
+    must("systemctl --user restart cortexkit-subc.service", USER);
+    const second = waitForAll(count);
+    check(`all ${count} modules are healthy ${second.seconds} s after a restart`, second.waiting.length === 0, second.waiting.join("\n"));
+    checkLogs("after the restart");
+
+    must("pkill -KILL -f 'ck-nats-server.*/nats/server.conf'", USER);
+    Bun.sleepSync(10_000);
+    const third = waitForAll(count);
+    check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
+    checkLogs("after the message bus died");
+  }
+} finally {
+  server.stop();
+}
+writeFileSync("stack-result.json", `${JSON.stringify({ failures }, null, 2)}\n`);
+console.log(failures.length === 0 ? "everything passed" : `${failures.length} failed: ${failures.join("; ")}`);
+process.exit(failures.length === 0 ? 0 : 1);
