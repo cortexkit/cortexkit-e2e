@@ -18,6 +18,7 @@ import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusifo
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
 import { settleCleanup } from "./helpers/cleanup.js";
+import { ensureFusiformStore, seedFusiformStore, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
 
 const ASTROCYTE_BIN = astrocyteBin();
 const BROCA = brocaContract();
@@ -115,6 +116,11 @@ const pause = () => new Promise((resolve) => setTimeout(resolve, 100));
 // succeeds can come a few minutes after start, so this wait covers several retries.
 const BROCA_CATALOG_WAIT_MS = 180_000;
 
+// Broca's facts usually reach Astrocyte within seconds, but the pass that is sure to pick up
+// and price them runs every 30 s, and settings can't shorten it (PRODUCTION_POLL_INTERVAL_SECS
+// in astrocyte-module's config.rs). Waits on Astrocyte's own work cover several passes.
+const ASTROCYTE_POLL_WAIT_MS = 120_000;
+
 async function eventually(label: string, check: () => boolean | Promise<boolean>, timeoutMs = 30_000): Promise<void> {
   const deadline = Date.now() + timeoutMs;
   let detail = "condition remained false";
@@ -135,7 +141,6 @@ gated(() => {
   let home: string;
   let rig: Rig | undefined;
   let starting: Promise<Rig> | undefined;
-  let rigStartedAtMs: number | undefined;
   let configurationChecked = false;
   let client: SubcClient | undefined;
   let store: Database | undefined;
@@ -152,10 +157,10 @@ gated(() => {
     // whichever request format broca uses.
     mock.on({ hasToolResult: false }, { content: "Astrocyte progress witness.", usage: { input_tokens: 120, output_tokens: 30 } });
     baseUrl = `${await mock.start()}/v1`;
-  });
+    await ensureFusiformStore(FUSIFORM_BIN);
+  }, WARM_STORE_HOOK_TIMEOUT_MS);
 
   function ensureRig(): Promise<Rig> {
-    rigStartedAtMs ??= Date.now();
     return starting ??= Rig.start({
       tag: "astrocyte-progress",
       modules: [
@@ -189,10 +194,8 @@ gated(() => {
         { moduleId: "striatum", program: STRIATUM_BIN, reserved: true },
       ],
       beforeStart: ({ configHome, dataHome }) => {
-        // Routing answers `account_not_authorized` to a runner its settings don't list, and
-        // first-party runners aren't enrolled automatically yet. This is the minimum.
         mkdirSync(join(configHome, "cortexkit"), { recursive: true });
-        writeFileSync(join(configHome, "cortexkit", "striatum.jsonc"), JSON.stringify({ runners: [{ module: "broca" }] }));
+        seedFusiformStore(FUSIFORM_BIN, dataHome);
         // subc gives each module its store under <data home>/cortexkit/<module id>, so the
         // vault must be seeded there for the supervised claustrum to find it.
         seedRigVault(join(dataHome, "cortexkit", "claustrum"), join(home, "vault-master.key"));
@@ -202,14 +205,13 @@ gated(() => {
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
-        // These two fields match Astrocyte's closed production config (`AstrocyteConfig` in
-        // crates/astrocyte-module/src/config.rs), which rejects unknown fields and requires
-        // every member. When --check-config rejects this seed, re-derive it from that struct.
+        // Astrocyte's settings file is closed (`Settings` in crates/astrocyte-module/src/
+        // config.rs): it rejects unknown members, and every member is optional. When
+        // --check-config rejects this seed, re-derive it from that struct.
         // Astrocyte reaches Fusiform and Insula over its own daemon connection, and takes
         // pricing rules and plan facts from Fusiform and the vault rather than from settings;
         // broca is read from its store file.
         const bytes = JSON.stringify({
-          poll_interval_secs: 1,
           // Every producer on, as in Astrocyte's docs/prod-config/astrocyte-v2.jsonc. BROCA
           // must stay enabled: this suite asserts the drain picks up the run broca produced.
           harness_ingest: { enabled: true, exclude: [] },
@@ -332,15 +334,11 @@ gated(() => {
       expect(reply.op).toBe("supervisor.health_probe");
       expect(reply.module_id).toBe("broca");
       const metrics = reply.metrics;
-        // A disk-loaded last-known-good catalog also reports source=fusiform, so the age
-        // must show the catalog was resolved by this rig's own Fusiform: no older than the
-        // rig. Age uses fusiform's resolved_at_ms, not Broca's load time. (A fixed one-minute
-        // bound failed on slow CI runners, where the rig reaches this point minutes after
-        // Fusiform's first resolve.) Three refusals degrade health too slowly to prove fresh
-        // admission alone.
+        // This rig's data home started without any Broca state, so there is no saved
+        // last-known-good catalog and source=fusiform can only mean this rig's own Fusiform.
+        // Three refusals degrade health too slowly to prove admission alone.
         expect(metrics?.catalog_source, "broca readiness: catalog source").toBe("fusiform");
         expect(metrics?.catalog_age_ms, "broca readiness: catalog age must be nonnegative").toBeGreaterThanOrEqual(0);
-        expect(metrics?.catalog_age_ms, "broca readiness: fusiform catalog predates this rig").toBeLessThanOrEqual(Date.now() - rigStartedAtMs!);
       expect(metrics?.catalog_refusals, "broca readiness: repeated catalog refusals").toBeLessThan(3);
       return true;
     }, BROCA_CATALOG_WAIT_MS);
@@ -427,8 +425,8 @@ gated(() => {
           AND s.lineage IS NOT NULL AND s.consumed_ordinal > 0 AND s.high_water_ordinal >= s.consumed_ordinal
       `).get(id, MODEL.provider, MODEL.model);
       return (row?.count ?? 0) > 0;
-    });
-  }, 120_000);
+    }, ASTROCYTE_POLL_WAIT_MS);
+  }, ASTROCYTE_POLL_WAIT_MS + 120_000);
 
   // DeepSeek cannot witness pricing: rate_time_banded is correct, not a defect,
   // because fusiform serves no band declaration for its UTC-dependent rates.
@@ -445,7 +443,7 @@ gated(() => {
         WHERE producer='broca' AND run_ref=? AND provider=? AND model=?
       `).all(id, MODEL.provider, MODEL.model);
       return facts.length > 0;
-    });
+    }, ASTROCYTE_POLL_WAIT_MS);
     for (const fact of facts) {
       expect(fact.auth_selection, "broca vault auth selection hop").toBe(CREDENTIAL_ID);
       expect(fact.charge_basis, "broca API-key charge-basis routing hop").toBe("metered_api");
@@ -466,7 +464,7 @@ gated(() => {
             ORDER BY c.pricing_generation DESC LIMIT 1
           `).get(fact.event_id, role);
           return charge !== null;
-        });
+        }, ASTROCYTE_POLL_WAIT_MS);
         const observed = charge! as Charge;
         const rate = rates?.[`rate.${observed.role}`] as { state: string; units: number; exponent: number } | undefined;
         const detail = `astrocyte pricing ${observed.role}: unpriced_reason=${JSON.stringify(observed.unpriced_reason)}; resolved_at_ms=${observed.resolved_at_ms}; catalog.get=${JSON.stringify(snapshot)}`;
@@ -488,5 +486,5 @@ gated(() => {
         expect(observed.charge_nanos, detail).toBe(expectedNanos);
       }
     }
-  }, 120_000);
+  }, 2 * ASTROCYTE_POLL_WAIT_MS + 120_000);
 });

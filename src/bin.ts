@@ -80,6 +80,7 @@ const DEFAULT_CK_AUTH = join(CLAUSTRUM_TARGET, "ck-auth");
 const DEFAULT_FUSIFORM = join(FUSIFORM_TARGET, "ck-fusiform");
 const DEFAULT_PREFRONTAL_CORE = join(PREFRONTAL_TARGET, "ck-prefrontal");
 const DEFAULT_STRIATUM = join(STRIATUM_TARGET, "ck-striatum");
+const DEFAULT_ENTORHINAL = join(homedir(), "Work/Projects/CortexKit/entorhinal/target/debug/ck-entorhinal");
 const SYNAPSE_TARGET = join(homedir(), "Work/Projects/CortexKit/synapse/target/release");
 // Fleet ck-* binary naming: the synapse module builds as ck-synapse, its llama
 // worker as ck-synapse-worker-llama (module_id stays "synapse").
@@ -506,6 +507,11 @@ export function prefrontalCoreBin(): string {
 /** The routing module (module id `striatum`), selected by STRIATUM_BIN when set and then pinned. */
 export function striatumBin(): string {
   return pin(process.env.STRIATUM_BIN ?? siblingDefault(DEFAULT_STRIATUM, "ck-striatum"), "ck-striatum");
+}
+
+/** The projects and Fonso registry (module id `entorhinal`), selected by ENTORHINAL_BIN when set and then pinned. */
+export function entorhinalBin(): string {
+  return pin(process.env.ENTORHINAL_BIN ?? siblingDefault(DEFAULT_ENTORHINAL, "ck-entorhinal"), "ck-entorhinal");
 }
 
 /** The MCP gateway module path, selected by SUBC_MCP_BIN when set and then pinned. */

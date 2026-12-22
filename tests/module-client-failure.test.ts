@@ -14,6 +14,7 @@ import { binExists, fusiformBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { settleCleanup } from "./helpers/cleanup.js";
+import { ensureFusiformStore, seedFusiformStore, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
 
 const FUSIFORM_BIN = fusiformBin();
 const dependencies = [["ck-fusiform", FUSIFORM_BIN], ["ck-subc", subcCoreBin()]] as const;
@@ -59,8 +60,14 @@ gated(() => {
   beforeAll(async () => {
     // Exactly one supervised Fusiform instance owns all eight routes. No mock
     // module or second instance can answer on behalf of a broken connection.
-    rig = await Rig.start({ tag: "module-client-failure", modules: [{ moduleId: "fusiform", program: FUSIFORM_BIN }] });
-  }, 30_000);
+    await ensureFusiformStore(FUSIFORM_BIN);
+    rig = await Rig.start({
+      tag: "module-client-failure",
+      modules: [{ moduleId: "fusiform", program: FUSIFORM_BIN }],
+      beforeStart: ({ dataHome }) => seedFusiformStore(FUSIFORM_BIN, dataHome),
+    });
+    await waitForCatalog(rig);
+  }, WARM_STORE_HOOK_TIMEOUT_MS);
   afterAll(async () => {
     await settleCleanup([() => rig?.stop()]);
   }, RIG_STOP_TIMEOUT_MS);

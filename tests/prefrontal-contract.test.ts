@@ -1,8 +1,8 @@
 // The prefrontal modules' contract through the real production spine: real ck-subc
 // daemon -> supervised prefrontal core (module id prefrontal) AND routing (module id striatum), together.
 //
-// TWO MODULES, ONE REPOSITORY, ONE RIG. They ship from the same checkout and are
-// deployed side by side, so supervising them together tests the arrangement
+// TWO MODULES, ONE RIG. Core comes from prefrontal and routing from Striatum, and
+// they are deployed side by side, so supervising them together tests the arrangement
 // production actually runs -- and it is the only way to catch the two claiming or
 // colliding on each other's identity or store, which separate rigs could not see.
 //
@@ -11,20 +11,20 @@
 // single repository can check from inside itself is whether the built binaries
 // still speak the supervision protocol the deployed daemon expects.
 
-import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { join } from "node:path";
 
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
 import { Database } from "bun:sqlite";
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { binExists, prefrontalCoreBin, striatumBin } from "../src/bin.js";
+import { binExists, entorhinalBin, prefrontalCoreBin, striatumBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 
 const CORE_BIN = prefrontalCoreBin();
 const ROUTING_BIN = striatumBin();
+const PROJECTS_BIN = entorhinalBin();
 const SUBC_CORE_BIN = subcCoreBin();
 
 // Production identities, mirrored from the deployed subc.jsonc entries. Neither is
@@ -37,10 +37,12 @@ const SUBC_CORE_BIN = subcCoreBin();
 // neither test needs a third module supervised purely to prove the root exists.
 const CORE_MODULE_ID = "prefrontal";
 const ROUTING_MODULE_ID = "striatum";
+const PROJECTS_MODULE_ID = "entorhinal";
 
 const dependencies = [
   ["ck-prefrontal", CORE_BIN, binExists(CORE_BIN)],
   ["ck-striatum", ROUTING_BIN, binExists(ROUTING_BIN)],
+  ["ck-entorhinal", PROJECTS_BIN, binExists(PROJECTS_BIN)],
   ["ck-subc", SUBC_CORE_BIN, binExists(SUBC_CORE_BIN)],
 ] as const;
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
@@ -53,6 +55,14 @@ const missing = dependencies.filter(([, , present]) => !present);
  * suite would otherwise vanish while the run stayed green.
  */
 function gated(body: () => void): void {
+  // prefrontal's repository is private, and the public GitHub workflow holds no key for it.
+  // That workflow names it here, so the suite says it didn't run instead of failing on the
+  // missing binary; it runs in the maintainer's local gate.
+  if ((process.env.CKE2E_PRIVATE_SIBLINGS_ABSENT ?? "").split(",").includes("prefrontal")) {
+    console.warn("[prefrontal-contract] NOT RUN: prefrontal is a private repository; see CONTRIBUTING.md");
+    describe.skip("Prefrontal module contract [private repository, not run here]", body);
+    return;
+  }
   if (missing.length === 0) {
     describe("Prefrontal module contract", body);
     return;
@@ -85,29 +95,14 @@ gated(() => {
       modules: [
         { moduleId: CORE_MODULE_ID, program: CORE_BIN },
         { moduleId: ROUTING_MODULE_ID, program: ROUTING_BIN },
+        // Core isn't ready until the project registry answers it (since December 2026).
+        { moduleId: PROJECTS_MODULE_ID, program: PROJECTS_BIN },
       ],
-      beforeStart(paths) {
-        // Production core refuses to open a store that has no operator verifier
-        // attestation, fresh ones included (verifier_not_attested), and after two
-        // refused boots it comes up read-only without its store. An operator records
-        // the attestation before first boot; prefrontal's own rig harness does it the
-        // same way (prefrontal tests/docker/lib/attest-core-store.ts).
-        const store = join(paths.dataHome, "cortexkit", CORE_MODULE_ID, "store.db");
-        mkdirSync(dirname(store), { recursive: true });
-        const attested = spawnSync(
-          CORE_BIN,
-          ["--attest-identity-verifier", store, "cortexkit-e2e rig", `cortexkit-e2e prefrontal-contract rig ${paths.dataHome}`],
-          { encoding: "utf8", env: process.env, timeout: 30_000 },
-        );
-        if (attested.status !== 0) {
-          throw new Error(`core store attestation failed (${attested.status}): ${attested.stderr} ${attested.error ?? ""}`);
-        }
-      },
     });
     // 30s, matching the other rig suites. Bun's 5s default is not enough: starting a rig
     // execs freshly-copied binaries, and on macOS the first exec of a new inode pays a
     // security-assessment cost of roughly a second per binary (CONSTRAINTS #10657).
-  }, 30_000);
+  }, 90_000);
 
   afterAll(async () => {
     await settleCleanup([

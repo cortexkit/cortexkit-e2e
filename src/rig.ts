@@ -672,7 +672,7 @@ export class Rig {
       // "configured modules are catalog-live when start() resolves".
       await rig.waitForModulesLive(
         moduleSpecs.map((m) => m.moduleId),
-        20_000,
+        60_000,
       );
       if (scopeSelector) await rig.waitForScopeOwner(scopeReadyFile, 20_000);
     } catch (err) {
@@ -733,21 +733,29 @@ export class Rig {
     const client = await SubcClient.connect({ connectionFile: this.connectionFile });
     try {
       const deadline = Date.now() + timeoutMs;
-      const pending = new Set(moduleIds);
+      const pending = new Map(moduleIds.map((id) => [id, "not listed"]));
       while (Date.now() < deadline) {
         if (this.childErrorRef.value) throw this.childErrorRef.value;
         if (this.child.exitCode !== null) {
           throw new Error(`daemon exited (code ${this.child.exitCode}) while waiting for modules to register`);
         }
         const catalog = await client.catalogList();
-        const present = new Set(catalog.map((e) => e.module_id));
-        for (const id of [...pending]) {
-          if (present.has(id)) pending.delete(id);
+        // The daemon lists every installed module, whether or not it runs (since 13 Dec 2026),
+        // so a row alone proves nothing; `state` and `ready` say whether it can be called.
+        // subc-client's CatalogEntry type doesn't name the two members yet.
+        const rows = new Map(
+          (catalog as Array<{ module_id: string; state?: string; ready?: boolean }>).map((e) => [e.module_id, e]),
+        );
+        for (const id of [...pending.keys()]) {
+          const row = rows.get(id);
+          if (row?.state === "running" && row.ready === true) pending.delete(id);
+          else pending.set(id, row ? `state=${row.state} ready=${row.ready}` : "not listed");
         }
         if (pending.size === 0) return;
         await new Promise((r) => setTimeout(r, 100));
       }
-      throw new Error(`modules never registered within ${timeoutMs}ms: [${[...pending].join(", ")}]`);
+      const waiting = [...pending].map(([id, seen]) => `${id} (${seen})`).join(", ");
+      throw new Error(`modules not running and ready within ${timeoutMs}ms: [${waiting}]`);
     } finally {
       client.close();
     }
