@@ -29,16 +29,16 @@
   never edit a sibling checkout to make this repository pass.
 - Pre-approved sibling recipes (run in that sibling, preserve CI's `--locked`):
   `cargo build --locked -p subc-core -p subc-mcp --bins` (subconscious),
-  `-p broca-run -p broca-module-serve --bins` (broca), `-p engram-module --bins` (engram),
+  `-p broca-module-serve --bins` (broca), `-p engram-module --bins` (engram),
   `-p quota-module --bins` (insula), `-p astrocyte-module --bins` (astrocyte),
-  `-p prefrontal-core-module -p prefrontal-routing-module --bins` (prefrontal),
+  `-p prefrontal-core-module --bins` (prefrontal), `-p striatum-module --bins` (striatum),
   `-p thalamus-harness-module --bin ck-thalamus-harness` (thalamus), `-p fed-module --bins` (callosum),
   `-p credentials-module --bins` (claustrum), `-p fusiform-module --bins` (fusiform).
   Release variants: `cargo build --locked --release -p basal-module -p basal-worker --bin
   ck-basal --bin ck-basal-worker`, `cargo build --locked --release -p synapse-module -p
   synapse-worker-llama --bins`, `cargo build --locked --release -p mc-module --bin ck-mc`.
-  Use the workflow's step-scoped Git transport/auth environment for astrocyte/thalamus,
-  never global Git rewrites. Acquire the AFT tool module with `bun scripts/acquire-aft.ts --pin
+  Use the workflow's step-scoped Git transport environment for astrocyte, never global Git
+  rewrites. Acquire the AFT tool module with `bun scripts/acquire-aft.ts --pin
   chaos/aft-release-pin.json --output aft-bin` rather than building an unreviewed binary.
 - Pre-approved Synapse fixtures: set `CKE2E_ARTIFACT_CACHE`, then run
   `bash scripts/provision-synapse-fixtures.sh`; it verifies hashes, including cache hits,

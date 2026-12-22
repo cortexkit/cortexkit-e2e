@@ -44,7 +44,10 @@ profile compiles tests at opt-level 1, which cuts the Rust run from about 11 min
 only on Linux, as root: they switch user IDs, and the listener harness binds fixed paths and ports.
 
 The cross-module suite needs the sibling binaries, either released and installed in
-`~/.local/share/cortexkit/bin` or built in sibling checkouts under `~/Work/Projects/CortexKit/`:
+`~/.local/share/cortexkit/bin` or built from source. Builds are looked up in sibling checkouts
+under `~/Work/Projects/CortexKit/`, the maintainer's layout. If yours are elsewhere, set the
+`*_BIN` variables instead; the "Cross-module E2E suite" step of
+[.github/workflows/e2e.yml](.github/workflows/e2e.yml) lists them:
 
 ```sh
 CKE2E_REQUIRE_BINS=1 bun run test
@@ -54,7 +57,7 @@ CKE2E_BIN_SOURCE=source CKE2E_REQUIRE_BINS=1 bun run test
 `CKE2E_BIN_SOURCE` chooses where a binary comes from when its `*_BIN` variable is unset:
 `published` uses the installed released binary, `source` uses the sibling build, and unset prefers
 the released binary when one is installed. `CKE2E_REQUIRE_BINS=1` turns a missing binary into a failure instead of a
-skip.
+skip; leave it unset when you have only some of the modules.
 
 Platforms: the cross-module suite runs on Linux and macOS. It doesn't run on Windows yet: the
 rig tears down each module through its POSIX process group. Windows needs the equivalent
@@ -80,3 +83,13 @@ listener and transport tests marked as root-only are Linux-only.
 - [docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence.md](docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence.md)
   and its [addenda](docs/chaos-aimock-bootstrap-v2-contract-foundation-evidence-addenda.md): the
   sealed contract-foundation evidence.
+- [SECURITY.md](SECURITY.md): how to report a vulnerability.
+
+Some of these documents name commits of this repository. Its history was rewritten when it became
+public, which gave every commit a new id, and the hashed documents keep the old ones.
+[chaos/commit-aliases.json](chaos/commit-aliases.json) maps each old id that code or a hashed
+document gives in full to the commit that holds the same content now.
+
+## License
+
+[MIT](LICENSE)

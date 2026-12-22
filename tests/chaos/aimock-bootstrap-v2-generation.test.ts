@@ -918,9 +918,9 @@ describe("Bootstrap-v2 closed generated catalog and registries", () => {
 });
 
 // Tests that run the copied generator start it as a separate Bun process one to three
-// times, so their run time follows the runner, not Bun's 5 s default. Measured on Sengi
+// times, so their run time follows the runner, not Bun's 5 s default. Measured on
 // 4 vCPU runners: the three-run "write mode" test took 1.7 s in one job and was killed at
-// 5 s in another (run 37646865418), so one run there took more than 1.7 s. 30 s gives each
+// 5 s in another, so one run there took more than 1.7 s. 30 s gives each
 // run about 10 s, roughly six times the slowest observed, and still fails a hung
 // generator within half a minute.
 const COPIED_GENERATOR_TEST_TIMEOUT_MS = 30_000;

@@ -33,11 +33,9 @@ jobs:
   # repos' CIs (subc-core and Broca's module/serve suites both run on Windows there).
   # A second Windows leg here would re-pay that cost for the harness, not the contract.
   #
-  # Runners are GitHub-hosted (operator's choice, 2026-10-17; Sengi stopped starting jobs on
-  # 10-10). Disk is the known risk: building the twelve siblings needed more than the
-  # 12 GB a 2 vCPU third-party runner had free ("No space left on device", run 37643028316).
-  # The hosted image filled up the same way on its first run (41258792119, at the prefrontal
-  # build), so the job starts by deleting preinstalled toolchains it never uses.
+  # Disk is the known risk on the GitHub-hosted runner: building every sibling filled the image
+  # ("No space left on device"), so the job starts by deleting preinstalled toolchains it never
+  # uses.
   ship-gate:
     name: Cross-module E2E (ubuntu)
     runs-on: ubuntu-24.04
@@ -334,7 +332,7 @@ jobs:
       # Attempting all ten costs a few minutes of runner time on an already-failing run
       # and buys the complete picture in one pass.
       # Line tables only, as for Broca below: a full-debug ck-subc grew past the C03
-      # preflight's 512 MiB binary cap (run 46583228556).
+      # preflight's 512 MiB binary cap.
       - name: Build ck-subc and the MCP gateway
         id: build-subconscious
         continue-on-error: true
@@ -345,7 +343,7 @@ jobs:
 
       # broca-module-serve builds the supervised ck-broca module and broca-session client.
       # Line tables only: a full-debug ck-broca grew past the C03 preflight's 512 MiB binary
-      # cap (run 41300731047). Backtraces keep file and line; nothing here needs a debugger.
+      # cap. Backtraces keep file and line; nothing here needs a debugger.
       - name: Build Broca binaries
         id: build-broca
         continue-on-error: true
@@ -701,8 +699,8 @@ jobs:
           fi
           # This job proves the provisioning script works over a restored cache, whose files
           # it wrote read-only. The script writes sidecars as 0444, but a cache restore can
-          # apply the runner's umask and drop bits (on Sengi they came back as something other
-          # than 0444). So the check is that no write bit is set, which is what read-only means.
+          # apply the runner's umask and drop bits (on one runner they came back as
+          # something other than 0444). So the check is that no write bit is set, which is what read-only means.
           for sidecar in "${sidecars[@]}"; do
             mode="$(stat -c '%a' "$sidecar")"
             if (( 8#$mode & 8#222 )); then
@@ -735,7 +733,7 @@ jobs:
       # "GraphQL: Resource not accessible by integration (repository.defaultBranchRef)"
       # before filing anything. That is not a hypothesis: a two-arm probe ran this job's
       # own gh commands under both permission sets, and the control reproduced that exact
-      # error while the treatment filed the issue (run 32624139345).
+      # error while the treatment filed the issue.
       #
       # Note which command fails. `gh label create` and `gh issue list` both SUCCEED under
       # issues:write alone -- an earlier probe arm proved it -- so the failure only ever
@@ -815,9 +813,8 @@ jobs:
     # RUNS ON PUSH TO MASTER AS WELL AS DISPATCH, because dispatch alone left it with no reachable
     # trigger. This bridge is the only thing that runs the Rust workspace gates, the reachability
     # baseline probe and the foundation Bun inventory; push and schedule both skipped it, this
-    # repository lands work directly on master rather than through pull requests, and manual
-    # dispatch became unavailable when the gh shim stopped classifying `workflow run`. A gate whose
-    # every trigger is closed is not a gate, and the work it covers -- native/chaos-wire and the
+    # repository's maintainer lands work directly on master rather than through pull requests, and
+    # nobody starts a manual run routinely. A gate whose every trigger is closed is not a gate, and the work it covers -- native/chaos-wire and the
     # probes -- is exactly the code with no other CI path.
     #
     # SAFE BECAUSE THE PRIVILEGED HALF SELF-GATES, and that is the load-bearing detail rather than

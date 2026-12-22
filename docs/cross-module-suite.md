@@ -93,7 +93,8 @@ multi-turn script, a distinct marker in each episode's user prompt. Match order 
      exists, else the sibling build;
    - `published`: the installed released binary only;
    - `source`: the sibling build under `~/Work/Projects/CortexKit/<repo>/target/debug` (Synapse
-     uses `target/release`);
+     uses `target/release`). That is the maintainer's folder layout and it can't be configured;
+     with checkouts anywhere else, set the `*_BIN` variables;
    - any other value throws.
 
 The suite copies each resolved binary to a content-addressed snapshot once per build and spawns
@@ -104,7 +105,7 @@ Basal's pair digest covers both files' bytes and permissions, keeping companion 
 Snapshots live under `$TMPDIR/cortexkit-e2e-exec/<sha256>/` when `TMPDIR` is absolute and its
 canonical path is outside `/private/var/folders`, and under `/tmp/cortexkit-e2e-exec/<sha256>/`
 otherwise. Both the written and the canonical path are checked, because `/var` aliases
-`/private/var`. A worker's shell may write its task temp directory but not the user's cache, and
+`/private/var`. A coding agent's sandboxed shell may write its task temp directory but not the user's cache, and
 macOS can stall code signing or delay a first execution under `/var/folders`. Separate test
 processes in one task reuse the same snapshot, so macOS assesses each binary once.
 

@@ -50,6 +50,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
     "e2e/ship-gate/Local C03 chaos conformance": ["c03"],
     "e2e/synapse-fixture-cache-hit/Re-provision restored read-only fixtures": ["fixture-cache"],
     "chaos-foundation/validation/Refuse tracked files under .cortexkit": ["tracked-agent-files"],
+    "chaos-foundation/validation/Scan new commits for secrets": ["secret-scan"],
     "chaos-foundation/validation/Run canonical foundation gate": [
       "foundation-typecheck", "foundation-bun", "cargo-metadata", "cargo-format", "clippy", "chaos-wire", "corpus",
     ],
@@ -77,6 +78,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
     "chaos-foundation/validation/Install secret-free locked dependencies",
     "chaos-foundation/validation/Expose only foundation dependencies",
     "chaos-foundation/validation/Detect platform pin changes",
+    "chaos-foundation/validation/Install reviewed gitleaks 8.30.1",
   ]);
   const uncovered = new Set<string>();
   for (const match of gate.matchAll(/^uncovered (\S+) (\S+) '([^']+)' '[^']+'$/gm)) {
@@ -175,6 +177,9 @@ test("local gate commands stay in parity with every workflow check step", () => 
     printf 'gate-result\\tremote-probe\\tPASS\\t1s\\n'
     exit "\${GATE_TEST_REMOTE_RC:-0}"`);
   stub("scripts/check-cortexkit-layout.sh", 'echo layout-check >> "$GATE_TEST_LOG"');
+  // Present as a stub so the scan runs here whether or not this machine has gitleaks.
+  stub("bin/gitleaks", "exit 97");
+  stub("scripts/scan-secrets.sh", 'echo secret-scan >> "$GATE_TEST_LOG"');
   stub("node_modules/.bin/tsc", 'echo root-tsc >> "$GATE_TEST_LOG"; exit "${GATE_TEST_TSC_RC:-0}"');
   stub(".github/chaos-foundation/node_modules/.bin/tsc", 'echo foundation-tsc >> "$GATE_TEST_LOG"');
   const runGate = (args: string[], hour: string, overrides: Record<string, string> = {}) => {
@@ -199,6 +204,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
   expect(fastFailure.code).toBe(17);
   expect(fastFailure.output).toContain("FAIL typecheck (exit 17)");
   expect(fastFailure.commands).not.toContain("foundation-tsc");
+  expect(fastFailure.commands).toContain("secret-scan");
   const outside = runGate([], "12");
   expect(outside.code).toBe(1);
   expect(outside.commands.some((command) => command.startsWith("ck motor run --platform linux --vcpus"))).toBe(true);
@@ -222,10 +228,9 @@ function privateSourceAccessAllowed(eventName: string, privileged: boolean): boo
 // two different properties and they are easy to collapse into one by accident.
 //
 // The bridge previously ran on workflow_dispatch ONLY. Push skipped it, schedule skipped it, this
-// repository lands directly on master rather than through pull requests, and dispatch itself became
-// unavailable when the gh shim stopped classifying `workflow run` -- so the only CI path to the Rust
-// workspace gates, the reachability probe and the foundation inventory was closed on every side at
-// once. That is invisible from a green run list, because a job that never starts reports nothing.
+// repository's maintainer lands directly on master rather than through pull requests, and nobody
+// dispatches it routinely -- so the only CI path to the Rust workspace gates, the reachability
+// probe and the foundation inventory was closed on every side at once. That is invisible from a green run list, because a job that never starts reports nothing.
 //
 // Widening it is safe only because chaos-foundation.yml's private-source-access job carries its OWN
 // workflow_dispatch check. This test pins both halves: the bridge admits push to master, and the
@@ -357,6 +362,42 @@ test("the foundation job refuses tracked files under the ignored .cortexkit dire
   const unignoredRun = run(unignored);
   expect(unignoredRun.exitCode).toBe(1);
   expect(unignoredRun.stderr.toString()).toContain(".cortexkit/notes.md");
+});
+
+// Scanning too few commits looks the same as finding nothing, so the choice of range is pinned:
+// an unknown base must scan the whole history, never an empty range.
+test("the secret scan covers everything new, and everything when the base is unknown", () => {
+  const root = mkdtempSync(join(tmpdir(), "secret-scan-"));
+  roots.push(root);
+  const run = (...args: string[]): string => {
+    const result = git(root, ...args);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  const commit = (message: string): string => {
+    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message);
+    return run("rev-parse", "HEAD");
+  };
+  run("init", "--quiet", "--initial-branch=main");
+  const first = commit("first");
+  run("checkout", "--quiet", "-b", "side");
+  const side = commit("side");
+  run("checkout", "--quiet", "main");
+  const head = commit("second");
+  mkdirSync(join(root, "bin"));
+  writeFileSync(join(root, "bin/gitleaks"), '#!/bin/bash\nprintf "%s\\n" "$@"\n', { mode: 0o755 });
+  const scan = (base: string): string[] => {
+    const result = Bun.spawnSync(["bash", resolve("scripts/scan-secrets.sh")], {
+      cwd: root, env: { ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, BASE_SHA: base },
+    });
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return result.stdout.toString().trim().split("\n");
+  };
+  expect(scan(first)).toContain(`--log-opts=--full-history ${first}..HEAD`);
+  expect(scan(first)).toContain("--redact");
+  expect(scan(side)).toContain(`--log-opts=--full-history ${first}..HEAD`);
+  expect(scan(head)).toEqual([`secret scan: no commits in ${head}..HEAD, so nothing was scanned`]);
+  for (const unknown of ["", "0".repeat(40), "1".repeat(40)]) expect(scan(unknown)).toContain("--log-opts=--full-history HEAD");
 });
 
 const ledgerShaA = "a".repeat(40);

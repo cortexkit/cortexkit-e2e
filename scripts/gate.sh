@@ -68,6 +68,9 @@ skip_reason() {
       if ! git cat-file -e origin/master^{commit} 2>/dev/null; then return 1; fi
       if ! git diff --quiet origin/master HEAD -- chaos/platform-versions.yaml src/chaos/schema/platform-dependencies.v1.schema.json; then return 1; fi
       echo "platform pins unchanged since origin/master, as in CI; CKE2E_GATE_K3S=1 forces it" ;;
+    gitleaks)
+      if command -v gitleaks >/dev/null 2>&1; then return 1; fi
+      echo "gitleaks is not installed; CI runs this scan in the chaos foundation job" ;;
     cache)
       if [ "${CACHE_HIT:-}" = true ] && [ -d "${CKE2E_ARTIFACT_CACHE:-}/synapse" ]; then return 1; fi
       echo "GitHub's restored Synapse cache is unavailable; set CACHE_HIT=true only for an actual restored cache" ;;
@@ -129,6 +132,9 @@ git merge-base --is-ancestor "$resolved" "$GITHUB_SHA"
 CHECK
 check fast tracked-agent-files always <<'CHECK'
 bash scripts/check-cortexkit-layout.sh
+CHECK
+check fast secret-scan gitleaks <<'CHECK'
+bash scripts/scan-secrets.sh
 CHECK
 check fast typecheck always <<'CHECK'
 node_modules/.bin/tsc --noEmit -p tsconfig.json

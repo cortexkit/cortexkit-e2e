@@ -1,0 +1,48 @@
+# Secret scanning uses gitleaks' own rules. Each exception below names one rule, exact files and
+# the shape of the matched text, so a real secret in the same file is still reported. When a new
+# fixture trips a rule, add its exact path here; don't widen a path or drop a rule.
+title = "cortexkit-e2e"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "SHA-256 digests in the authority corpus, in a field whose name contains 'Token'"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''^fixtures/chaos-wire/aimock-authority\.v3\.normalized\.json$''']
+regexes = ['''^leaseAcquisitionTokenSha256":"[0-9a-f]{64}"$''']
+
+[[allowlists]]
+description = "Public keys of the signing fixtures"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^fixtures/chaos-wire/signed-envelope\.adverse\.json$''',
+  '''^fixtures/chaos-wire/trusted-keyring\.valid\.json$''',
+]
+regexes = ['''^fixture-key-1": "[A-Za-z0-9+/]{43}="$''']
+
+[[allowlists]]
+description = "SHA-256 of the public tokenizer file the Synapse tests download"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = [
+  '''^\.github/workflows/e2e\.yml$''',
+  '''^scripts/provision-synapse-fixtures\.sh$''',
+  '''^tests/chaos/foundation-workflow\.test\.ts$''',
+  '''^tests/synapse-flow\.test\.ts$''',
+]
+regexes = ['''(?i)^tokenizer_sha(256)? ?= ?"[0-9a-f]{64}"$''']
+
+[[allowlists]]
+description = "Throwaway TLS keys for the listener tests"
+targetRules = ["private-key"]
+paths = [
+  '''^native/chaos-wire/tests/fixtures/chaos-bun-listener-tls/expired/tls\.key$''',
+  '''^native/chaos-wire/tests/fixtures/chaos-bun-listener-tls/mismatched/tls\.key$''',
+  '''^native/chaos-wire/tests/fixtures/chaos-bun-listener-tls/valid/tls\.key$''',
+]

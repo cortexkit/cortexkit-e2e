@@ -1,8 +1,9 @@
 # Contributing
 
-This repository lands changes by direct push to `master`. CI runs on every push (section 1,
-"What CI runs"), but it runs after the push, so the canonical runners below are the gates: a
-change is ready to push when its checks pass locally or on the Linux build server.
+Open a pull request against `master`; CI runs on it (section 1, "What CI runs"). The maintainer
+lands changes by direct push to `master`, where CI runs only after the push, so the checks below
+are the gate for both: a change is ready when the ones that cover it pass. Report a vulnerability
+privately instead, as [SECURITY.md](SECURITY.md) describes.
 
 ## 1. Gates
 
@@ -29,8 +30,12 @@ the feature-gated transport security tests as part of the foundation gate:
 cargo test --locked -p chaos-wire --features aimock-v3-transport-test-helper --test aimock_v3_transport
 ```
 
-A worker agent working on one task runs less than this; see section 2.4. The full set above runs
+A coding agent working on one task runs less than this; see section 2.4. The full set above runs
 once per batch of merged work.
+
+`bun run gate --phase-1` runs the quick checks of both workflows in one command. Without
+`--phase-1` it is the maintainer's full gate: it sends the Rust half to a private build service,
+so it doesn't work elsewhere. Run the commands above instead.
 
 ### What CI runs
 
@@ -39,7 +44,8 @@ and on every push to `master` through the `chaos-foundation` job of `e2e.yml`). 
 and installs only the isolated dependency set in `.github/chaos-foundation/`.
 
 ```sh
-git ls-files -ci --exclude-standard -- .cortexkit        # must print nothing
+bash scripts/check-cortexkit-layout.sh
+bash scripts/scan-secrets.sh        # needs gitleaks; the exceptions are in .gitleaks.toml
 .github/chaos-foundation/node_modules/.bin/tsc --noEmit -p tsconfig.chaos-foundation.json
 bun run test:chaos:foundation
 bun run chaos:verify-bootstrap-v2-invariants
@@ -53,8 +59,8 @@ cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test
 ```
 
 The 51 ignored root-only listener tests need the compiled Bun listener and privileged fixed
-paths. Run the following **on the Linux build server** (`runon: "linux,4c"`), from the checkout,
-when explicitly scheduling that gate; ordinary filtered worker checks do not run it:
+paths. CI runs them. To run them yourself, use a disposable Linux machine, because the commands
+write to `/etc`, `/run` and `/usr/local/bin` as root:
 
 ```sh
 umask 077
@@ -148,7 +154,7 @@ the commit message or the delivery report.
 
 Workers do not write break proofs (scripts or catalogue rows that deliberately break a guard to
 show a test turns red), and do not run full suites or repeat a passing run to prove it is stable.
-The agent that merges a batch of worker changes runs the full checks in section 1 once per batch.
+The maintainer's agent that merges a batch of worker changes runs the full checks in section 1 once per batch.
 
 ### 2.5 One Bun test file per process
 
@@ -175,8 +181,9 @@ removed the same way, by `stripAmbientGitConfig` in `src/ambient-git-config.ts`.
 
 `.cortexkit/` is git-ignored. It holds agent state and the internal documents (designs,
 investigations, audits, research and ledgers) under `.cortexkit/internal-docs/`, which are backed
-up outside git. Never force-add a file there. The chaos foundation job fails when
-`git ls-files -ci --exclude-standard -- .cortexkit` prints anything. A tracked file may say that
+up outside git, so a fresh clone doesn't have them. Never force-add a file there. The chaos foundation
+job fails when `scripts/check-cortexkit-layout.sh` finds a tracked file there outside its short
+list of allowed ones. A tracked file may say that
 reasoning lives in an internal document, by its `.cortexkit/internal-docs/` path, but `docs/` links
 only to files a fresh clone has.
 

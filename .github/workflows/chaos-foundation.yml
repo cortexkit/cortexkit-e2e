@@ -36,7 +36,7 @@ jobs:
     env:
       CKE2E_CHAOS_FOUNDATION_LINUX: required
     steps:
-      # The hosted image ran out of disk on this job's first run (41258792119). It ships about
+      # The hosted image ran out of disk on this job's first run. It ships about
       # 30 GB of SDKs (.NET, Android, Haskell, CodeQL, Swift) that no step here uses, and the
       # Rust and Docker builds need the space. Free space is printed before and after.
       - name: Free runner disk
@@ -57,6 +57,25 @@ jobs:
       # in CI would notice, so any tracked path outside the fleet's allowed set fails the job.
       - name: Refuse tracked files under .cortexkit
         run: bash scripts/check-cortexkit-layout.sh
+
+      # The release archive is checked against its reviewed SHA-256 before anything in it runs.
+      - name: Install reviewed gitleaks 8.30.1
+        run: |
+          set -euo pipefail
+          archive="$RUNNER_TEMP/gitleaks.tar.gz"
+          curl --fail --silent --show-error --location --proto '=https' --retry 3 \
+            --connect-timeout 15 --max-time 120 --output "$archive" \
+            https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+          echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $archive" | sha256sum --check --strict -
+          mkdir -p "$RUNNER_TEMP/gitleaks"
+          tar -xzf "$archive" -C "$RUNNER_TEMP/gitleaks" gitleaks
+          echo "$RUNNER_TEMP/gitleaks" >> "$GITHUB_PATH"
+
+      # The base is empty on a manual run and all zeros for a new ref; both scan the whole history.
+      - name: Scan new commits for secrets
+        env:
+          BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: bash scripts/scan-secrets.sh
 
       - name: Set up reviewed Bun 1.3.14
         uses: ./.github/actions/setup-reviewed-bun
