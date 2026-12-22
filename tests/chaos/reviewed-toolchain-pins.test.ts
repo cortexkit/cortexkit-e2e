@@ -58,6 +58,6 @@ test("both workflows use only the local reviewed Bun installer", () => {
   const e2eSteps = workflowSteps(".github/workflows/e2e.yml");
   const foundationSteps = workflowSteps(".github/workflows/chaos-foundation.yml");
   expect(e2eSteps.filter((step) => String(step.uses).includes("setup-reviewed-bun")).map((step) => step.uses)).toEqual(["./cortexkit-e2e/.github/actions/setup-reviewed-bun"]);
-  expect(foundationSteps.filter((step) => String(step.uses).includes("setup-reviewed-bun")).map((step) => step.uses)).toEqual(["./.github/actions/setup-reviewed-bun", "./cortexkit-e2e/.github/actions/setup-reviewed-bun"]);
+  expect(foundationSteps.filter((step) => String(step.uses).includes("setup-reviewed-bun")).map((step) => step.uses)).toEqual(["./.github/actions/setup-reviewed-bun"]);
   expect([...e2eSteps, ...foundationSteps].some((step) => String(step.uses).includes("setup-bun"))).toBe(false);
 });
