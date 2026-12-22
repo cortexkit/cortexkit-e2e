@@ -514,11 +514,11 @@ export class Rig {
     const cacheHome = join(dir, "cache");
     const home = join(dir, "home");
     const configPath = join(configHome, "cortexkit", "subc.jsonc");
-    mkdirSync(join(configHome, "cortexkit"), { recursive: true });
-    mkdirSync(runtimeDir, { recursive: true });
-    mkdirSync(dataHome, { recursive: true });
-    mkdirSync(cacheHome, { recursive: true });
-    mkdirSync(home, { recursive: true });
+    // Private whatever the umask is: the daemon refuses to publish its connection file below a
+    // folder that another user could write to, and Ubuntu's default umask leaves the group's bit.
+    for (const path of [join(configHome, "cortexkit"), runtimeDir, dataHome, cacheHome, home]) {
+      mkdirSync(path, { recursive: true, mode: 0o700 });
+    }
     // Record the owner before any process exists, so no daemon is ever unaccounted for.
     const ownerPath = join(dir, OWNER_FILE);
     const ownerRecord: RigOwnerRecord = { version: 1, owner: currentIdentity(process.pid) };

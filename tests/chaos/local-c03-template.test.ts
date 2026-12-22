@@ -84,7 +84,7 @@ function writeObservedPreflight(specimenRoot: string, binaryPath: string): Recor
   });
 }
 
-test("local C03 template validates its ordering references and honest unknown-health contract", () => {
+test("local C03 template validates its ordering references and healthy-supervisor contract", () => {
   const spec = template();
   const assertionIds = new Set(spec.assertions.map((assertion) => assertion.id));
   for (const ordering of spec.orderings ?? []) {
@@ -132,7 +132,7 @@ test("local C03 template validates its ordering references and honest unknown-he
     .flatMap((assertion) => assertion.predicate.all)
     .filter((clause) => clause.path === "health.status");
   expect(supervisorHealthClauses).toHaveLength(2);
-  expect(supervisorHealthClauses.every((clause) => clause.op === "eq" && clause.value === "unknown")).toBe(true);
+  expect(supervisorHealthClauses.every((clause) => clause.op === "eq" && clause.value === "ok")).toBe(true);
 
   const root = mkdtempSync(join(tmpdir(), "cke2e-local-c03-template-"));
   try {

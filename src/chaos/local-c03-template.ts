@@ -352,7 +352,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("phase", "baseline"),
       eq("module.state", "running"),
       eq("module.live", true),
-      eq("health.status", "unknown"),
+      eq("health.status", "ok"),
     ], { checkerId: "HH", reusable: true }),
     assertion("supervisor-post-class", "supervisor", [eq("kind", "SupervisorSnapshot"), eq("phase", "post-heal")], {
       exact: undefined,
@@ -365,7 +365,7 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("phase", "post-heal"),
       eq("module.state", "running"),
       eq("module.live", true),
-      eq("health.status", "unknown"),
+      eq("health.status", "ok"),
     ], { checkerId: "HH", reusable: true }),
     assertion("supervisor-baseline-errors", "supervisor", [eq("kind", "SupervisorProbeError"), eq("phase", "baseline")], {
       exact: undefined,

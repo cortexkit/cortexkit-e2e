@@ -740,7 +740,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
         rig.connectionFile,
         runner.moduleId,
         "baseline",
-        "unknown",
+        "ok",
         10_000,
       );
       evidence.transition("PreflightPassed");
@@ -864,7 +864,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
         rig.connectionFile,
         runner.moduleId,
         "post-heal",
-        "unknown",
+        "ok",
         15_000,
       );
       const supervisorPostRecord = supervisorJournal.records().at(-1);
