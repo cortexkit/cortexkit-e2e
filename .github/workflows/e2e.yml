@@ -61,13 +61,24 @@ jobs:
 
       # Full history is required so git show can read reviewed schema bytes at pinned historical
       # commits. Fail before sibling builds when the checkout is shallow or missing that history.
+      # The pinned id is campaignBaseCommit in docs/chaos-aimock-bootstrap-v2-normative/
+      # normative-index.v1.json, a file that must not change. History may have been rewritten since,
+      # so the id to read comes from chaos/commit-aliases.json. scripts/commit-aliases.ts does the
+      # same lookup, but this step runs before Bun is set up, so it uses the runner image's jq.
       - name: Verify full history for F0 source pins
         working-directory: cortexkit-e2e
         run: |
           set -euo pipefail
           test "$(git rev-parse --is-shallow-repository)" = "false"
-          git show 3cd333305918da3cffb5def7e10ea9756b589f72:src/chaos/schema/active-campaign-marker.v1.schema.json >/dev/null
-          git merge-base --is-ancestor 3cd333305918da3cffb5def7e10ea9756b589f72 "$GITHUB_SHA"
+          original=3cd333305918da3cffb5def7e10ea9756b589f72
+          resolved="$(jq -r --arg id "$original" '.[$id] // empty' chaos/commit-aliases.json)"
+          if ! [[ "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "commit $original has no full commit id in chaos/commit-aliases.json" >&2
+            exit 1
+          fi
+          if [ "$resolved" != "$original" ]; then echo "reading commit $original from $resolved"; fi
+          git show "$resolved:src/chaos/schema/active-campaign-marker.v1.schema.json" >/dev/null
+          git merge-base --is-ancestor "$resolved" "$GITHUB_SHA"
 
       # Exists before dependency/build steps so an early gate failure still uploads a concrete
       # campaign record instead of silently producing no chaos artifact.

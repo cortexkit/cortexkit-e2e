@@ -53,6 +53,7 @@
     "tests/chaos/aft-release-acquisition.test.ts",
     "tests/chaos/aimock.test.ts",
     "tests/chaos/checkout-provenance.test.ts",
+    "tests/chaos/commit-aliases.test.ts",
     "tests/chaos/durable.test.ts",
     "tests/chaos/evidence.test.ts",
     "tests/chaos/foundation-workflow.test.ts",

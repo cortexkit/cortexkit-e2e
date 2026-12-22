@@ -3,11 +3,14 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, 
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
 import { spawnSync } from "node:child_process";
+import { resolveCommit } from "./commit-aliases.js";
 
 // Use the same pinned Rust parser as the bootstrap contract verifier's offline
 // syn visitor, adding field visibility and physical source ranges to its inventory.
 const manifest = `[package]\nname = "authority-split-syn"\nversion = "0.0.0"\nedition = "2021"\n[workspace]\n[dependencies]\nsyn = { version = "=2.0.118", features = ["full", "visit"] }\nquote = "1"\nproc-macro2 = { version = "1", features = ["span-locations"] }\n`;
 const root = resolve(import.meta.dir, "..");
+// The last commit before the authority module was split into files; the split is compared with it.
+export const DEFAULT_BASE = "f2fea4ac071982da8324f0f24faeacc810c2164c";
 const authority = "native/chaos-wire/src/aimock_v3_authority.rs";
 const directory = authority.slice(0, -3);
 const seals: Readonly<Record<string, string>> = {
@@ -3213,14 +3216,17 @@ function e0451(scratch: string, paths: string[]): string[] {
   });
 }
 export function main(): void {
-  const base = process.argv.find((arg) => arg.startsWith("--base="))?.slice(7) ?? "f2fea4a";
+  // The default base is pinned, so it goes through the alias table. A --base the caller typed
+  // names a commit in the current history and is used as given.
+  const requested = process.argv.find((arg) => arg.startsWith("--base="))?.slice(7);
+  const base = requested === undefined ? resolveCommit(DEFAULT_BASE) : { resolved: requested, label: requested };
   const scratch = mkdtempSync(join(tmpdir(), "authority-split-verify-"));
   try {
     const baseRoot = join(scratch, "base"), current = join(scratch, "current");
     mkdirSync(baseRoot); mkdirSync(current);
-    const basePaths = run("git", ["ls-tree", "-r", "--name-only", base, "--", authority, `${directory}/`]).trim().split("\n").filter((path) => path.endsWith(".rs"));
-    if (!basePaths.includes(authority)) throw new Error(`base authority missing at ${base}`);
-    for (const path of basePaths) { mkdirSync(dirname(join(baseRoot, path)), { recursive: true }); writeFileSync(join(baseRoot, path), run("git", ["show", `${base}:${path}`])); }
+    const basePaths = run("git", ["ls-tree", "-r", "--name-only", base.resolved, "--", authority, `${directory}/`]).trim().split("\n").filter((path) => path.endsWith(".rs"));
+    if (!basePaths.includes(authority)) throw new Error(`base authority missing at ${base.label}`);
+    for (const path of basePaths) { mkdirSync(dirname(join(baseRoot, path)), { recursive: true }); writeFileSync(join(baseRoot, path), run("git", ["show", `${base.resolved}:${path}`])); }
     const paths = [join(root, authority), ...filesUnder(join(root, directory))];
     const before = inventories(basePaths.map((path) => join(baseRoot, path)), baseRoot, "before"), after = inventories(paths, root);
     if (!before.rows.some((row) => row.key === "verified_bootstrap_epoch::VerifiedBootstrapEpoch") || !after.rows.some((row) => row.key === "verified_bootstrap_epoch::VerifiedBootstrapEpoch")) throw new Error("positive control: epoch declaration missing from AST inventory");

@@ -117,8 +117,15 @@ checks() {
 check fast history always <<'CHECK'
 set -euo pipefail
 test "$(git rev-parse --is-shallow-repository)" = "false"
-git show 3cd333305918da3cffb5def7e10ea9756b589f72:src/chaos/schema/active-campaign-marker.v1.schema.json >/dev/null
-git merge-base --is-ancestor 3cd333305918da3cffb5def7e10ea9756b589f72 "$GITHUB_SHA"
+original=3cd333305918da3cffb5def7e10ea9756b589f72
+resolved="$(jq -r --arg id "$original" '.[$id] // empty' chaos/commit-aliases.json)"
+if ! [[ "$resolved" =~ ^[0-9a-f]{40}$ ]]; then
+  echo "commit $original has no full commit id in chaos/commit-aliases.json" >&2
+  exit 1
+fi
+if [ "$resolved" != "$original" ]; then echo "reading commit $original from $resolved"; fi
+git show "$resolved:src/chaos/schema/active-campaign-marker.v1.schema.json" >/dev/null
+git merge-base --is-ancestor "$resolved" "$GITHUB_SHA"
 CHECK
 check fast tracked-agent-files always <<'CHECK'
 bash scripts/check-cortexkit-layout.sh

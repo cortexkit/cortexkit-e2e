@@ -147,6 +147,9 @@ test("local gate commands stay in parity with every workflow check step", () => 
     mkdirSync(join(root, directory), { recursive: true });
   }
   writeFileSync(join(root, "scripts/gate.sh"), gate);
+  // The history check looks its pinned commit up here before it calls the inert git below.
+  mkdirSync(join(root, "chaos"));
+  writeFileSync(join(root, "chaos/commit-aliases.json"), readFileSync("chaos/commit-aliases.json"));
   const stub = (path: string, body: string) => writeFileSync(join(root, path), `#!/bin/bash\nset -eu\n${body}\n`, { mode: 0o755 });
   stub("bin/git", `case "$*" in
     'rev-parse --is-shallow-repository') echo false ;;
@@ -678,6 +681,51 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   expect(foundationConcurrency.group).not.toBe(e2eConcurrency.group);
 });
 
+// The step reads the pinned commit through chaos/commit-aliases.json with jq, apart from the
+// resolver the scripts use, so its refusals are exercised here.
+test("the history step reads the pinned commit through the alias table and refuses a bad entry", () => {
+  const shipGate = record(record(workflow(".github/workflows/e2e.yml").jobs, "E2E jobs")["ship-gate"], "ship gate");
+  const step = (shipGate.steps as Array<Record<string, unknown>>).find((item) => item.name === "Verify full history for F0 source pins");
+  const original = "3cd333305918da3cffb5def7e10ea9756b589f72";
+  const root = mkdtempSync(join(tmpdir(), "history-step-"));
+  roots.push(root);
+  const run = (...args: string[]): string => {
+    const result = git(root, ...args);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return result.stdout.toString().trim();
+  };
+  const commit = (message: string): string => {
+    run("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "--allow-empty", "-m", message);
+    return run("rev-parse", "HEAD");
+  };
+  run("init", "--quiet", "--initial-branch=main");
+  mkdirSync(join(root, "src/chaos/schema"), { recursive: true });
+  mkdirSync(join(root, "chaos"));
+  writeFileSync(join(root, "src/chaos/schema/active-campaign-marker.v1.schema.json"), "{}\n");
+  run("add", "src");
+  const pinned = commit("pinned");
+  run("checkout", "--quiet", "-b", "side");
+  const side = commit("side");
+  run("checkout", "--quiet", "main");
+  const head = commit("head");
+  const runStep = (aliases: Record<string, string>) => {
+    writeFileSync(join(root, "chaos/commit-aliases.json"), JSON.stringify(aliases));
+    const result = Bun.spawnSync(["bash", "-e", "-c", String(step?.run)], { cwd: root, env: { ...process.env, GITHUB_SHA: head } });
+    return { code: result.exitCode, stdout: result.stdout.toString(), stderr: result.stderr.toString() };
+  };
+  const moved = runStep({ [original]: pinned });
+  expect(moved.code, moved.stderr).toBe(0);
+  expect(moved.stdout).toContain(`reading commit ${original} from ${pinned}`);
+  const refusal = `commit ${original} has no full commit id in chaos/commit-aliases.json`;
+  const badTables: Array<Record<string, string>> = [{}, { [original]: "main" }];
+  for (const aliases of badTables) {
+    const refused = runStep(aliases);
+    expect(refused.code).toBe(1);
+    expect(refused.stderr).toContain(refusal);
+  }
+  expect(runStep({ [original]: side }).code, "a commit outside this history").not.toBe(0);
+});
+
 test("floats every E2E sibling checkout to its default branch and runs nightly", () => {
   const e2e = workflow(".github/workflows/e2e.yml");
   const shipGate = record(record(e2e.jobs, "E2E jobs")["ship-gate"], "ship gate");
@@ -693,10 +741,9 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const historyRun = String(historyStep.run);
   expect(historyRun).toContain("set -euo pipefail");
   expect(historyRun).toContain('test "$(git rev-parse --is-shallow-repository)" = "false"');
-  expect(historyRun).toContain(
-    "git show 3cd333305918da3cffb5def7e10ea9756b589f72:src/chaos/schema/active-campaign-marker.v1.schema.json >/dev/null",
-  );
-  expect(historyRun).toContain('git merge-base --is-ancestor 3cd333305918da3cffb5def7e10ea9756b589f72 "$GITHUB_SHA"');
+  expect(historyRun).toContain("original=3cd333305918da3cffb5def7e10ea9756b589f72\n");
+  expect(historyRun).toContain('git show "$resolved:src/chaos/schema/active-campaign-marker.v1.schema.json" >/dev/null');
+  expect(historyRun).toContain('git merge-base --is-ancestor "$resolved" "$GITHUB_SHA"');
   const prepareIndex = steps.findIndex((step) => step.name === "Prepare chaos specimen");
   expect(historyStepIndex).toBeLessThan(prepareIndex);
   for (const [jobId, jobVal] of Object.entries(record(e2e.jobs, "E2E jobs"))) {
@@ -1107,8 +1154,8 @@ test("canonical foundation gate has the exact secret-free inventory and required
   // runner's guard is DELETED, which the other three cannot see because they would all still
   // pass over an unguarded runner. Deriving any of them from another would remove exactly the
   // independence that makes a drifting count fail somewhere.
-  expect(foundationTestInventory).toHaveLength(36);
-  expect(new Set(foundationTestInventory).size).toBe(36);
+  expect(foundationTestInventory).toHaveLength(37);
+  expect(new Set(foundationTestInventory).size).toBe(37);
 
   // The counts above prove the list has not shrunk; they cannot prove it is complete,
   // because the denominator comes from the list itself. Completeness is a claim about the
@@ -1131,7 +1178,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
   expect(foundationTestInventory[3]).toBe(f2SchemaTest);
   expect(foundationTestInventory[4]).toBe(frameMaterializerTest);
   const priorFoundationInventory = foundationTestInventory.filter((file) => file !== f0NormativeTest && file !== f1GenerationTest && file !== f2SchemaTest && file !== frameMaterializerTest);
-  expect(priorFoundationInventory).toHaveLength(32);
+  expect(priorFoundationInventory).toHaveLength(33);
   const priorFoundationSet = new Set<string>(priorFoundationInventory);
   expect([...new Set(foundationTestInventory)].filter((file) => !priorFoundationSet.has(file))).toEqual([f0NormativeTest, f1GenerationTest, f2SchemaTest, frameMaterializerTest]);
   for (const file of foundationTestInventory) {
@@ -1160,7 +1207,7 @@ test("canonical foundation gate has the exact secret-free inventory and required
 
   const runnerSource = readFileSync("scripts/run-chaos-foundation-bun-tests.ts", "utf8");
   expect(runnerSource).toContain('import { foundationExcludedTests, foundationTestInventory } from "./chaos-foundation-test-inventory.js"');
-  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 36;");
+  expect(runnerSource).toContain("const FOUNDATION_TEST_COUNT = 37;");
   expect(runnerSource).toContain("validateInventoryCoversDirectory();");
   expect(runnerSource).toContain('import { runBunTestFilesInSeparateProcesses } from "./run-bun-test-files.js"');
   expect(runnerSource).toContain('runBunTestFilesInSeparateProcesses(foundationTestInventory, "Foundation Bun test")');

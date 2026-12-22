@@ -4,6 +4,8 @@ import { readFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
+import { resolveCommit } from "./commit-aliases.js";
+
 type JsonPrimitive = null | boolean | number | string;
 type JsonValue = JsonPrimitive | JsonValue[] | { readonly [key: string]: JsonValue };
 
@@ -29,7 +31,7 @@ type Replacement = {
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder("utf-8", { fatal: true });
-const BASE = "3290a309a20a47e82a02a13ffc37653cd9523c02";
+const BASE = resolveCommit("3290a309a20a47e82a02a13ffc37653cd9523c02");
 const OLD_MODE = ["ExternalCanonical", "Profile"].join("");
 const NEW_MODE = "OpaqueExternalBytes";
 
@@ -114,9 +116,9 @@ function decodeUtf8(bytes: Uint8Array, label: string): string {
 
 function gitShow(path: string): Uint8Array {
   try {
-    return new Uint8Array(execFileSync("git", ["show", `${BASE}:${path}`], { cwd: ROOT, maxBuffer: 4 * 1024 * 1024 }));
+    return new Uint8Array(execFileSync("git", ["show", `${BASE.resolved}:${path}`], { cwd: ROOT, maxBuffer: 4 * 1024 * 1024 }));
   } catch (error) {
-    fail(`cannot read ${path} from ${BASE}: ${(error as Error).message}`);
+    fail(`cannot read ${path} from ${BASE.label}: ${(error as Error).message}`);
   }
 }
 
@@ -126,7 +128,7 @@ async function artifact(path: string): Promise<Artifact> {
     path,
     oldBytes,
     newBytes,
-    oldText: decodeUtf8(oldBytes, `${path} at ${BASE}`),
+    oldText: decodeUtf8(oldBytes, `${path} at ${BASE.label}`),
     newText: decodeUtf8(newBytes, path),
     oldSha256: sha256(oldBytes),
     newSha256: sha256(newBytes),
@@ -172,9 +174,9 @@ function manifestInputSetSha256(manifestText: string, label: string): string {
 
 function checkBaseIsAnAncestor(): void {
   try {
-    execFileSync("git", ["merge-base", "--is-ancestor", BASE, "HEAD"], { cwd: ROOT, stdio: "ignore" });
+    execFileSync("git", ["merge-base", "--is-ancestor", BASE.resolved, "HEAD"], { cwd: ROOT, stdio: "ignore" });
   } catch {
-    fail(`${BASE} is not an ancestor of HEAD`);
+    fail(`${BASE.label} is not an ancestor of HEAD`);
   }
 }
 

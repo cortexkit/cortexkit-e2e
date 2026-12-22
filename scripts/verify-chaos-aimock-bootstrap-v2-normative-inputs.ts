@@ -6,6 +6,8 @@ import Ajv, { type AnySchema } from "ajv";
 import { isAlias, isMap, isNode, isScalar, isSeq, parseDocument } from "yaml";
 import type { Node, Pair } from "yaml";
 
+import { commitAliases, resolveCommit, type CommitAliases, type ResolvedCommit } from "./commit-aliases.js";
+
 type JsonPrimitive = null | boolean | number | string;
 type JsonValue = JsonPrimitive | JsonValue[] | { [key: string]: JsonValue };
 type JsonObject = { [key: string]: JsonValue };
@@ -653,18 +655,19 @@ async function readJson(relativePath: string): Promise<{ readonly bytes: Uint8Ar
  * what makes a missing path fail loudly instead of returning empty output that
  * a caller would hash as if it were content.
  */
-async function gitShow(relativePath: string, revision: string): Promise<Uint8Array> {
-  const process = Bun.spawn(["git", "show", `${revision}:${relativePath}`], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
+async function gitShow(relativePath: string, commit: ResolvedCommit): Promise<Uint8Array> {
+  const process = Bun.spawn(["git", "show", `${commit.resolved}:${relativePath}`], { cwd: ROOT, stdout: "pipe", stderr: "pipe" });
   const [status, stdout, stderr] = await Promise.all([process.exited, new Response(process.stdout).arrayBuffer(), new Response(process.stderr).text()]);
-  assert(status === 0, `git show ${revision}:${relativePath} failed: ${stderr.trim()}`);
+  assert(status === 0, `git show of ${relativePath} at ${commit.label} failed: ${stderr.trim()}`);
   return new Uint8Array(stdout);
 }
 
-async function verifyGitPin(revision: string, relativePath: string): Promise<Uint8Array> {
-  const process = Bun.spawn(["git", "cat-file", "-e", `${revision}^{commit}`], { cwd: ROOT, stdout: "ignore", stderr: "pipe" });
+async function verifyGitPin(revision: string, relativePath: string, aliases: CommitAliases = commitAliases): Promise<Uint8Array> {
+  const commit = resolveCommit(revision, aliases);
+  const process = Bun.spawn(["git", "cat-file", "-e", `${commit.resolved}^{commit}`], { cwd: ROOT, stdout: "ignore", stderr: "pipe" });
   const [status, stderr] = await Promise.all([process.exited, new Response(process.stderr).text()]);
-  assert(status === 0, `required commit ${revision} is unavailable: ${stderr.trim()}`);
-  return gitShow(relativePath, revision);
+  assert(status === 0, `required commit ${commit.label} is unavailable: ${stderr.trim()}`);
+  return gitShow(relativePath, commit);
 }
 
 export function verifyIndexShape(index: JsonObject): void {
@@ -1889,7 +1892,7 @@ export function verifySuppliedAppendixRawHashes(appendixBytes: ReadonlyMap<strin
   }
 }
 
-export async function verifyImmutableInputs(): Promise<NormativeInputs> {
+export async function verifyImmutableInputs(aliases: CommitAliases = commitAliases): Promise<NormativeInputs> {
   const indexPath = "docs/chaos-aimock-bootstrap-v2-normative/normative-index.v1.json";
   const indexData = await readJson(indexPath);
   assert(sha256(indexData.bytes) === NORMATIVE_INDEX_SHA256, "normative-index raw SHA-256 mismatch");
@@ -1931,13 +1934,15 @@ export async function verifyImmutableInputs(): Promise<NormativeInputs> {
 
   const bindingRows = array(bindings.rows, "existing binding rows");
   assert(bindingRows.length === 18, "existing binding count mismatch");
+  const campaignBase = resolveCommit(CAMPAIGN_BASE, aliases);
   for (const [index, value] of bindingRows.entries()) {
     const row = object(value, `existing binding ${index}`);
     exactKeys(row, ["bindingId", "schemaId", "repositoryPath", "rawFileSha256", "classification", "allowedV2FrameKinds", "encoding", "capId", "encodedInnerRoutes", "designCitation"], "existing binding row");
     const path = string(row.repositoryPath, "existing binding repositoryPath");
     const bytes = await readFile(join(ROOT, path));
     assert(sha256(bytes) === row.rawFileSha256, `existing binding hash mismatch: ${path}`);
-    const baseline = await gitShow(path, CAMPAIGN_BASE);
+    const baseline = await gitShow(path, campaignBase);
+    assert(sha256(baseline) === row.rawFileSha256, `existing v1 binding at ${campaignBase.label} does not match its pinned SHA-256: ${path}`);
     assert(bytesEqual(bytes, baseline), `existing v1 binding changed: ${path}`);
   }
 
