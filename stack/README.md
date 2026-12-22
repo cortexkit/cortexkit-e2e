@@ -18,6 +18,13 @@ This one takes the configuration from Setup, so it can't drift from a real insta
 5. All of this again after a restart of the service, which is what a reboot does, and after the
    message bus is killed.
 
+6. With `--account`: the computer signs in to a CortexKit account with a passkey, through a real
+   browser and the real account service.
+7. With `--test-daemon`: a customer's first day. A project is added, a first Fonso is hired; it
+   reads a file and answers, asks for a lookup, gives a job to a worker that commits, and posts in a
+   room. The Spending Tracker must price all of it. The AI provider is a stand-in with prepared
+   answers (`stand-in.ts`), so no real model runs. `stack-chat.json` holds what it was asked.
+
 ## Running it
 
 Use a throwaway Linux computer with systemd and `sudo` without a password. The test creates a user
@@ -38,6 +45,18 @@ To check a new build of one module before it goes onto a computer, name it:
 ```sh
 bun stack/run.ts --packages <folder> --ck <ck> --with ck-broca=/path/to/new/ck-broca
 ```
+
+For the first day, build the daemon's test version and name it. It is the installed daemon plus two
+things a test needs: it presents this suite as the Alfonso app, and it answers "Verify it's you"
+from a list.
+
+```sh
+cargo build -p subc-core --features test-support --bin ck-subc-under-test
+bun stack/run.ts --packages <folder> --ck <ck> --test-daemon <ck-subc-under-test>
+```
+
+Signing in needs an account that only tests use, Google Chrome, and the passkey as JSON on standard
+input (`rpId`, `credentialId`, `privateKey`, `userHandle`).
 
 ## Limits
 

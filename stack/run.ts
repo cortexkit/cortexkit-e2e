@@ -4,6 +4,8 @@
  * that they all become ready, understand each other, and come back after a restart.
  *
  *   bun stack/run.ts --packages <folder> --ck <test-support ck> [--with ck-broca=/path/to/build]...
+ *     [--account <id> --chrome <program>]    also sign in; the account's passkey as JSON on stdin (sign-in.ts)
+ *     [--test-daemon <ck-subc-under-test>]   also hire a Fonso and give it work (chat.ts)
  *
  * It creates a Linux user called `cktest` and deletes that user at the start of each run, so run
  * it on a throwaway computer: systemd, sudo without a password, and nothing else named cktest.
@@ -12,10 +14,13 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
+import type { Passkey } from "./browser.js";
+import { firstChat } from "./chat.js";
 import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
+import { must, shell, USER } from "./computer.js";
 import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
+import { signIn } from "./sign-in.js";
 
-const USER = "cktest";
 const PORT = 8765;
 const READY_WAIT_MS = 300_000;
 // How long nothing may complain once everything is ready. Retries that began during the start
@@ -25,22 +30,6 @@ const QUIET_MS = 60_000;
 
 /** Parts Setup may leave out on a computer without the hardware for them. */
 const MAY_BE_UNSUPPORTED = ["synapse"];
-
-interface Result { exitCode: number; output: string }
-
-function shell(command: string, user?: string): Result {
-  const env = 'export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus; cd ~;';
-  const args = user ? ["sudo", "-n", "-u", user, "-H", "bash", "-c", `${env} ${command}`] : ["bash", "-c", command];
-  // From /: sudo refuses to start in a folder the other user can't read.
-  const result = Bun.spawnSync(args, { cwd: "/", env: process.env, stdout: "pipe", stderr: "pipe" });
-  return { exitCode: result.exitCode, output: result.stdout.toString() + result.stderr.toString() };
-}
-
-function must(command: string, user?: string): string {
-  const result = shell(command, user);
-  if (result.exitCode !== 0) throw new Error(`exit ${result.exitCode}: ${command}\n${result.output.slice(-3000)}`);
-  return result.output;
-}
 
 const failures: string[] = [];
 function check(what: string, ok: boolean, detail = ""): void {
@@ -55,7 +44,10 @@ function freshUser(ck: string): void {
   }
   must(`sudo useradd -m -s /bin/bash ${USER} && sudo loginctl enable-linger ${USER}`);
   must(`for i in $(seq 1 30); do sudo test -S /run/user/$(id -u ${USER})/bus && exit 0; sleep 1; done; exit 1`);
-  must(`sudo install -o ${USER} -m 755 ${ck} /home/${USER}/ck`);
+  // Where the public installer puts `ck` before it starts Setup, with its folder permissions;
+  // other programs look for it there.
+  must(`install -m 644 ${ck} /tmp/ck-stack-ck`);
+  must(`umask 077 && mkdir -p ~/.local/share/cortexkit && mkdir -m 755 ~/.local/share/cortexkit/cmd && install -m 755 /tmp/ck-stack-ck ~/.local/share/cortexkit/cmd/ck && ln -s ~/.local/share/cortexkit/cmd/ck ~/ck`, USER);
 }
 
 interface ModuleState { name: string; state: string; health: string }
@@ -121,22 +113,25 @@ function checkLogs(when: string): void {
   check(`${when}: everything is still healthy`, unhealthy.length === 0, unhealthy.join("\n"));
 }
 
-function options(argv: string[]): { packages: string; ck: string; replacements: Record<string, string> } {
+function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; replacements: Record<string, string> } {
   const replacements: Record<string, string> = {};
-  let packages = "", ck = "";
+  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome";
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
     if (!value) throw new Error(`${flag} needs a value`);
     if (flag === "--packages") packages = resolve(value);
     else if (flag === "--ck") ck = resolve(value);
+    else if (flag === "--test-daemon") testDaemon = resolve(value);
+    else if (flag === "--account") account = value;
+    else if (flag === "--chrome") chrome = value;
     else if (flag === "--with" && value.includes("=")) replacements[value.slice(0, value.indexOf("="))] = resolve(value.slice(value.indexOf("=") + 1));
     else throw new Error(`unknown option ${flag} ${value}`);
   }
   if (!packages || !ck) throw new Error("usage: bun stack/run.ts --packages <folder> --ck <test-support ck> [--with name=path]...");
-  return { packages, ck, replacements };
+  return { packages, ck, testDaemon, account, chrome, replacements };
 }
 
-const { packages, ck, replacements } = options(process.argv.slice(2));
+const { packages, ck, testDaemon, account, chrome, replacements } = options(process.argv.slice(2));
 const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
 const shape = must(`${ck} --ck-build-shape`).trim();
@@ -178,6 +173,24 @@ try {
     const third = waitForAll(count);
     check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
     checkLogs("after the message bus died");
+
+    if (account) {
+      let refused = "";
+      await signIn({ id: account, passkey: JSON.parse(await Bun.stdin.text()) as Passkey, chrome }).catch((error) => { refused = String(error); });
+      check("the computer signs in with a passkey", refused === "", refused);
+    } else {
+      console.log("SKIP  signing in: it needs --account <id> and that account's passkey on stdin");
+    }
+
+    if (testDaemon) {
+      await firstChat(testDaemon, check, () => {
+        const back = waitForAll(count);
+        check(`all ${count} modules are healthy with the test daemon`, back.waiting.length === 0, back.waiting.join("\n"));
+      });
+      checkLogs("after the first chat");
+    } else {
+      console.log("SKIP  the first chat: it needs --test-daemon <ck-subc-under-test>");
+    }
   }
 } finally {
   server.stop();

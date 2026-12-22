@@ -13,3 +13,4 @@ STRUCTURE.md
 # Reviewed AFT release binary acquired for local gate runs.
 aft-bin
 stack-result.json
+/stack-chat.json
