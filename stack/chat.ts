@@ -115,15 +115,19 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check): P
 
   const asked = Date.now();
   let last: Json = {};
+  let requestKey: string = randomUUID();
   const hired = await until(HIRE_WAIT_MS, () => {
     const reply = app("prefrontal", "agent.hire", {
-      request_key: run, name: `Bea ${run}`, tag: `bea-${run}`, purpose: "Look after the test project.",
+      request_key: requestKey, name: `Bea ${run}`, tag: `bea-${run}`, purpose: "Look after the test project.",
       placement: { project_id: project }, harness: "broca", model: { provider: KEY, model: MODEL },
     });
-    // "failed" may be repeated with the same key. A new persona takes a few seconds to load, and
-    // a new key's models a few seconds to be offered.
     last = reply;
-    return reply.result?.state === "failed" || ["persona_not_ready", "model_not_offered"].includes(reply.result?.code) ? undefined : reply;
+    if (reply.result?.state === "failed") return undefined;
+    // A new persona takes a few seconds to load, and a new key's models some time to be offered.
+    // A refusal is kept under its request key and repeated, so asking again needs a new one.
+    if (!["persona_not_ready", "model_not_offered"].includes(reply.result?.code)) return reply;
+    requestKey = randomUUID();
+    return undefined;
   });
   const started = hired?.result?.state === "started";
   const seconds = Math.round((Date.now() - asked) / 1000);
