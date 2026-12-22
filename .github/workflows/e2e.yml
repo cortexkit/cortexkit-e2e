@@ -12,6 +12,12 @@ on:
   schedule:
     - cron: "0 3 * * *"
 
+# No job here holds a secret, so a pull request from a fork runs exactly what master runs.
+# tests/chaos/foundation-workflow.test.ts fails if a secret or a token is added. The two jobs
+# that file and close the nightly issue widen this for themselves.
+permissions:
+  contents: read
+
 concurrency:
   group: e2e-${{ github.ref }}
   cancel-in-progress: true
@@ -98,23 +104,6 @@ jobs:
           restore-keys: |
             e2e-sibling-commit-ledger-${{ github.ref_name }}-
 
-      # The harness builds binaries from sibling checkouts and acquires the reviewed AFT release.
-      # Private siblings cannot be read with the default GITHUB_TOKEN.
-      # Mint a short-lived token from the org-installed cortexkit-ci GitHub App
-      # (Contents: read). Public siblings and the AFT release stay outside this installation scope.
-      # The list below is the token's whole scope: a repository missing from it fails the checkout
-      # with "repository not found", which is indistinguishable from the repository not existing.
-      - name: Mint cross-repo read token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          # v3 deprecates app-id in favour of client-id. The CK_CI_APP_ID secret is
-          # deliberately left in place so a revert is a one-line change.
-          client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
-          owner: cortexkit
-          repositories: prefrontal
-
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
       # and core path-deps ../../../commons. cortexkit-e2e itself takes
@@ -131,6 +120,10 @@ jobs:
       # keep its reviewed pins: the evidence it produces is about one exact set of sources,
       # and that evidence means nothing if the sources change between runs. Don't make the
       # two workflows share a checkout policy.
+      #
+      # Every repository checked out here is public and read without a token. Prefrontal is the one
+      # module missing: its repository isn't public, so its suite runs only on the maintainer's
+      # computer. CKE2E_PRIVATE_SIBLINGS_ABSENT below makes that suite skip by name.
       - name: Checkout subconscious
         uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
         with:
@@ -209,14 +202,6 @@ jobs:
         with:
           repository: cortexkit/astrocyte
           path: astrocyte
-          persist-credentials: false
-
-      - name: Checkout prefrontal
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/prefrontal
-          path: prefrontal
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # Routing moved out of prefrontal into its own repository, Striatum, and was renamed to
@@ -387,12 +372,6 @@ jobs:
           GIT_CONFIG_VALUE_0: ssh://git@github.com/
         run: cargo build --locked -p astrocyte-module --bins
 
-      - name: Build prefrontal
-        id: build-prefrontal
-        continue-on-error: true
-        working-directory: prefrontal
-        run: cargo build --locked -p prefrontal-core-module --bins
-
       - name: Build striatum
         id: build-striatum
         continue-on-error: true
@@ -486,7 +465,6 @@ jobs:
             insula=${{ steps.build-insula.outcome }}
             astrocyte=${{ steps.build-astrocyte.outcome }}
             basal=${{ steps.build-basal.outcome }}
-            prefrontal=${{ steps.build-prefrontal.outcome }}
             striatum=${{ steps.build-striatum.outcome }}
             thalamus=${{ steps.build-thalamus.outcome }}
             synapse=${{ steps.build-synapse.outcome }}
@@ -502,7 +480,7 @@ jobs:
           # zero times, leave `failed` empty, print that every build succeeded and exit 0.
           # A digest check that examined nothing reads exactly like one that passed, so the
           # count is asserted before any verdict is derived from it.
-          expected=14
+          expected=13
           seen="$(printf '%s\n' $OUTCOMES | grep -c '=' || true)"
           if [ "$seen" -ne "$expected" ]; then
             echo "Expected $expected build outcomes, saw $seen: this check did not run, which is not the same as passing."
@@ -536,7 +514,7 @@ jobs:
         if: always()
         run: |
           df -h /
-          for repo in subconscious broca engram insula astrocyte basal prefrontal striatum thalamus callosum claustrum magic-context fusiform; do
+          for repo in subconscious broca engram insula astrocyte basal striatum thalamus callosum claustrum magic-context fusiform; do
             for profile in "$repo"/target/*/; do
               [ -d "$profile" ] || continue
               rm -rf "$profile"deps "$profile"build "$profile"incremental "$profile".fingerprint
@@ -556,9 +534,8 @@ jobs:
         working-directory: cortexkit-e2e
         run: bash scripts/provision-synapse-fixtures.sh
 
-      # AFT is public and remains outside the private GitHub App installation. The acquisition
-      # script authenticates every GitHub REST metadata request with the optional workflow token,
-      # then verifies the exact reviewed release, run, checksums, binary, and version probe.
+      # The acquisition script authenticates every GitHub REST metadata request with the automatic
+      # workflow token, which a pull request from a fork has too, then verifies the exact reviewed release, run, checksums, binary, and version probe.
       - name: Acquire reviewed AFT v0.64.0 binary
         working-directory: cortexkit-e2e
         env:
@@ -588,6 +565,9 @@ jobs:
         working-directory: cortexkit-e2e
         env:
           CKE2E_REQUIRE_BINS: "1"
+          # The siblings this workflow can't check out. Their suites skip and say so; a missing
+          # binary of any other module still fails the run.
+          CKE2E_PRIVATE_SIBLINGS_ABSENT: prefrontal
           # CKE2E_REQUIRE_DOCKER does the same for the runtime, authority, and authority-run
           # init image build tests, which live here rather than in the foundation gate: that
           # job symlinks node_modules for dependency isolation and BuildKit cannot checksum a
@@ -602,7 +582,6 @@ jobs:
           BASAL_BIN: ${{ github.workspace }}/basal/target/release/ck-basal
           BASAL_WORKER_BIN: ${{ github.workspace }}/basal/target/release/ck-basal-worker
           BASAL_REQUIRE_VISIBLE_PROC: "1"
-          PREFRONTAL_CORE_BIN: ${{ github.workspace }}/prefrontal/target/debug/ck-prefrontal
           STRIATUM_BIN: ${{ github.workspace }}/striatum/target/debug/ck-striatum
           THALAMUS_BIN: ${{ github.workspace }}/thalamus/target/debug/ck-thalamus-harness
           CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
@@ -720,11 +699,12 @@ jobs:
   # This files an issue instead: visible in the repository, owned by no individual
   # account's settings, and needing no external service or secret. Scheduled runs only
   # -- a push or pull_request failure is already in front of the person who caused it,
-  # and filing for those would train everyone to ignore the label.
+  # and filing for those would train everyone to ignore the label. And only in this
+  # repository: a fork that enables the schedule has no reader for the issue.
   nightly-alarm:
     name: Report a failed nightly
     needs: [ship-gate, synapse-fixture-cache-hit]
-    if: ${{ always() && github.event_name == 'schedule' && !success() }}
+    if: ${{ always() && github.repository == 'cortexkit/cortexkit-e2e' && github.event_name == 'schedule' && !success() }}
     runs-on: ubuntu-24.04
     permissions:
       # contents: read is required, not defensive. An explicit permissions block sets every
@@ -744,7 +724,7 @@ jobs:
     steps:
       - name: File an issue naming the run
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           # GH_REPO is required, not decorative: this job deliberately has no checkout --
           # it only files an issue -- and with no git remote to infer from, gh exits with
           # "failed to run git: not a git repository" before touching the API. Verified by
@@ -784,7 +764,7 @@ jobs:
   nightly-close:
     name: Close a recovered nightly alarm
     needs: [ship-gate, synapse-fixture-cache-hit]
-    if: ${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}
+    if: ${{ always() && github.repository == 'cortexkit/cortexkit-e2e' && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}
     runs-on: ubuntu-24.04
     permissions:
       # contents: read as on the alarm job: an explicit permissions block drops every scope it
@@ -796,7 +776,7 @@ jobs:
     steps:
       - name: Close the matching open nightly issue
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           HEAD_SHA: ${{ github.sha }}
@@ -814,16 +794,10 @@ jobs:
     # trigger. This bridge is the only thing that runs the Rust workspace gates, the reachability
     # baseline probe and the foundation Bun inventory; push and schedule both skipped it, this
     # repository's maintainer lands work directly on master rather than through pull requests, and
-    # nobody starts a manual run routinely. A gate whose every trigger is closed is not a gate, and the work it covers -- native/chaos-wire and the
-    # probes -- is exactly the code with no other CI path.
+    # nobody starts a manual run routinely. A gate whose every trigger is closed is not a gate, and
+    # the work it covers -- native/chaos-wire and the probes -- is exactly the code with no other
+    # CI path.
     #
-    # SAFE BECAUSE THE PRIVILEGED HALF SELF-GATES, and that is the load-bearing detail rather than
-    # this condition: chaos-foundation.yml's private-source-access job carries its own
-    # `workflow_dispatch && inputs.privileged` check, so a push run executes the secret-free
-    # validation job and the immutable private-source checkout skips itself. Removing the inner
-    # condition and relying on this one would silently widen private-source access to every push.
+    # A pull request runs chaos-foundation.yml directly, so this bridge leaves it out.
     if: ${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}
     uses: ./.github/workflows/chaos-foundation.yml
-    with:
-      privileged: true
-    secrets: inherit

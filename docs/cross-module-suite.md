@@ -124,8 +124,10 @@ variables to point at specific files. `bun run test` runs `scripts/run-cross-mod
 which discovers every `*.test.ts` under `tests/` and runs each file in its own Bun process. A file
 under `tests/` that declares tests without the `.test.ts` suffix fails the run.
 
-In CI, the "Cross-module E2E" job in `.github/workflows/e2e.yml` checks every sibling out at its
+In CI, the "Cross-module E2E" job in `.github/workflows/e2e.yml` checks every sibling except Prefrontal out at its
 default branch, builds it with `--locked`, acquires the AFT release pinned in `chaos/aft-release-pin.json` with
 `bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin`, and runs
-`bun run test` with `CKE2E_REQUIRE_BINS=1` and `CKE2E_REQUIRE_DOCKER=1`. Private siblings are
-checked out with a short-lived, read-only GitHub App token minted in the same job.
+`bun run test` with `CKE2E_REQUIRE_BINS=1` and `CKE2E_REQUIRE_DOCKER=1`. Every
+checkout is of a public repository and uses no token. Prefrontal's repository isn't public, so
+the workflow sets `CKE2E_PRIVATE_SIBLINGS_ABSENT=prefrontal`: its contract suite skips by name
+there and runs only on the maintainer's computer. Every other suite stays required.

@@ -31,6 +31,9 @@ const FLEET_REPOS_NOT_CHECKED_OUT: Record<string, string> = {
     "Same: undriven here. Its lock staleness -- which once hid an uncompilable tree -- is covered " +
     "by subconscious's fleet lock checker, which runs where the deployed state lives.",
   wernicke: "Same: undriven here, no consumer in this harness.",
+  prefrontal:
+    "Its repository isn't public, and the workflow holds no credential to read it. The maintainer " +
+    "runs its suite locally. Check it out here once the repository is public.",
   plexus:
     "BLOCKED, not merely undriven. Its manifests pin dependencies by ABSOLUTE path into a " +
     "developer home directory, and cargo resolves manifest paths BEFORE applying .cargo/config " +

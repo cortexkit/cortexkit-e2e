@@ -75,13 +75,20 @@ The unfiltered ignored-test command also includes the secure socket/probe tests 
 user IDs. They share the listener harness's root requirement and must run serially.
 
 **E2E** (`.github/workflows/e2e.yml`; on push to `master`, pull requests and nightly). It checks out
-every sibling at its default branch, builds them with `--locked`, then runs:
+every sibling except Prefrontal at its default branch, builds them with `--locked`, then runs:
 
 ```sh
 node_modules/.bin/tsc --noEmit -p tsconfig.json
 CKE2E_REQUIRE_BINS=1 CKE2E_REQUIRE_DOCKER=1 bun run test
 bun run test:chaos:ci
 ```
+
+Two things don't run on GitHub, because these workflows hold no secret and can read only public
+repositories. A pull request from a fork therefore runs the same checks as `master`. Prefrontal's
+repository isn't public, so CI skips `tests/prefrontal-contract.test.ts` and names it as skipped.
+The reviewed Broca commit in `chaos/reviewed-source-pins.json` is in a private repository, so CI
+doesn't rebuild the reviewed pins together. The maintainer runs both, the second with
+`CKE2E_GATE_PRIVATE_SOURCES=1 bun run gate`.
 
 `tests/chaos/foundation-workflow.test.ts` pins many of these steps by name and command, so
 weakening a pinned step fails a named test there.

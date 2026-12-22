@@ -102,7 +102,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
         const key = `${file}/${jobName}/${step.name}`;
         if (step.run === undefined) {
           expect(String(step.uses), `unclassified action ${key}`).toMatch(
-            /^(?:actions\/(?:checkout|cache(?:\/(?:restore|save))?|upload-artifact|create-github-app-token)@|dtolnay\/rust-toolchain@|\.\/(?:cortexkit-e2e\/)?\.github\/actions\/setup-reviewed-bun$)/,
+            /^(?:actions\/(?:checkout|cache(?:\/(?:restore|save))?|upload-artifact)@|dtolnay\/rust-toolchain@|\.\/(?:cortexkit-e2e\/)?\.github\/actions\/setup-reviewed-bun$)/,
           );
           continue;
         }
@@ -135,6 +135,10 @@ test("local gate commands stay in parity with every workflow check step", () => 
   );
   expect(String(scripts.test)).toBe("bun scripts/run-cross-module-bun-tests.ts");
   seenChecks.add("rig-signalling");
+  // The pinned Broca commit is in a private repository that no workflow may read, so the gate
+  // offers this check and says when it didn't run.
+  expect(checks.get("reviewed-pins")).toBe('bash scripts/verify-reviewed-pins.sh "$GATE_SCRATCH/checkout-provenance.json"');
+  seenChecks.add("reviewed-pins");
   expect([...checks.keys()].sort(), "gate has checks that no workflow runs").toEqual([...seenChecks].sort());
   expect([...seenSteps].sort(), "workflow steps were removed without updating gate coverage").toEqual(
     [...Object.keys(stepChecks), ...setupSteps, ...uncovered].sort(),
@@ -179,6 +183,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
   stub("scripts/check-cortexkit-layout.sh", 'echo layout-check >> "$GATE_TEST_LOG"');
   // Present as a stub so the scan runs here whether or not this machine has gitleaks.
   stub("bin/gitleaks", "exit 97");
+  stub("scripts/verify-reviewed-pins.sh", 'echo reviewed-pins >> "$GATE_TEST_LOG"');
   stub("scripts/scan-secrets.sh", 'echo secret-scan >> "$GATE_TEST_LOG"');
   stub("node_modules/.bin/tsc", 'echo root-tsc >> "$GATE_TEST_LOG"; exit "${GATE_TEST_TSC_RC:-0}"');
   stub(".github/chaos-foundation/node_modules/.bin/tsc", 'echo foundation-tsc >> "$GATE_TEST_LOG"');
@@ -194,7 +199,7 @@ test("local gate commands stay in parity with every workflow check step", () => 
       env: {
         ...process.env, PATH: `${join(root, "bin")}:${process.env.PATH}`, GATE_TEST_LOG: log, GATE_TEST_CLOCK: clock,
         GATE_TEST_RENDEZVOUS: rendezvous, GATE_TEST_PARALLEL: "0",
-        CKE2E_GATE_ANY_HOUR: "0", GATE_TEST_REMOTE_RC: "0", GATE_TEST_TSC_RC: "0",
+        CKE2E_GATE_ANY_HOUR: "0", GATE_TEST_REMOTE_RC: "0", GATE_TEST_TSC_RC: "0", CKE2E_GATE_PRIVATE_SOURCES: "0",
         ...overrides,
       },
     });
@@ -215,28 +220,22 @@ test("local gate commands stay in parity with every workflow check step", () => 
   expect(override.code).toBe(0);
   expect(override.commands).toContain("bun run test");
   expect(override.commands).toContain("bun scripts/run-chaos-foundation-bun-tests.ts");
+  expect(override.output).toContain("SKIP reviewed-pins: needs access to a private repository");
+  expect(override.commands).not.toContain("reviewed-pins");
+  const privateSources = runGate([], "12", { CKE2E_GATE_ANY_HOUR: "1", CKE2E_GATE_PRIVATE_SOURCES: "1" });
+  expect(privateSources.code).toBe(0);
+  expect(privateSources.commands).toContain("reviewed-pins");
   const remoteFailure = runGate([], "02", { GATE_TEST_REMOTE_RC: "25" });
   expect(remoteFailure.code).toBe(1);
   expect(remoteFailure.output).toContain("remote-linux-job\tFAIL(25)");
 });
 
-function privateSourceAccessAllowed(eventName: string, privileged: boolean): boolean {
-  return eventName === "workflow_dispatch" && privileged === true;
-}
-
-// The foundation bridge must stay reachable, and the privileged half must stay narrow. These are
-// two different properties and they are easy to collapse into one by accident.
-//
-// The bridge previously ran on workflow_dispatch ONLY. Push skipped it, schedule skipped it, this
-// repository's maintainer lands directly on master rather than through pull requests, and nobody
-// dispatches it routinely -- so the only CI path to the Rust workspace gates, the reachability
-// probe and the foundation inventory was closed on every side at once. That is invisible from a green run list, because a job that never starts reports nothing.
-//
-// Widening it is safe only because chaos-foundation.yml's private-source-access job carries its OWN
-// workflow_dispatch check. This test pins both halves: the bridge admits push to master, and the
-// inner guard still exists. Deleting the inner guard while trusting this condition would extend
-// private-source checkout to every push, which is the failure this pair exists to prevent.
-test("the foundation bridge runs on master pushes while private-source access stays dispatch-only", () => {
+// The foundation bridge once ran on workflow_dispatch ONLY. Push skipped it, schedule skipped it,
+// this repository's maintainer lands directly on master rather than through pull requests, and
+// nobody dispatches it routinely -- so the only CI path to the Rust workspace gates, the
+// reachability probe and the foundation tests was closed on every side at once. That is
+// invisible from a green run list, because a job that never starts reports nothing.
+test("the foundation bridge runs on master pushes and its job runs unconditionally", () => {
   const e2e = workflow(".github/workflows/e2e.yml");
   const bridge = record(record(e2e.jobs, "e2e jobs")["chaos-foundation"], "chaos-foundation bridge");
   const condition = String(bridge.if);
@@ -245,11 +244,6 @@ test("the foundation bridge runs on master pushes while private-source access st
   expect(condition).toContain("github.event_name == 'workflow_dispatch'");
 
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
-  const privileged = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "privileged job");
-  const privilegedCondition = String(privileged.if);
-  expect(privilegedCondition).toContain("workflow_dispatch");
-  expect(privilegedCondition).toContain("privileged");
-
   // The secret-free job must carry NO condition: it is what a push run exists to execute, and a
   // condition added there would silently restore the closed-on-every-side state this fixed.
   const validation = record(record(foundation.jobs, "foundation jobs").validation, "validation job");
@@ -651,56 +645,52 @@ test("the foundation job runs the ignored real-listener harness as root and chec
   expect(transportIgnored.length).toBe(rootTests.length);
 });
 
-test("uses an exact privileged reusable bridge without manual source inputs", () => {
+// A pull request from a fork gets no secrets. As long as nothing here uses one, that pull request
+// runs the same checks as master, and there is no credential for its code to reach.
+test("no workflow holds a secret, widens its token, or runs fork code with this repository's rights", () => {
+  // The whole directory, so a workflow added later is covered too.
+  const files = readdirSync(".github/workflows").sort();
+  expect(files).toEqual(["chaos-foundation.yml", "e2e.yml"]);
+  const writers: Record<string, unknown> = {};
+  for (const file of files) {
+    const path = `.github/workflows/${file}`;
+    const parsed = workflow(path);
+    // The parsed document, so comments may still explain the rule.
+    const text = JSON.stringify(parsed);
+    expect(text.match(/\$\{\{[^}]*\bsecrets\b(?!\.GITHUB_TOKEN\b)[^}]*\}\}/g) ?? [], `${file} uses a secret`).toEqual([]);
+    expect(text, `${file} declares or passes on secrets`).not.toContain('"secrets":');
+    expect(text, `${file} mints an App token`).not.toContain("create-github-app-token");
+    expect(Object.keys(record(parsed.on, `${file} triggers`)), file).not.toContain("pull_request_target");
+    expect(Object.keys(record(parsed.on, `${file} triggers`)), file).not.toContain("workflow_run");
+    expect(parsed.permissions, `${file} default permissions`).toEqual({ contents: "read" });
+    for (const [name, rawJob] of Object.entries(record(parsed.jobs, `${file} jobs`))) {
+      const job = record(rawJob, name);
+      if (job.permissions !== undefined) writers[name] = job.permissions;
+      for (const rawStep of (job.steps ?? []) as unknown[]) {
+        const step = record(rawStep, `${name} step`);
+        if (!String(step.uses).startsWith("actions/checkout@")) continue;
+        const inputs = record(step.with, `${name}/${String(step.name)} inputs`);
+        for (const credential of ["token", "ssh-key"]) expect(inputs[credential], `${name}/${String(step.name)} ${credential}`).toBeUndefined();
+        expect(inputs["persist-credentials"], `${name}/${String(step.name)}`).toBe(false);
+      }
+    }
+  }
+  const issues = { contents: "read", issues: "write" };
+  expect(writers).toEqual({ "nightly-alarm": issues, "nightly-close": issues });
+  const jobs = record(workflow(".github/workflows/e2e.yml").jobs, "E2E jobs");
+  for (const name of Object.keys(writers)) {
+    const condition = String(record(jobs[name], name).if);
+    expect(condition, `${name} must not run on a pull request`).toContain("&& github.event_name == 'schedule' &&");
+    expect(condition, `${name} must not run in a fork`).toContain("&& github.repository == 'cortexkit/cortexkit-e2e' &&");
+    expect(condition).not.toContain("||");
+  }
+});
+
+test("the E2E workflow calls the foundation workflow without inputs or secrets", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const triggers = record(foundation.on, "foundation triggers");
-  const workflowDispatch = record(triggers.workflow_dispatch, "workflow_dispatch trigger");
-  expect(record(record(workflowDispatch.inputs, "workflow_dispatch inputs").privileged, "workflow_dispatch privileged input")).toEqual({ description: "Run immutable private-source checkout after the secret-free foundation gate.", required: false, default: true, type: "boolean" });
-  const workflowCall = record(triggers.workflow_call, "workflow_call trigger");
-  const workflowCallInputs = record(workflowCall.inputs, "workflow_call inputs");
-  const privileged = record(workflowCallInputs.privileged, "privileged input");
-  expect(privileged).toEqual({ description: "Allow immutable private-source checkout after the secret-free foundation gate.", required: false, default: false, type: "boolean" });
-  expect(Object.keys(record(workflowCall.secrets, "workflow_call secrets")).sort()).toEqual(["CK_CI_APP_ID", "CK_CI_APP_PRIVATE_KEY"]);
-
-  const privateSourceAccess = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "private source access job");
-  expect(privateSourceAccess.if).toBe("${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}");
-  const privateAccessCases = [
-    { name: "direct pull request", eventName: "pull_request", privileged: false, allowed: false },
-    { name: "direct pull request with a forged privilege value", eventName: "pull_request", privileged: true, allowed: false },
-    { name: "direct dispatch default", eventName: "workflow_dispatch", privileged: true, allowed: true },
-    { name: "called manual dispatch through the E2E bridge", eventName: "workflow_dispatch", privileged: true, allowed: true },
-    { name: "called manual dispatch without privilege", eventName: "workflow_dispatch", privileged: false, allowed: false },
-    // THE CASE THE BRIDGE WIDENING MADE REACHABLE, and the reason that widening is safe. The
-    // bridge passes privileged: true on EVERY invocation, including master pushes, so the input
-    // alone no longer distinguishes a manual run from an automatic one. Only the event name does.
-    // If this row ever flips to allowed, private-source checkout has silently extended to every
-    // push -- the precise regression the inner job's own condition exists to prevent.
-    { name: "master push through the bridge carrying privileged: true", eventName: "push", privileged: true, allowed: false },
-    { name: "nightly schedule through the bridge", eventName: "schedule", privileged: true, allowed: false },
-  ];
-  for (const accessCase of privateAccessCases) expect(privateSourceAccessAllowed(accessCase.eventName, accessCase.privileged), accessCase.name).toBe(accessCase.allowed);
-
-  const steps = privateSourceAccess.steps as Array<Record<string, unknown>>;
-  const sourcePins = steps.find((step) => step.id === "reviewed-source-pins");
-  expect(sourcePins).toMatchObject({ name: "Read and validate reviewed source pins", "working-directory": "cortexkit-e2e", run: "bun scripts/read-reviewed-source-pins.ts" });
-  const checkouts = new Map(steps.filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout ")).map((step) => [step.name as string, record(step.with, `${step.name} inputs`)]));
-  expect(checkouts.get("Checkout cortexkit-e2e")?.ref).toBe("${{ github.sha }}");
-  expect(checkouts.get("Checkout subconscious at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.subconscious_sha }}");
-  expect(checkouts.get("Checkout broca at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.broca_sha }}");
-  expect(checkouts.get("Checkout broca at reviewed SHA")?.repository).toBe("cortexkit/broca-private");
-  expect(checkouts.get("Checkout broca at reviewed SHA")?.token).toBe("${{ steps.app-token.outputs.token }}");
-  expect(record(steps.find((step) => step.id === "app-token")?.with, "private source token inputs").repositories).toBe("broca-private");
-  const brocaCheckout = steps.find((step) => step.name === "Checkout broca at reviewed SHA")!;
-  expect(brocaCheckout["continue-on-error"]).toBeUndefined();
-  expect(brocaCheckout.if).toBeUndefined();
-  expect([...checkouts.values()].filter((inputs) => inputs.path === "broca")).toHaveLength(1);
-  expect(checkouts.get("Checkout synapse at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.synapse_sha }}");
-  expect(checkouts.get("Checkout callosum at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.callosum_sha }}");
-  expect(checkouts.get("Checkout commons at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.commons_sha }}");
-  expect(checkouts.get("Checkout Magic Context at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.magic_context_sha }}");
-  const provenanceRun = String(steps.find((step) => step.name === "Record and verify immutable checkout provenance")?.run);
-  for (const output of ["subconscious_repository", "subconscious_sha", "broca_repository", "broca_sha", "broca_tag", "synapse_repository", "synapse_sha", "callosum_repository", "callosum_sha", "commons_repository", "commons_sha", "magic_context_repository", "magic_context_sha"]) expect(provenanceRun).toContain(`steps.reviewed-source-pins.outputs.${output}`);
-  for (const manualInput of ["subconscious_sha", "broca_sha", "synapse_sha", "callosum_sha", "commons_sha", "magic_context_sha"]) expect(JSON.stringify(foundation)).not.toContain(`inputs.${manualInput}`);
+  expect(Object.keys(triggers).sort()).toEqual(["pull_request", "workflow_call", "workflow_dispatch"]);
+  for (const [name, settings] of Object.entries(triggers)) expect(settings, `${name} takes no inputs`).toBeNull();
 
   const e2e = workflow(".github/workflows/e2e.yml");
   const bridge = record(record(e2e.jobs, "E2E jobs")["chaos-foundation"], "E2E chaos foundation bridge");
@@ -708,14 +698,11 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   // workspace gates and the reachability probe with no reachable trigger at all. The exact string
   // is pinned rather than pattern-matched so a narrowing back to dispatch-only fails here instead
   // of quietly closing the gate again.
-  expect(bridge).toMatchObject({
+  expect(bridge).toEqual({
+    name: "Chaos foundation",
     if: "${{ github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && github.ref == 'refs/heads/master') }}",
     uses: "./.github/workflows/chaos-foundation.yml",
-    secrets: "inherit",
   });
-  const bridgeInputs = record(bridge.with, "E2E chaos foundation inputs");
-  expect(bridgeInputs.privileged).toBe(true);
-  expect(privateSourceAccessAllowed("workflow_dispatch", bridgeInputs.privileged === true)).toBe(true);
   const foundationConcurrency = record(foundation.concurrency, "foundation concurrency");
   const e2eConcurrency = record(e2e.concurrency, "E2E concurrency");
   expect(foundationConcurrency.group).toBe("chaos-foundation-${{ github.event_name }}-${{ github.ref }}");
@@ -797,29 +784,8 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     ).toBe(false);
   }
   const checkouts = steps.filter((step) => typeof step.name === "string" && step.name.startsWith("Checkout "));
-  // The App token's scope is exactly the private repositories checked out here.
-  // Pinned because it is the least visible way this job can break: a repository
-  // missing from the list fails its checkout with "repository not found", which
-  // reads as the repository not existing rather than as a scope gap. Widening it
-  // beyond what the job checks out is the other direction worth catching.
-  const appToken = steps.find((step) => step.id === "app-token");
-  // Every private sibling the workflow checks out must appear here, because the minted
-  // token can only reach repositories named in this list. A checkout added without its
-  // entry fails on permissions rather than on anything to do with the code under test.
-  expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "prefrontal",
-  );
-  // The scope must equal exactly the checkouts that pass the token, derived rather than
-  // transcribed: a tokened checkout missing from the scope fails as "repository not
-  // found", and a scope entry no checkout uses keeps the App's access load-bearing.
-  const tokenedRepos = checkouts
-    .map((step) => record(step.with, `${String(step.name)} inputs`))
-    .filter((inputs) => inputs.token !== undefined)
-    .map((inputs) => String(inputs.repository).replace(/^cortexkit\//, ""))
-    .sort();
-  expect(tokenedRepos).toEqual(String(record(appToken?.with, "app-token inputs").repositories).split(",").sort());
-  // Public checkouts must not carry the App token: an unnecessary token makes them
-  // depend on the App's repository permissions even though GitHub allows public reads.
+  // Every sibling the suite needs, named here because a removed checkout would otherwise vanish
+  // without failing anything. The test above proves that none of them uses a credential.
   for (const publicRepo of [
     "cortexkit/subconscious",
     "cortexkit/commons",
@@ -838,21 +804,19 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   ]) {
     const checkout = checkouts.find((step) => record(step.with, `${String(step.name)} inputs`).repository === publicRepo);
     expect(checkout, `${publicRepo} checkout`).toBeDefined();
-    expect(record(checkout?.with, `${publicRepo} checkout inputs`).token, `${publicRepo} must be checked out without the App token`).toBeUndefined();
   }
 
   const siblingCheckouts = checkouts.filter((step) => record(step.with, `${String(step.name)} inputs`).repository !== undefined);
   // The count is load-bearing alongside the per-checkout assertion below: that
   // assertion proves every checkout present floats, and cannot notice one that was
   // removed, because such a step simply is not in the list it iterates.
-  // The fifteen sibling repositories expected to have checkout steps: subconscious, broca,
-  // magic-context, synapse, commons, callosum, engram, insula, prefrontal, striatum,
-  // thalamus, claustrum, astrocyte, basal, and fusiform.
+  // Prefrontal is the one sibling with a suite here and no checkout: its repository isn't public,
+  // so this workflow can't read it. The suite is told so by name below.
   //
   // Fusiform has no separate contract suite: Broca needs its model catalog during
   // tests/m2-agentic-loop.test.ts and exits when the daemon cannot find the module.
   // Its checkout is therefore required even though that test is named for Broca.
-  expect(siblingCheckouts).toHaveLength(15);
+  expect(siblingCheckouts).toHaveLength(14);
   for (const checkout of siblingCheckouts) {
     const inputs = record(checkout.with, `${String(checkout.name)} inputs`);
     // No ref at all: actions/checkout then takes the repository's default branch.
@@ -900,8 +864,8 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   });
 
   // Driving a module needs FOUR things, and omitting any one fails in a different
-  // place: a checkout, a build, an env var pointing at the built path, and (for a
-  // private repository) the App token scope. The build/env pair is asserted here
+  // place: a checkout, a build, an env var pointing at the built path, and an outcome entry
+  // in the report step. The build/env pair is asserted here
   // because that gap reddened CI once already -- the binary was built and the suite
   // could not find it, which is invisible locally where the resolver falls back to a
   // sibling checkout path that exists on a developer machine and not in CI.
@@ -911,14 +875,14 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const insulaBuild = steps.find((step) => step.name === "Build insula");
   expect(record(insulaBuild, "insula build step").run).toBe("cargo build --locked -p quota-module --bins");
   expect(String(suiteEnv.INSULA_BIN)).toContain("ck-insula");
-  // Core and routing are tested together but built from two repositories: routing moved
-  // into Striatum. Each binary needs its own build and env entry, and the routing entry
-  // must point at Striatum's build, not at a stale path in prefrontal.
-  const prefrontalBuild = steps.find((step) => step.name === "Build prefrontal");
-  expect(record(prefrontalBuild, "prefrontal build step").run).toBe("cargo build --locked -p prefrontal-core-module --bins");
+  // Prefrontal's repository isn't public, so nothing here may build it or point at a build. The
+  // suite must be told that by name: without the variable its missing binary fails the run, and
+  // any other name in it would silently stop another module's suite.
+  expect(suiteEnv.CKE2E_PRIVATE_SIBLINGS_ABSENT).toBe("prefrontal");
+  expect(suiteEnv.PREFRONTAL_CORE_BIN).toBeUndefined();
+  expect(steps.map((step) => step.name)).not.toContain("Build prefrontal");
   const striatumBuild = steps.find((step) => step.name === "Build striatum");
   expect(record(striatumBuild, "striatum build step").run).toBe("cargo build --locked -p striatum-module --bins");
-  expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("/prefrontal/target/debug/ck-prefrontal");
   expect(String(suiteEnv.STRIATUM_BIN)).toContain("/striatum/target/debug/ck-striatum");
   // thalamus takes one broca crate by git dependency. Both repositories are public, so the
   // build must fetch it without a credential: a token here would hide the day either one
@@ -1016,7 +980,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   const siblingBuilds = steps.filter(
     (step) => /^Build /.test(String(step.name)) && !String(step.name).includes("subc TypeScript"),
   );
-  expect(siblingBuilds.length).toBe(14);
+  expect(siblingBuilds.length).toBe(13);
 
   // THE FOUR-WAY REQUIREMENT, DERIVED RATHER THAN TRANSCRIBED. The per-module assertions
   // below name specific modules, which means they prove nothing about a module ADDED later:
@@ -1133,7 +1097,7 @@ test("nightly recovery closes the alarm only after every scheduled gate succeeds
 
   const closeCondition = String(close.if);
   expect(closeCondition).toBe(
-    "${{ always() && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}",
+    "${{ always() && github.repository == 'cortexkit/cortexkit-e2e' && github.event_name == 'schedule' && needs.ship-gate.result == 'success' && needs.synapse-fixture-cache-hit.result == 'success' }}",
   );
 
   expect(record(close.permissions, "nightly close permissions")).toEqual({
@@ -1355,26 +1319,12 @@ test("every probe is covered by the foundation typecheck config", () => {
   expect(missing).toEqual([]);
 });
 
-test("the privileged job compiles the reviewed pins rather than only hashing them", () => {
-  const foundation = workflow(".github/workflows/chaos-foundation.yml");
-  const job = record(record(foundation.jobs, "foundation jobs")["private-source-access"], "private-source-access job");
-  const steps = job.steps as Array<Record<string, unknown>>;
-  const verify = steps.findIndex((step) => step.name === "Verify the reviewed pins compile together");
-  expect(verify).toBeGreaterThan(-1);
-
-  // Order is load-bearing twice over: the check needs every sibling on disk to satisfy the
-  // path dependencies, and it needs a toolchain. Either one placed after it fails at runtime
-  // in a way that points at cargo rather than at the workflow.
-  const lastCheckout = steps.reduce(
-    (last, step, index) => (String(step.name).startsWith("Checkout ") ? index : last),
-    -1,
-  );
-  const toolchain = steps.findIndex((step) => String(step.uses).includes("rust-toolchain"));
-  expect(lastCheckout).toBeGreaterThan(-1);
-  expect(toolchain).toBeGreaterThan(lastCheckout);
-  expect(verify).toBeGreaterThan(toolchain);
-
-  const run = String(record(steps[verify], "pin compile step").run);
+test("the reviewed-pins check compiles the pins rather than only hashing them", () => {
+  const run = readFileSync("scripts/verify-reviewed-pins.sh", "utf8");
+  // Provenance first: the recorder refuses a checkout that a build has written into.
+  const recorded = run.indexOf("bun scripts/record-checkout-provenance.ts");
+  expect(recorded).toBeGreaterThan(-1);
+  expect(run.indexOf("cargo check")).toBeGreaterThan(recorded);
   // --locked is the whole mechanism: without it cargo silently updates a lockfile that
   // disagrees with the reviewed sources, which is precisely the drift being tested for.
   expect(run).toContain("cargo check --locked");
@@ -1390,12 +1340,9 @@ test("the privileged job compiles the reviewed pins rather than only hashing the
   ]) {
     expect(run).toContain(pair);
   }
-  // A loop over an empty list agrees with every claim made about it.
-  expect(run).toContain("-ne 5");
 });
 
-// Every job runs on the GitHub-hosted image the operator chose; see the runner comment
-// in e2e.yml. Pinning the label catches a job drifting back to a third-party runner.
+// Every job runs on the GitHub-hosted image. Pinning the label catches a job drifting back to a third-party runner.
 test("every foundation job runs on ubuntu-24.04", () => {
   const foundation = workflow(".github/workflows/chaos-foundation.yml");
   const jobs = record(foundation.jobs, "foundation jobs");
@@ -1415,7 +1362,7 @@ test("the cross-module job runs on ubuntu-24.04", () => {
   expect(record(jobs["ship-gate"], "ship-gate")["runs-on"]).toBe("ubuntu-24.04");
 });
 
-test("invokes the reviewed authenticated AFT acquisition outside the private App scope", () => {
+test("invokes the reviewed authenticated AFT acquisition with the automatic workflow token", () => {
   const e2e = workflow(".github/workflows/e2e.yml");
   const jobs = record(e2e.jobs, "E2E jobs");
   const shipGate = record(jobs["ship-gate"], "ship gate");
@@ -1444,7 +1391,6 @@ test("invokes the reviewed authenticated AFT acquisition outside the private App
     env: { GH_TOKEN: "${{ github.token }}" },
     run: "bun scripts/acquire-aft.ts --pin chaos/aft-release-pin.json --output aft-bin",
   });
-  expect(JSON.stringify(acquisition)).not.toContain("steps.app-token.outputs.token");
   expect(JSON.stringify(e2e)).not.toContain("gh release download");
   expect(readFileSync(".github/workflows/e2e.yml", "utf8")).not.toContain("latest");
 });

@@ -3,25 +3,9 @@ name: Chaos foundation
 on:
   pull_request:
   workflow_dispatch:
-    inputs:
-      privileged:
-        description: Run immutable private-source checkout after the secret-free foundation gate.
-        required: false
-        default: true
-        type: boolean
   workflow_call:
-    inputs:
-      privileged:
-        description: Allow immutable private-source checkout after the secret-free foundation gate.
-        required: false
-        default: false
-        type: boolean
-    secrets:
-      CK_CI_APP_ID:
-        required: false
-      CK_CI_APP_PRIVATE_KEY:
-        required: false
 
+# No job here holds a secret, so a pull request from a fork runs exactly what master runs.
 permissions:
   contents: read
 
@@ -86,8 +70,8 @@ jobs:
           toolchain: 1.96.0
           components: clippy,rustfmt
 
-      # Foundation tests have no private-repository dependency. Their isolated lock prevents
-      # a fork pull request from becoming a successful skipped gate when App secrets are absent.
+      # The foundation tests need only these few packages. Their own lockfile keeps the job from
+      # quietly starting to depend on the rest of the repository's dependencies.
       - name: Install secret-free locked dependencies
         working-directory: .github/chaos-foundation
         run: bun install --frozen-lockfile --ignore-scripts
@@ -185,166 +169,3 @@ jobs:
             cargo test --locked -p chaos-wire --lib --profile full-suite -- --ignored --test-threads=1 2>&1 | tee /tmp/listener-harness.log
           test "${PIPESTATUS[0]}" -eq 0
           grep -Eq "^test result: ok\. ${expected} passed; 0 failed;" /tmp/listener-harness.log
-
-  private-source-access:
-    name: Privileged immutable private-source access
-    if: ${{ github.event_name == 'workflow_dispatch' && inputs.privileged == true }}
-    needs: validation
-    runs-on: ubuntu-24.04
-    steps:
-      - name: Checkout cortexkit-e2e
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          ref: ${{ github.sha }}
-          path: cortexkit-e2e
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - name: Set up reviewed Bun 1.3.14 for provenance recording
-        uses: ./cortexkit-e2e/.github/actions/setup-reviewed-bun
-
-      - name: Read and validate reviewed source pins
-        id: reviewed-source-pins
-        working-directory: cortexkit-e2e
-        run: bun scripts/read-reviewed-source-pins.ts
-
-      - name: Mint private source read token
-        id: app-token
-        uses: actions/create-github-app-token@bcd2ba49218906704ab6c1aa796996da409d3eb1 # v3.2.0
-        with:
-          # v3 deprecates app-id in favour of client-id. This workflow is reusable, and
-          # vars resolve from the CALLER's repository, which is this one. The
-          # CK_CI_APP_ID secret stays declared in workflow_call above, so a revert is a
-          # one-line change here.
-          client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
-          private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
-          owner: cortexkit
-          repositories: broca-private
-
-      - name: Checkout subconscious at reviewed SHA
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/subconscious
-          ref: ${{ steps.reviewed-source-pins.outputs.subconscious_sha }}
-          path: subconscious
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - name: Checkout broca at reviewed SHA
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/broca-private
-          ref: ${{ steps.reviewed-source-pins.outputs.broca_sha }}
-          path: broca
-          fetch-depth: 0
-          fetch-tags: true
-          token: ${{ steps.app-token.outputs.token }}
-          persist-credentials: false
-
-      - name: Checkout synapse at reviewed SHA
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/synapse
-          ref: ${{ steps.reviewed-source-pins.outputs.synapse_sha }}
-          path: synapse
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - name: Checkout callosum at reviewed SHA
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/callosum
-          ref: ${{ steps.reviewed-source-pins.outputs.callosum_sha }}
-          path: callosum
-          fetch-depth: 0
-          fetch-tags: true
-          persist-credentials: false
-
-      - name: Checkout commons at reviewed SHA
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/commons
-          ref: ${{ steps.reviewed-source-pins.outputs.commons_sha }}
-          path: commons
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Checkout Magic Context at reviewed SHA
-        uses: actions/checkout@93cb6efe18208431cddfb8368fd83d5badbf9bfd # v5.0.1
-        with:
-          repository: cortexkit/magic-context
-          ref: ${{ steps.reviewed-source-pins.outputs.magic_context_sha }}
-          path: magic-context
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Record and verify immutable checkout provenance
-        run: |
-          bun cortexkit-e2e/scripts/record-checkout-provenance.ts checkout-provenance.json \
-            "https://github.com/cortexkit/cortexkit-e2e,${{ github.sha }},cortexkit-e2e" \
-            "${{ steps.reviewed-source-pins.outputs.subconscious_repository }},${{ steps.reviewed-source-pins.outputs.subconscious_sha }},subconscious" \
-            "${{ steps.reviewed-source-pins.outputs.broca_repository }},${{ steps.reviewed-source-pins.outputs.broca_sha }},broca,${{ steps.reviewed-source-pins.outputs.broca_tag }}" \
-            "${{ steps.reviewed-source-pins.outputs.synapse_repository }},${{ steps.reviewed-source-pins.outputs.synapse_sha }},synapse" \
-            "${{ steps.reviewed-source-pins.outputs.callosum_repository }},${{ steps.reviewed-source-pins.outputs.callosum_sha }},callosum" \
-            "${{ steps.reviewed-source-pins.outputs.commons_repository }},${{ steps.reviewed-source-pins.outputs.commons_sha }},commons" \
-            "${{ steps.reviewed-source-pins.outputs.magic_context_repository }},${{ steps.reviewed-source-pins.outputs.magic_context_sha }},magic-context"
-
-      # A PIN SET IS A CLAIM ABOUT MUTUAL COMPATIBILITY, AND HASHING EACH MEMBER VERIFIES
-      # NONE OF IT. Until the E2E job floated, it checked these same SHAs out and built them,
-      # so the set was compile-verified on every run as a side effect. Floating that job onto
-      # default branches -- which is what it is for -- silently removed the only consumer that
-      # ever compiled the pins, leaving all six unfalsified rather than verified. That is the
-      # exact state in which the callosum pin drifted until it could no longer compile against
-      # its own reviewed subconscious, and nothing reported it because nothing tried.
-      #
-      # The checkouts above already produce the sibling layout these path dependencies expect,
-      # so this only adds a toolchain and one package per repository. --locked is the point:
-      # it fails if a committed lockfile disagrees with the reviewed sources, which is how a
-      # pair that has drifted apart announces itself.
-      #
-      # commons is deliberately absent from the list: it has no binary of its own and is
-      # compiled transitively by every one of these, so a separate check would add minutes
-      # and prove nothing new.
-      - name: Set up the reviewed Rust toolchain
-        uses: dtolnay/rust-toolchain@fa04a1451ff1842e2626ccb99004d0195b455a88 # master; Rust 1.96.0
-        with:
-          toolchain: 1.96.0
-
-      - name: Verify the reviewed pins compile together
-        run: |
-          set -euo pipefail
-          # Attempt every repository and report the complete set, for the same reason the
-          # cross-module gate does: stopping at the first failure would mean learning one
-          # repository's state per fix cycle, and a drifted pair is exactly the situation
-          # where a second one is likely to be hiding behind the first.
-          failed=""
-          checked=0
-          for pair in subconscious:subc-core broca:broca-module-serve synapse:synapse-module callosum:fed-module magic-context:mc-module; do
-            directory="${pair%%:*}"
-            package="${pair#*:}"
-            checked=$((checked + 1))
-            if ! (cd "$directory" && cargo check --locked -p "$package"); then
-              failed="$failed $directory($package)"
-            fi
-          done
-          # A loop over an empty list agrees with every claim made about it, so the count is
-          # asserted before any verdict is derived from it.
-          if [ "$checked" -ne 5 ]; then
-            echo "Expected 5 pinned packages, checked $checked: this gate did not run, which is not the same as passing."
-            exit 1
-          fi
-          if [ -n "$failed" ]; then
-            echo "Reviewed pins do not compile together:$failed"
-            exit 1
-          fi
-          echo "All 5 pinned packages compile against the reviewed sibling sources."
-
-      - name: Upload verified checkout provenance
-        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
-        with:
-          name: chaos-private-checkout-provenance
-          path: checkout-provenance.json
-          if-no-files-found: error

@@ -71,6 +71,9 @@ skip_reason() {
     gitleaks)
       if command -v gitleaks >/dev/null 2>&1; then return 1; fi
       echo "gitleaks is not installed; CI runs this scan in the chaos foundation job" ;;
+    private-sources)
+      if [ "${CKE2E_GATE_PRIVATE_SOURCES:-0}" = 1 ]; then return 1; fi
+      echo "needs access to a private repository and long builds; CKE2E_GATE_PRIVATE_SOURCES=1 runs it" ;;
     cache)
       if [ "${CACHE_HIT:-}" = true ] && [ -d "${CKE2E_ARTIFACT_CACHE:-}/synapse" ]; then return 1; fi
       echo "GitHub's restored Synapse cache is unavailable; set CACHE_HIT=true only for an actual restored cache" ;;
@@ -165,6 +168,11 @@ CHECK
 check local foundation-bun always <<'CHECK'
 bun scripts/run-chaos-foundation-bun-tests.ts
 CHECK
+# No workflow runs this one: the pinned Broca commit is in a private repository, and the public
+# workflows hold no credential.
+check local reviewed-pins private-sources <<'CHECK'
+bash scripts/verify-reviewed-pins.sh "$GATE_SCRATCH/checkout-provenance.json"
+CHECK
 check rust clippy always <<'CHECK'
 cargo clippy --locked --workspace --all-targets -- -D warnings
 CHECK
@@ -240,9 +248,8 @@ uncovered e2e ship-gate 'Build engram' 'prepare sibling binaries before the loca
 uncovered e2e ship-gate 'Build insula' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build basal module and worker' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build astrocyte' 'prepare sibling binaries before the local suite'
-uncovered e2e ship-gate 'Build prefrontal' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build striatum' 'prepare sibling binaries before the local suite'
-uncovered e2e ship-gate 'Build thalamus' 'prepare sibling binaries before the local suite; private Git dependencies require credentials'
+uncovered e2e ship-gate 'Build thalamus' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build Synapse binaries' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build callosum module' 'prepare sibling binaries before the local suite'
 uncovered e2e ship-gate 'Build claustrum' 'prepare sibling binaries before the local suite'
@@ -250,9 +257,6 @@ uncovered e2e ship-gate 'Build fusiform' 'prepare sibling binaries before the lo
 uncovered e2e ship-gate 'Build Magic Context module' 'prepare the reviewed-version binary before the local suite; CI version probe is not rerun here'
 uncovered e2e ship-gate 'Report sibling build failures' 'GitHub per-step build outcomes do not exist locally; missing required binaries fail the local suite'
 uncovered e2e ship-gate 'Compare sibling commits with last green run' 'GitHub run outcome and the last-green ledger are not available locally'
-uncovered chaos-foundation private-source-access 'Read and validate reviewed source pins' 'privileged dispatch job uses a separate immutable sibling checkout layout'
-uncovered chaos-foundation private-source-access 'Record and verify immutable checkout provenance' 'local floating sibling checkouts are not the reviewed immutable checkouts'
-uncovered chaos-foundation private-source-access 'Verify the reviewed pins compile together' 'needs six separate sibling checkouts at reviewed SHAs; the gate never rewrites local sibling checkouts'
 }
 
 if [ "$mode" = --remote-rust ] || [ "$mode" = --remote-linux ]; then
@@ -281,7 +285,7 @@ if [ "${CKE2E_GATE_ANY_HOUR:-0}" != 1 ] && { [ "$hour" -lt 1 ] || [ "$hour" -ge 
   failed=1
 fi
 
-# Start all three jobs before waiting. Each child owns its result file.
+# Start all the jobs before waiting. Each child owns its result file.
 # Optional CKE2E_GATE_LINUX_* values name inputs already present on the runner;
 # never forward local macOS binary paths as though they were Linux executables.
 # ck motor run refuses `--env` for variables it doesn't forward ("set it inside the command
@@ -319,7 +323,7 @@ done
 remote_pid=$!
 local_pids=()
 if [ "$local_allowed" -eq 1 ]; then
-  for suite in cross-module foundation-bun; do
+  for suite in cross-module foundation-bun reviewed-pins; do
     (
       results="$scratch/$suite.results"
       active=local
