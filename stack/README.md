@@ -19,7 +19,7 @@ This one takes the configuration from Setup, so it can't drift from a real insta
    message bus is killed.
 
 6. With `--account`: the computer signs in to a CortexKit account with a passkey, through a real
-   browser and the real account service.
+   browser and the real account service. At the end of the run it leaves the account again.
 7. With `--test-daemon`: a customer's first day. A project is added, a first Fonso is hired; it
    reads a file and answers, asks for a lookup, gives a job to a worker that commits, and posts in a
    room. The Spending Tracker must price all of it. The AI provider is a stand-in with prepared

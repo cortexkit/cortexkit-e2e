@@ -37,6 +37,11 @@ class Terminal {
     }
   }
 
+  type(line: string): void {
+    this.process.stdin.write(`${line}\n`);
+    void this.process.stdin.flush();
+  }
+
   async end(): Promise<void> {
     const exitCode = await Promise.race([this.process.exited, Bun.sleep(WAIT_MS).then(() => "still running" as const)]);
     if (exitCode !== 0) throw new Error(`the command ended with ${exitCode}:\n${this.withoutLinks()}`);
@@ -66,7 +71,19 @@ export async function signIn(account: TestAccount): Promise<void> {
   await withPasskey(account, `./ck account login --pair --method passkey --no-browser --json --account ${account.id}`);
 }
 
-export async function removeThisComputer(account: TestAccount): Promise<void> {
+/**
+ * Takes the computer out of the account, so runs don't fill it up (50 devices at most). The
+ * account and Connected Devices each keep a separate record of the computer, so both are removed.
+ */
+export async function removeThisComputer(): Promise<void> {
   const { computer } = JSON.parse(must("./ck account status --json", USER)) as { computer: { key_id: string } };
-  await withPasskey(account, `./ck account devices --no-browser remove ${computer.key_id}`);
+  await new Terminal(`./ck account devices remove ${computer.key_id}`).end();
+
+  // The command wants the full public key, which only Connected Devices' own store shows.
+  const read = `import os, sqlite3; print(sqlite3.connect("file:" + os.path.expanduser("~/.local/share/cortexkit/callosum/store.db") + "?mode=ro", uri=True).execute("SELECT public_key_hex FROM fed_identity").fetchone()[0])`;
+  const key = must(`python3 -c '${read}'`, USER).trim();
+  const terminal = new Terminal(`./ck callosum devices remove ${key}`);
+  const [code] = await terminal.waitFor(/\b\d{4}-\d{4}-\d{4}\b/);
+  terminal.type(code);
+  await terminal.end();
 }

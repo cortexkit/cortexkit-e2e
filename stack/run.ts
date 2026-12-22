@@ -19,7 +19,7 @@ import { firstChat } from "./chat.js";
 import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
 import { must, shell, USER } from "./computer.js";
 import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
-import { signIn } from "./sign-in.js";
+import { removeThisComputer, signIn } from "./sign-in.js";
 
 const PORT = 8765;
 const READY_WAIT_MS = 300_000;
@@ -35,6 +35,13 @@ const failures: string[] = [];
 function check(what: string, ok: boolean, detail = ""): void {
   console.log(`${ok ? "PASS" : "FAIL"}  ${what}${detail ? `\n      ${detail.replaceAll("\n", "\n      ")}` : ""}`);
   if (!ok) failures.push(what);
+}
+
+/** Runs a part that throws when it fails, and records it as one check. */
+async function attempt(what: string, part: () => Promise<void>): Promise<boolean> {
+  const error = await part().then(() => "", (reason) => String(reason));
+  check(what, error === "", error);
+  return error === "";
 }
 
 function freshUser(ck: string): void {
@@ -174,23 +181,26 @@ try {
     check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
     checkLogs("after the message bus died");
 
+    let signedIn = false;
     if (account) {
-      let refused = "";
-      await signIn({ id: account, passkey: JSON.parse(await Bun.stdin.text()) as Passkey, chrome }).catch((error) => { refused = String(error); });
-      check("the computer signs in with a passkey", refused === "", refused);
+      const passkey = JSON.parse(await Bun.stdin.text()) as Passkey;
+      signedIn = await attempt("the computer signs in with a passkey", () => signIn({ id: account, passkey, chrome }));
     } else {
       console.log("SKIP  signing in: it needs --account <id> and that account's passkey on stdin");
     }
 
     if (testDaemon) {
-      await firstChat(testDaemon, check, () => {
+      await attempt("the first day runs to its end", () => firstChat(testDaemon, check, () => {
         const back = waitForAll(count);
         check(`all ${count} modules are healthy with the test daemon`, back.waiting.length === 0, back.waiting.join("\n"));
-      });
+      }));
       checkLogs("after the first chat");
     } else {
       console.log("SKIP  the first chat: it needs --test-daemon <ck-subc-under-test>");
     }
+
+    // Also after a failure above, or the account fills up with computers that are gone.
+    if (signedIn) await attempt("the computer leaves the account again", removeThisComputer);
   }
 } finally {
   server.stop();

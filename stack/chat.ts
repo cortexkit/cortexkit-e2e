@@ -18,6 +18,8 @@ const APP = "cke2e-app"; // The client name that the test daemon presents as the
 const KEY = "anthropic-gw-test";
 const MODEL = "claude-opus-5-5";
 const TURN_WAIT_MS = 180_000;
+// Long enough to get past slow refreshes, so that one slow part doesn't hide the rest of the day.
+const HIRE_WAIT_MS = 15 * 60_000;
 
 type Check = (what: string, ok: boolean, detail?: string) => void;
 type Json = Record<string, any>;
@@ -113,7 +115,7 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check): P
 
   const asked = Date.now();
   let last: Json = {};
-  const hired = await until(120_000, () => {
+  const hired = await until(HIRE_WAIT_MS, () => {
     const reply = app("prefrontal", "agent.hire", {
       request_key: run, name: `Bea ${run}`, tag: `bea-${run}`, purpose: "Look after the test project.",
       placement: { project_id: project }, harness: "broca", model: { provider: KEY, model: MODEL },
@@ -124,7 +126,10 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check): P
     return reply.result?.state === "failed" || ["persona_not_ready", "model_not_offered"].includes(reply.result?.code) ? undefined : reply;
   });
   const started = hired?.result?.state === "started";
-  check(started ? `the first Fonso is hired (${Math.round((Date.now() - asked) / 1000)} s)` : "the first Fonso is hired", started, started ? "" : JSON.stringify(last));
+  const seconds = Math.round((Date.now() - asked) / 1000);
+  check("the first Fonso is hired", started, started ? "" : JSON.stringify(last));
+  // A person who has just added a key would give up long before the wait above ends.
+  check(`the first hire doesn't keep a person waiting (${seconds} s)`, seconds <= 60);
   const fonso = hired?.result?.agent_id as string | undefined;
   if (!fonso) return;
   const session = await until(60_000, () => {
