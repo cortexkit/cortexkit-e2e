@@ -104,7 +104,7 @@ jobs:
           client-id: ${{ vars.CK_CI_APP_CLIENT_ID }}
           private-key: ${{ secrets.CK_CI_APP_PRIVATE_KEY }}
           owner: cortexkit
-          repositories: callosum,engram,prefrontal,striatum,thalamus
+          repositories: prefrontal
 
       # The sibling repos are checked out at the workspace root because the cargo
       # path-deps resolve that way: Broca's subc path-deps ../../../subconscious
@@ -166,7 +166,6 @@ jobs:
         with:
           repository: cortexkit/callosum
           path: callosum
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # engram and insula path-dep ../subconscious, so they need no layout beyond the
@@ -176,7 +175,6 @@ jobs:
         with:
           repository: cortexkit/engram
           path: engram
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Checkout insula
@@ -220,7 +218,6 @@ jobs:
         with:
           repository: cortexkit/striatum
           path: striatum
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       - name: Checkout thalamus
@@ -228,7 +225,6 @@ jobs:
         with:
           repository: cortexkit/thalamus
           path: thalamus
-          token: ${{ steps.app-token.outputs.token }}
           persist-credentials: false
 
       # claustrum path-deps ../subconscious and ../commons (same layout as engram/insula).
@@ -394,30 +390,16 @@ jobs:
         working-directory: striatum
         run: cargo build --locked -p striatum-module --bins
 
-      # thalamus is the only module here that reaches a sibling by GIT DEPENDENCY rather
-      # than by path (broca crates at a fixed rev), so cargo fetches through the token.
-      # Its own checkout does not help: `path:` checkouts satisfy path deps, not
-      # `git = "https://github.com/cortexkit/..."` fetches. It takes the subc wire crates
-      # from crates.io, like the other siblings.
+      # thalamus takes one broca crate by git dependency at a fixed rev, so cargo fetches it
+      # from the public broca repository rather than from the broca checkout above. It takes
+      # the subc wire crates from crates.io, like the other siblings.
       #
       # What it builds is ck-thalamus-harness, thalamus's only module since 787afead
       # removed the proxy module (ck-thalamus).
-      #
-      # THE CREDENTIAL REWRITE IS ENV-SCOPED, NOT `git config --global`, and that is a
-      # correctness requirement rather than hygiene. A global rewrite persists for every
-      # later step on the runner, and tests/chaos/checkout-provenance.test.ts asserts the
-      # exact origin URL a checkout reports -- under a global rewrite git returns the
-      # token-bearing form and that test fails, which is how it failed here. GIT_CONFIG_*
-      # applies to this step's processes only and leaves no state behind.
       - name: Build thalamus
         id: build-thalamus
         continue-on-error: true
         working-directory: thalamus
-        env:
-          CARGO_NET_GIT_FETCH_WITH_CLI: "true"
-          GIT_CONFIG_COUNT: "1"
-          GIT_CONFIG_KEY_0: url.https://x-access-token:${{ steps.app-token.outputs.token }}@github.com/.insteadOf
-          GIT_CONFIG_VALUE_0: https://github.com/
         run: cargo build --locked -p thalamus-harness-module --bin ck-thalamus-harness
 
       - name: Build Synapse binaries

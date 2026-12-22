@@ -645,7 +645,7 @@ test("uses an exact privileged reusable bridge without manual source inputs", ()
   expect(checkouts.get("Checkout broca at reviewed SHA")?.ref).toBe("${{ steps.reviewed-source-pins.outputs.broca_sha }}");
   expect(checkouts.get("Checkout broca at reviewed SHA")?.repository).toBe("cortexkit/broca-private");
   expect(checkouts.get("Checkout broca at reviewed SHA")?.token).toBe("${{ steps.app-token.outputs.token }}");
-  expect(record(steps.find((step) => step.id === "app-token")?.with, "private source token inputs").repositories).toBe("broca-private,callosum");
+  expect(record(steps.find((step) => step.id === "app-token")?.with, "private source token inputs").repositories).toBe("broca-private");
   const brocaCheckout = steps.find((step) => step.name === "Checkout broca at reviewed SHA")!;
   expect(brocaCheckout["continue-on-error"]).toBeUndefined();
   expect(brocaCheckout.if).toBeUndefined();
@@ -719,7 +719,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // token can only reach repositories named in this list. A checkout added without its
   // entry fails on permissions rather than on anything to do with the code under test.
   expect(record(appToken?.with, "app-token inputs").repositories).toBe(
-    "callosum,engram,prefrontal,striatum,thalamus",
+    "prefrontal",
   );
   // The scope must equal exactly the checkouts that pass the token, derived rather than
   // transcribed: a tokened checkout missing from the scope fails as "repository not
@@ -743,6 +743,10 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
     "cortexkit/magic-context",
     "cortexkit/fusiform",
     "cortexkit/astrocyte",
+    "cortexkit/callosum",
+    "cortexkit/engram",
+    "cortexkit/striatum",
+    "cortexkit/thalamus",
   ]) {
     const checkout = checkouts.find((step) => record(step.with, `${String(step.name)} inputs`).repository === publicRepo);
     expect(checkout, `${publicRepo} checkout`).toBeDefined();
@@ -828,24 +832,15 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   expect(record(striatumBuild, "striatum build step").run).toBe("cargo build --locked -p striatum-module --bins");
   expect(String(suiteEnv.PREFRONTAL_CORE_BIN)).toContain("/prefrontal/target/debug/ck-prefrontal");
   expect(String(suiteEnv.STRIATUM_BIN)).toContain("/striatum/target/debug/ck-striatum");
-  // thalamus reaches broca by git dependency rather than by path, so its build needs
-  // cargo to fetch through the token for as long as any of those repositories is private. Pinned
-  // because the failure is remote-only and unmistakable in the wrong direction: without
-  // it cargo reports "failed to acquire username/password", which reads as a credential
-  // problem in this repository rather than as a missing rewrite for that build step.
+  // thalamus takes one broca crate by git dependency. Both repositories are public, so the
+  // build must fetch it without a credential: a token here would hide the day either one
+  // stops being readable by everybody.
   const thalamusBuild = record(
     steps.find((step) => step.name === "Build thalamus"),
     "thalamus build step",
   );
   expect(String(thalamusBuild.run)).toContain("cargo build --locked -p thalamus-harness-module --bin ck-thalamus-harness");
-  const thalamusEnv = record(thalamusBuild.env, "thalamus build env");
-  expect(thalamusEnv.CARGO_NET_GIT_FETCH_WITH_CLI).toBe("true");
-  expect(String(thalamusEnv.GIT_CONFIG_KEY_0)).toContain("insteadOf");
-  // The rewrite must stay env-scoped. `git config --global` would persist onto the
-  // runner for every later step, and checkout-provenance asserts the exact origin URL a
-  // checkout reports -- under a global rewrite git returns the token-bearing form and
-  // that test fails, several steps away from the line that caused it.
-  expect(String(thalamusBuild.run)).not.toContain("config --global");
+  expect(thalamusBuild.env).toBeUndefined();
   expect(String(suiteEnv.THALAMUS_BIN)).toContain("ck-thalamus-harness");
   // claustrum floats on its default branch like engram/insula. It is deliberately
   // absent from chaos/reviewed-source-pins.json: that file is an exact-match set
