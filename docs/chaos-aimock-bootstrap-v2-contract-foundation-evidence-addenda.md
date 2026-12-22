@@ -60,3 +60,25 @@ The privileged foundation checkout uses the App token to fetch the reviewed SHA
 from `broca-private`. If that fetch fails, the Broca checkout fails the job; there
 is no fallback to the public snapshot. The separate E2E checkout still follows
 public Broca's default branch and no longer uses the private App token.
+
+---
+
+## 2026-12-22 — Repository history rewritten for publication
+
+This repository's history was rewritten before it became public. The rewrite removed internal
+working files and changed commit authors, committers and messages. It changed no other file at
+any commit, but every commit got a new id. The hashed normative inputs, the generated catalogs
+and registries, and the sealed evidence name commits by their original ids, and those files
+stay byte-identical.
+
+`chaos/commit-aliases.json` maps each original id to the commit that holds the same files in
+the published history. Code uses the mapped id only to read from git. Comparisons, reports and
+evidence keep the original id, and the bytes read are still checked against the pinned
+SHA-256 values, so a wrong mapping fails by file name. An id that is not in the table is
+refused. `a00428d697c093e5c8deb61fb4aa2d1dec5e4f74`, the design content commit, is not in it:
+it was never part of this branch's history, and code only compares it as a string. The design
+document it stands for is byte-identical at `8778d0c5d5c6f827df8bcb5f6f0743e7817320ee`.
+
+The same change removed the privileged foundation job, because a public workflow holds no
+credential. The entry of 2026-10-14 describes that job as it was. The maintainer now builds
+the reviewed pins together with `CKE2E_GATE_PRIVATE_SOURCES=1 bun run gate`.
