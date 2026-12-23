@@ -8,7 +8,7 @@ import { LLMock } from "@copilotkit/aimock";
 export const PORT = 4010;
 
 /** Words that connect a request to its part of the story. They travel in the prompts. */
-export const MARK = { read: "STEP-READ", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
+export const MARK = { read: "STEP-READ", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
 
 interface Message { role: string; content?: unknown }
 interface Request { model: string; messages: Message[]; tools?: { function?: { name: string }; name?: string }[] }
@@ -60,7 +60,8 @@ export class StandIn {
   }
 
   private fonso(messages: Message[], all: string): Answer {
-    const step = [MARK.room, MARK.worker, MARK.lookup, MARK.read].find((mark) => all.includes(mark));
+    // The newest step first, because the chat keeps the earlier ones.
+    const step = [MARK.allowed, MARK.declined, MARK.room, MARK.worker, MARK.lookup, MARK.read].find((mark) => all.includes(mark));
     if (!step) return { content: "Hello." };
     const results = resultsSince(messages, step);
     const last = results.at(-1) ?? "";
@@ -70,6 +71,11 @@ export class StandIn {
     } else if (step === MARK.lookup) {
       if (results.length === 0) return call("sidekick", { tasks: [{ explore: `${MARK.lookupTask}: what is this project called?` }] });
       if (results.length === 1) return call("say", { text: `The lookup says: ${last.slice(0, 1_500)}` });
+    } else if (step === MARK.declined || step === MARK.allowed) {
+      if (results.length === 0) {
+        return call("bash", { command: `echo ran > /var/tmp/${step}`, description: "Writing a test file", escape_sandbox: "Test file outside the project" });
+      }
+      if (results.length === 1) return call("say", { text: `The shell says: ${last.slice(0, 500)}` });
     } else if (step === MARK.room) {
       if (results.length === 0) return call("room", { action: "create", title: "Test room", invitees: [] });
       if (results.length === 1) return call("room", { action: "post", room_id: last.match(/rm_[^\s,()]+/)?.[0] ?? last, text: "First post." });

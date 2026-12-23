@@ -23,7 +23,8 @@ This one takes the configuration from Setup, so it can't drift from a real insta
    leave the account again.
 7. With `--test-daemon`: a customer's first day. A project is added, a first Fonso is hired; it
    reads a file and answers, asks for a lookup, gives a job to a worker that commits, and posts in a
-   room. The Spending Tracker must price all of it. The AI provider is a stand-in with prepared
+   room. Two commands ask to leave the sandbox: the app declines one card, and the other is allowed
+   on the computer. The Spending Tracker must price all of it. The AI provider is a stand-in with prepared
    answers (`stand-in.ts`), so no real model runs. `stack-chat.json` holds what it was asked.
 
 ## Running it

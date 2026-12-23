@@ -182,6 +182,35 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   // Shared rooms live on the message hub, which Setup creates also on a single computer.
   await ask("a room takes a post", `${MARK.room}: please open a room and post in it.`, (a) => a.startsWith("The room says:") && !a.includes("NOT recorded"));
 
+  /** Waits for the card of a command that wants to leave the sandbox, and answers it. */
+  const answerCard = async (person: App, choiceId: string): Promise<string | undefined> => {
+    // An app must name each kind of card it can show; others aren't listed for it.
+    const clientFeatures = ["sandbox-escape-approval"];
+    const card = await until(60_000, async () => {
+      const { result } = unwrapped(await person("cingulate", "consent.list_pending", { clientFeatures }));
+      return ((result?.records ?? []) as Json[]).find((record) => record.kind === "sandbox_escape");
+    });
+    if (!card) return "no card came within a minute";
+    const answered = unwrapped(await person("cingulate", "consent.answer", { elicitationId: card.elicitationId, choiceId, clientFeatures }));
+    return answered.error && JSON.stringify(answered.error);
+  };
+  const commandRan = (step: string): boolean => shell(`test -e /var/tmp/${step}`, USER).exitCode === 0;
+  must(`rm -f /var/tmp/${MARK.declined} /var/tmp/${MARK.allowed}`, USER);
+
+  const [declineProblem] = await Promise.all([
+    answerCard(app, "decline"),
+    ask("the Fonso reads that a command outside the sandbox was declined", `${MARK.declined}: please write a file in /var/tmp.`, (a) => a.includes("Sandbox escape declined")),
+  ]);
+  check("the app declines the card, and the command doesn't run", !declineProblem && !commandRan(MARK.declined), declineProblem ?? "");
+
+  // Allowing one asks a paired app "Verify it's you", which only the real apps can answer. So the
+  // test daemon's app, which stands for Alfonso on this computer, allows it.
+  const [allowProblem] = await Promise.all([
+    answerCard(presentedApp, "run_once"),
+    ask("the Fonso reads the result of an allowed command", `${MARK.allowed}: please write a file in /var/tmp.`, (a) => a.startsWith("The shell says:") && !/not run/.test(a)),
+  ]);
+  check("a card is allowed on the computer, and the command runs once", !allowProblem && commandRan(MARK.allowed), allowProblem ?? "");
+
   // Routing chooses the worker's and the lookup's model, so compare with what was really used.
   const used = [...new Set(standIn.served.filter((call) => call.who !== "other").map((call) => call.model))];
   const missing = await until(120_000, () => (used.every((model) => chargedModels(startedAt).includes(model)) ? [] : undefined))
