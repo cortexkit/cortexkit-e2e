@@ -176,8 +176,9 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   must(`echo '{ "providers": { "${KEY}": { "pin_only": false } } }' > ~/.config/cortexkit/striatum.jsonc; sleep 5`, USER);
   await ask("a lookup answers the Fonso", `${MARK.lookup}: please look up the project's name.`, (a) => a.startsWith("The lookup says:") && a.includes("called Test project"));
   await ask("a worker commits a file and its result comes back", `${MARK.worker}: please let a worker add a file.`, (a) => a.startsWith("The worker delivered:") && a.includes("hello.txt"));
+  const worker = standIn.served.findLast((call) => call.who === "worker");
   const file = shell(`cd app-${run} && for c in $(git rev-list --all); do git show $c:hello.txt 2>/dev/null; done`, USER).output;
-  check("the worker's commit holds the file", file.includes(fileText), file.includes(fileText) ? "" : `found: ${file || "nothing"}`);
+  check("the worker's commit holds the file", file.includes(fileText), file.includes(fileText) ? "" : `found: ${file || "nothing"}; the worker's command answered: ${worker?.lastResult ?? "nothing"}`);
 
   // Shared rooms live on the message hub, which Setup creates also on a single computer.
   await ask("a room takes a post", `${MARK.room}: please open a room and post in it.`, (a) => a.startsWith("The room says:") && !a.includes("NOT recorded"));

@@ -49,7 +49,7 @@ async function attempt(what: string, part: () => Promise<void>): Promise<boolean
 function freshUser(ck: string): void {
   if (shell(`id ${USER}`).exitCode === 0) {
     shell("systemctl --user stop cortexkit-subc.service", USER);
-    shell(`sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo userdel -rf ${USER}`);
+    shell(`sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo find /tmp /var/tmp -xdev -user ${USER} -delete; sudo userdel -rf ${USER}`);
   }
   must(`sudo useradd -m -s /bin/bash ${USER} && sudo loginctl enable-linger ${USER}`);
   must(`for i in $(seq 1 30); do sudo test -S /run/user/$(id -u ${USER})/bus && exit 0; sleep 1; done; exit 1`);
