@@ -14,7 +14,7 @@ import { join } from "node:path";
 
 import { must, shell, USER } from "./computer.js";
 import { onThePhone, type Phone } from "./phone.js";
-import { MARK, PORT, StandIn, TOOLS } from "./stand-in.js";
+import { MARK, PORT, ran, StandIn, TOOLS } from "./stand-in.js";
 
 const APP = "cke2e-app"; // The client name that the test daemon presents as the Alfonso app.
 export const KEY = "anthropic-gw-test";
@@ -202,8 +202,8 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
     const answered = unwrapped(await person("cingulate", "consent.answer", { elicitationId: card.elicitationId, choiceId, clientFeatures }));
     return answered.error && JSON.stringify(answered.error);
   };
-  const commandRan = (step: string): boolean => shell(`test -e /var/tmp/${step}`, USER).exitCode === 0;
-  must(`rm -f /var/tmp/${MARK.declined} /var/tmp/${MARK.allowed}`, USER);
+  const commandRan = (step: string): boolean => shell(`test -e ${ran(step)}`, USER).exitCode === 0;
+  must(`rm -f ${ran(MARK.declined)} ${ran(MARK.allowed)}`, USER);
 
   const [declineProblem] = await Promise.all([
     answerCard(app, "decline"),

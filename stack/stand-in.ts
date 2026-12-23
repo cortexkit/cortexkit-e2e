@@ -5,6 +5,8 @@
  */
 import { LLMock } from "@copilotkit/aimock";
 
+import { USER } from "./computer.js";
+
 export const PORT = 4010;
 
 /** Words that connect a request to its part of the story. They travel in the prompts. */
@@ -22,10 +24,13 @@ export const TOOLS: { name: string; args: Record<string, unknown>; expected: Reg
   { name: "inbox", args: { action: "list" }, expected: /inbox|unread|items|empty/i },
   { name: "board", args: { verb: "show" }, expected: /board|lane|empty/i },
   { name: "search", args: { query: "Test project" }, expected: /README/ },
-  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page' })" }, expected: /Example Domain/ },
+  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page', severity: { tier: 1, credential: false, financial: false } })" }, expected: /Example Domain/ },
   // A server has no desktop, and the refusal must say that and nothing about permissions.
   { name: "codemode", args: { code: "try { return await tools.computer_use({ action: 'list_apps' }) } catch (error) { return String(error?.message ?? error) }" }, expected: /desktop|display|screen/i },
 ];
+
+/** What a command outside the sandbox writes. Another test user's file there can't be removed. */
+export const ran = (step: string): string => `/var/tmp/${USER}-${step}`;
 
 interface Message { role: string; content?: unknown }
 interface Request { model: string; messages: Message[]; tools?: { function?: { name: string }; name?: string }[] }
@@ -76,8 +81,8 @@ export class StandIn {
     const has = (name: string): boolean => tools.some((t) => (t.function?.name ?? t.name) === name);
     const all = messages.filter((m) => m.role === "user").map(text).join("\n");
     if (all.includes(MARK.hello)) this.helloArrived = true;
-    // Only a Fonso may hire. A worker's and a lookup's request carry the task's own marker.
-    if (has("hire")) {
+    // Only a Fonso talks to the person. A worker's and a lookup's request carry the task's own marker.
+    if (has("say")) {
       const told = JSON.stringify([tools, messages.filter((m) => m.role === "system")]);
       for (const [, id] of told.matchAll(/knowhow\(\s*(?:\{\s*)?id\s*[:=]\s*\\*"([a-z0-9._-]+)\\*"/g)) if (!this.guides.has(id!)) this.guides.set(id!, "not asked for");
       return { who: "fonso", answer: this.fonso(messages, all) };
@@ -101,7 +106,7 @@ export class StandIn {
       if (results.length === 1) return call("say", { text: `The lookup says: ${last.slice(0, 1_500)}` });
     } else if (step === MARK.declined || step === MARK.allowed) {
       if (results.length === 0) {
-        return call("bash", { command: `echo ran > /var/tmp/${step}`, description: "Writing a test file", escape_sandbox: "Test file outside the project" });
+        return call("bash", { command: `echo ran > ${ran(step)}`, description: "Writing a test file", escape_sandbox: "Test file outside the project" });
       }
       if (results.length === 1) return call("say", { text: `The shell says: ${last.slice(0, 500)}` });
     } else if (step === MARK.question) {

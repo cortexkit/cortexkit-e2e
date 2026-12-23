@@ -9,6 +9,7 @@
  *     [--phone <phone-probe>]                 also pair Alfonso for Android without its screens (phone.ts); needs --account
  *     [--test-daemon <ck-subc-under-test>]   also hire a Fonso and give it work (chat.ts)
  *     [--role additional]                     install the person's second computer and stop there (two-computers.ts)
+ *     [--restarts no]                         leave out the restarts, when only the chat is of interest
  *     [--search-model qwen3-embedding-0.6b]   also download the model for search by meaning; needs a graphics card
  *
  * It creates a Linux user called `cktest` (or CK_STACK_USER) and deletes that user at the start of
@@ -181,9 +182,9 @@ function checkDoctor(when: string): void {
   check(`${when}: \`ck doctor\` finds nothing wrong`, findings.length === 0, findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n"));
 }
 
-function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; phone: string; additional: boolean; searchModel: string; replacements: Record<string, string> } {
+function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; phone: string; additional: boolean; searchModel: string; restarts: boolean; replacements: Record<string, string> } {
   const replacements: Record<string, string> = {};
-  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "", phone = "", additional = false, searchModel = "";
+  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "", phone = "", additional = false, searchModel = "", restarts = true;
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
     if (!value) throw new Error(`${flag} needs a value`);
@@ -196,14 +197,15 @@ function options(argv: string[]): { packages: string; ck: string; testDaemon: st
     else if (flag === "--phone") phone = resolve(value);
     else if (flag === "--role" && value === "additional") additional = true;
     else if (flag === "--search-model") searchModel = value;
+    else if (flag === "--restarts" && value === "no") restarts = false;
     else if (flag === "--with" && value.includes("=")) replacements[value.slice(0, value.indexOf("="))] = resolve(value.slice(value.indexOf("=") + 1));
     else throw new Error(`unknown option ${flag} ${value}`);
   }
   if (!packages || !ck) throw new Error("usage: bun stack/run.ts --packages <folder> --ck <test-support ck> [--with name=path]...");
-  return { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, replacements };
+  return { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements };
 }
 
-const { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, replacements } = options(process.argv.slice(2));
+const { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements } = options(process.argv.slice(2));
 const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
 const shape = must(`${ck} --ck-build-shape`).trim();
@@ -247,17 +249,19 @@ try {
     checkMemory();
     logOut(log);
 
-    // What a reboot does. `ck stack stop` would ask a person to confirm.
-    must("systemctl --user restart cortexkit-subc.service", USER);
-    const second = waitForAll(count);
-    check(`all ${count} modules are healthy ${second.seconds} s after a restart`, second.waiting.length === 0, second.waiting.join("\n"));
-    checkLogs("after the restart");
+    if (restarts) {
+      // What a reboot does. `ck stack stop` would ask a person to confirm.
+      must("systemctl --user restart cortexkit-subc.service", USER);
+      const second = waitForAll(count);
+      check(`all ${count} modules are healthy ${second.seconds} s after a restart`, second.waiting.length === 0, second.waiting.join("\n"));
+      checkLogs("after the restart");
 
-    must("pkill -KILL -f 'ck-nats-server.*/nats/server.conf'", USER);
-    Bun.sleepSync(10_000);
-    const third = waitForAll(count);
-    check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
-    checkLogs("after the message bus died");
+      must("pkill -KILL -f 'ck-nats-server.*/nats/server.conf'", USER);
+      Bun.sleepSync(10_000);
+      const third = waitForAll(count);
+      check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
+      checkLogs("after the message bus died");
+    }
 
     await attempt("a new customer's computer has all that nobody sets up", () => newCustomer(check, modules().map((m) => m.name)));
 

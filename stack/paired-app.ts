@@ -22,7 +22,7 @@ export class PairedApp {
   /** What the computer is told to pair, because phones and desktop apps get different operations. */
   protected readonly deviceClass: "app" | "phone" = "app";
   private nextId = 1;
-  private publicKey = "";
+  protected publicKey = "";
   private readonly pending = new Map<number, Pending>();
   protected process!: ReturnType<typeof spawnApp>;
 

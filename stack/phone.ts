@@ -3,6 +3,7 @@
  * `phone-probe` from cortexkit/alfonso-android, whose commands are what a person does on the phone.
  * No Android holds its keys, so it can't prove that it is the genuine app.
  */
+import { createHash } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,9 +11,11 @@ import { join } from "node:path";
 import { must, USER } from "./computer.js";
 import { PairedApp } from "./paired-app.js";
 import type { AppSignIn } from "./sign-in.js";
-import { MARK } from "./stand-in.js";
+import { MARK, ran } from "./stand-in.js";
+import { Terminal } from "./terminal.js";
 
 type Json = Record<string, any>;
+interface Offers { operations: { name: string; surface: string }[] }
 type Check = (what: string, ok: boolean, detail?: string) => void;
 /** Sends the Fonso a message and checks what it says. */
 type Ask = (what: string, message: string, expected: (answer: string) => boolean, waitMs?: number) => Promise<void>;
@@ -32,6 +35,24 @@ export class Phone extends PairedApp {
   override async join(accountId: string, signIn: AppSignIn): Promise<void> {
     await this.open();
     await super.join(accountId, signIn);
+  }
+
+  /**
+   * A computer lets a paired phone do nothing until the phone proves that it runs the published app.
+   * Its maker's hardware signs that proof (callosum's docs/fed-wire.md, 3.6.1), and this program has
+   * no such hardware. So the test puts every operation that a proven phone may use into a permission
+   * group, and gives the group to this phone. Approving a request stays refused all the same.
+   */
+  override async pair(password: string): Promise<void> {
+    await super.pair(password);
+    const fingerprint = createHash("sha256").update(Buffer.from(this.publicKey, "hex")).digest("hex").slice(0, 32);
+    const access = JSON.parse(must(`./ck callosum peer access ${fingerprint} --json`, USER)) as { name: string; modules: (Offers & { module: string; groups: Offers[] })[] };
+    const allowed = access.modules.flatMap(({ module, operations, groups }) => [...operations, ...groups.flatMap((g) => g.operations)].filter((o) => o.surface === "management").map((o) => `--module ${module} --operation ${o.name}`));
+    must(allowed.map((one) => `./ck callosum expose add --profile phone-probe ${one} > /dev/null`).join(" && "), USER);
+    const terminal = new Terminal(`./ck callosum peer set-profile --peer "${access.name}" --profile phone-probe`);
+    await terminal.waitFor(/Password[^\n]*:/);
+    terminal.type(password);
+    await terminal.end();
   }
 
   /** What Android does to an app in the background, and the person opening it again. */
@@ -99,7 +120,7 @@ export async function onThePhone(check: Check, phone: Phone, fonso: string, ask:
     ask("phone: the Fonso gets that answer, too", `${MARK.question}: please ask me something.`, saysTheAnswer, 300_000),
   ]);
 
-  must(`rm -f /var/tmp/${MARK.declined}`, USER);
+  must(`rm -f ${ran(MARK.declined)}`, USER);
   await Promise.all([
     step("an app that can't prove itself may decline a command but not allow it", async () => {
       const { rows } = await phone.wait("bell", { approvals: 1 });

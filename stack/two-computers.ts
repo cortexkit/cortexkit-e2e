@@ -49,7 +49,7 @@ async function move(fonso: string, to: string): Promise<void> {
   let last = "";
   const step = await until(300_000, async () => {
     const status = await call("entorhinal", "agent.move_status", { cut_id: cut });
-    const now = JSON.stringify(status);
+    const now = JSON.stringify({ ...status.result, waiting_ms: undefined });
     if (now !== last) console.log(`${Math.round((Date.now() - began) / 1000)} s: ${now.slice(0, 1_500)}`);
     last = now;
     const name = (status.result?.step ?? status.result?.move?.step) as string | undefined;
@@ -86,7 +86,7 @@ async function ask(fonso: string): Promise<void> {
       const asked = messages.findIndex((m) => m.clientMessageId === id);
       return asked < 0 ? undefined : messages.slice(asked + 1).flatMap((m) => (m.parts ?? []) as Json[]).find((p) => p.type === "message" && String(p.text).startsWith("The file says:"))?.text as string | undefined;
     });
-    console.log(answer ?? `no answer; the last calls: ${JSON.stringify(standIn.served.slice(-3).map(({ tools: _tools, ...rest }) => rest))}`);
+    console.log(answer ?? `no answer; the last calls: ${JSON.stringify(standIn.served.slice(-3))}`);
     if (!answer?.includes("Test project")) process.exitCode = 1;
   } finally {
     await standIn.stop();
