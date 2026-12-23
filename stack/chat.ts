@@ -3,8 +3,9 @@
  * a Fonso and give it work. The person's side is played through the calls the Alfonso app makes;
  * the AI provider is a stand-in on this computer (stand-in.ts).
  *
- * The app's place needs a daemon built for tests, which presents one named client as the app and
- * answers "Verify it's you" from a list. Pairing a real app is not covered.
+ * It needs a daemon built for tests, which answers "Verify it's you" from a list. The app is a
+ * paired one (paired-app.ts) if the run has one; otherwise that daemon presents one named client as
+ * the app.
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
@@ -26,19 +27,24 @@ type Json = Record<string, any>;
 
 const quoted = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
 
+interface Reply { result?: Json; error?: Json }
 /** One call to a module, as the Alfonso app. */
-function app(module: string, method: string, params: Json): { result?: Json; error?: Json } {
+export type App = (module: string, method: string, params: Json) => Promise<Reply>;
+
+/** Modules wrap their answer once more. */
+const unwrapped = (reply: Reply): Reply => (reply.error ? reply : { result: reply.result?.result ?? reply.result });
+
+/** The app as the test daemon presents it, for runs without an account and a paired app. */
+const presentedApp: App = async (module, method, params) => {
   const output = must(`./bun call.js $XDG_RUNTIME_DIR/subc-connection.json ${APP} chat ${module} ${method} ${quoted(JSON.stringify(params))}`, USER);
-  const reply = JSON.parse(output.trim().split("\n").at(-1)!) as Json;
-  // Modules wrap their answer once more.
-  return reply.error ? { error: reply.error } : { result: reply.result?.result ?? reply.result };
-}
+  return JSON.parse(output.trim().split("\n").at(-1)!) as Reply;
+};
 
 /** Waits without blocking this process, because the stand-in answers from it. */
-async function until<T>(limitMs: number, probe: () => T | undefined): Promise<T | undefined> {
+async function until<T>(limitMs: number, probe: () => T | undefined | Promise<T | undefined>): Promise<T | undefined> {
   const started = Date.now();
   for (;;) {
-    const found = probe();
+    const found = await probe();
     if (found !== undefined || Date.now() - started > limitMs) return found;
     await Bun.sleep(1_000);
   }
@@ -53,7 +59,7 @@ function onceTheHubAnswers(command: string): Promise<ReturnType<typeof shell> | 
 }
 
 /** Replaces the installed daemon with the test build; everything else stays as Setup installed it. */
-async function useTestDaemon(program: string, waitForAll: () => void): Promise<void> {
+export async function useTestDaemon(program: string): Promise<void> {
   const built = await Bun.build({ entrypoints: [join(import.meta.dir, "call.ts")], target: "bun" });
   if (!built.success) throw new Error(`call.ts doesn't build: ${built.logs.join("\n")}`);
   const script = join(tmpdir(), "ck-stack-call.js");
@@ -71,23 +77,22 @@ ExecStart=
 ExecStart="$HOME/.local/share/cortexkit/bin/ckdev-subc" --config-store-root "$HOME/.local/share/cortexkit/config-store"
 X
 systemctl --user daemon-reload && systemctl --user restart cortexkit-subc.service`, USER);
-  waitForAll();
 }
 
-export async function firstChat(testDaemon: string, check: Check, waitForAll: () => void): Promise<void> {
-  await useTestDaemon(testDaemon, waitForAll);
+/** `person` is a paired app; without one, the test daemon presents this suite as the app. */
+export async function firstChat(check: Check, person: App = presentedApp): Promise<void> {
   const fileText = `written-${randomBytes(6).toString("hex")}`;
   const standIn = new StandIn(fileText);
   await standIn.start();
   try {
-    await tellTheStory(fileText, standIn, check);
+    await tellTheStory(fileText, standIn, check, async (...call) => unwrapped(await person(...call)));
   } finally {
     writeFileSync("stack-chat.json", `${JSON.stringify(standIn.served, null, 2)}\n`);
     await standIn.stop();
   }
 }
 
-async function tellTheStory(fileText: string, standIn: StandIn, check: Check): Promise<void> {
+async function tellTheStory(fileText: string, standIn: StandIn, check: Check, app: App): Promise<void> {
   // What Setup should have installed for the first hire.
   let packages = "";
   const defaults = await until(120_000, () => {
@@ -111,13 +116,16 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check): P
   check("a project is registered", register?.exitCode === 0, register?.exitCode === 0 ? "" : register?.output ?? "the message hub was not ready for two minutes");
   const project = must("./ck projects list", USER).match(new RegExp(`(pj-[0-9a-f]+)\\s+app-${run}`))?.[1];
   if (!project) return;
-  app("entorhinal", "assign_workspace", { projectId: project, workspaceId: "wk-home", workspaceName: "Home", requestKey: `workspace-${run}` });
+  // Changing a workspace asks a paired app to sign with its approval key, which only the real apps
+  // have. So the test daemon's app does this one step.
+  const placed = await presentedApp("entorhinal", "assign_workspace", { projectId: project, workspaceId: "wk-home", workspaceName: "Home", requestKey: `workspace-${run}` });
+  if (placed.error) return check("the project gets a workspace", false, JSON.stringify(placed.error));
 
   const asked = Date.now();
   let last: Json = {};
   let requestKey: string = randomUUID();
-  const hired = await until(HIRE_WAIT_MS, () => {
-    const reply = app("prefrontal", "agent.hire", {
+  const hired = await until(HIRE_WAIT_MS, async () => {
+    const reply = await app("prefrontal", "agent.hire", {
       request_key: requestKey, name: `Bea ${run}`, tag: `bea-${run}`, purpose: "Look after the test project.",
       placement: { project_id: project }, harness: "broca", model: { provider: KEY, model: MODEL },
     });
@@ -136,24 +144,24 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check): P
   check(`the first hire doesn't keep a person waiting (${seconds} s)`, seconds <= 60);
   const fonso = hired?.result?.agent_id as string | undefined;
   if (!fonso) return;
-  const session = await until(60_000, () => {
-    const agents = (app("prefrontal", "fleet.status", {}).result?.agents ?? []) as Json[];
+  const session = await until(60_000, async () => {
+    const agents = ((await app("prefrontal", "fleet.status", {})).result?.agents ?? []) as Json[];
     return agents.find((a) => a.agentId === fonso)?.residence?.session as string | undefined;
   });
   check("the new Fonso has a chat", session !== undefined);
   if (!session) return;
 
-  const page = (): Json => app("occipital", "session.transcript_page", { session, harness: "broca", limit: 40, acceptTurnEnds: true, acceptTurnSaid: true }).result ?? {};
+  const page = async (): Promise<Json> => (await app("occipital", "session.transcript_page", { session, harness: "broca", limit: 40, acceptTurnEnds: true, acceptTurnSaid: true })).result ?? {};
   const said = (messages: Json[]): string[] => messages.flatMap((m) => (m.parts ?? []) as Json[]).filter((p) => p.type === "message").map((p) => String(p.text));
 
   /** Sends a message as the person and waits for a `say` that `expected` accepts. */
   const ask = async (what: string, message: string, expected: (answer: string) => boolean): Promise<void> => {
     const id = randomUUID();
-    const sent = app("occipital", "session.enqueue_user_message", { session, harness: "broca", clientMessageId: id, text: message });
+    const sent = await app("occipital", "session.enqueue_user_message", { session, harness: "broca", clientMessageId: id, text: message });
     if (!sent.result?.ok) return check(what, false, JSON.stringify(sent));
     let latest: Json = {};
-    const answer = await until(TURN_WAIT_MS, () => {
-      latest = page();
+    const answer = await until(TURN_WAIT_MS, async () => {
+      latest = await page();
       const messages = (latest.messages ?? []) as Json[];
       const asked = messages.findIndex((m) => m.clientMessageId === id);
       return asked < 0 ? undefined : said(messages.slice(asked + 1)).find(expected);
@@ -174,11 +182,11 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check): P
   // Shared rooms live on the message hub, which Setup creates also on a single computer.
   await ask("a room takes a post", `${MARK.room}: please open a room and post in it.`, (a) => a.startsWith("The room says:") && !a.includes("NOT recorded"));
 
-  const costs = await until(120_000, () => {
-    const priced = chargedModels(startedAt);
-    return ["opus", "sonnet", "haiku"].every((name) => priced.some((model) => model.includes(name))) ? priced : undefined;
-  });
-  check("the Spending Tracker priced the Fonso, the worker and the lookup", costs !== undefined, costs ? "" : `priced so far: ${chargedModels(startedAt).join(", ") || "nothing"}`);
+  // Routing chooses the worker's and the lookup's model, so compare with what was really used.
+  const used = [...new Set(standIn.served.filter((call) => call.who !== "other").map((call) => call.model))];
+  const missing = await until(120_000, () => (used.every((model) => chargedModels(startedAt).includes(model)) ? [] : undefined))
+    ?? used.filter((model) => !chargedModels(startedAt).includes(model));
+  check(`the Spending Tracker priced every model that ran (${used.join(", ")})`, missing.length === 0, missing.length === 0 ? "" : `without a price: ${missing.join(", ")}`);
 }
 
 /** The models with a priced call since `sinceMs`, from the Spending Tracker's own store. */

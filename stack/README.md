@@ -17,9 +17,10 @@ This one takes the configuration from Setup, so it can't drift from a real insta
 4. After the start has settled, a minute passes in which no module warns about anything.
 5. All of this again after a restart of the service, which is what a reboot does, and after the
    message bus is killed.
-
 6. With `--account`: the computer signs in to a CortexKit account with a passkey, through a real
-   browser and the real account service. At the end of the run it leaves the account again.
+   browser and the real account service. With `--app`, an Alfonso app without a screen joins the
+   account and pairs with the computer, and plays the person in step 7. At the end of the run both
+   leave the account again.
 7. With `--test-daemon`: a customer's first day. A project is added, a first Fonso is hired; it
    reads a file and answers, asks for a lookup, gives a job to a worker that commits, and posts in a
    room. The Spending Tracker must price all of it. The AI provider is a stand-in with prepared
@@ -54,6 +55,10 @@ from a list.
 cargo build -p subc-core --features test-support --bin ck-subc-under-test
 bun stack/run.ts --packages <folder> --ck <ck> --test-daemon <ck-subc-under-test>
 ```
+
+The app is `fed-app-stdio` from [cortexkit/callosum](https://github.com/cortexkit/callosum)
+(`cargo build --release --locked -p fed-app-stdio`). Without it, the test daemon presents this suite
+as the app.
 
 Signing in needs an account that only tests use, Google Chrome, and the passkey as JSON on standard
 input (`rpId`, `credentialId`, `privateKey`, `userHandle`).

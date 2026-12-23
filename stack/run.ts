@@ -5,6 +5,7 @@
  *
  *   bun stack/run.ts --packages <folder> --ck <test-support ck> [--with ck-broca=/path/to/build]...
  *     [--account <id> --chrome <program>]    also sign in; the account's passkey as JSON on stdin (sign-in.ts)
+ *     [--app <fed-app-stdio>]                 also pair an app without a screen (paired-app.ts); needs --account
  *     [--test-daemon <ck-subc-under-test>]   also hire a Fonso and give it work (chat.ts)
  *
  * It creates a Linux user called `cktest` and deletes that user at the start of each run, so run
@@ -15,11 +16,12 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import type { Passkey } from "./browser.js";
-import { firstChat } from "./chat.js";
+import { firstChat, useTestDaemon } from "./chat.js";
 import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
 import { must, shell, USER } from "./computer.js";
+import { PairedApp } from "./paired-app.js";
 import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
-import { removeThisComputer, signIn } from "./sign-in.js";
+import { removeThisComputer, signIn, signInForApp } from "./sign-in.js";
 
 const PORT = 8765;
 const READY_WAIT_MS = 300_000;
@@ -82,6 +84,17 @@ function waitForAll(expected: number): { seconds: number; waiting: string[] } {
   return { seconds: Math.round((Date.now() - started) / 1000), waiting };
 }
 
+/** Without a model nobody can hire or ask anything, however healthy the modules are. */
+function secondsToFirstModel(): number | undefined {
+  const started = Date.now();
+  while (Date.now() - started < READY_WAIT_MS) {
+    const status = shell("./ck models status --json 2>/dev/null", USER);
+    if (status.exitCode === 0 && (JSON.parse(status.output) as { model_count: number }).model_count > 0) return Math.round((Date.now() - started) / 1000);
+    Bun.sleepSync(1_000);
+  }
+  return undefined;
+}
+
 const readLines = new Map<string, number>();
 
 /** What the logs complained about since the last call. */
@@ -116,13 +129,15 @@ function checkLogs(when: string): void {
   Bun.sleepSync(QUIET_MS);
   const later = newComplaints();
   check(`${when}: no complaint in a quiet minute afterwards`, later.length === 0, show(later));
-  const unhealthy = modules().filter((m) => m.health !== "healthy").map((m) => `${m.name}: ${m.health}`);
+  // The second line of `ck health` is the module's own sentence about its state.
+  const reason = (name: string): string => shell(`./ck health ${name}`, USER).output.split("\n")[1]?.trim() ?? "no reason given";
+  const unhealthy = modules().filter((m) => m.health !== "healthy").map((m) => `${m.name}: ${m.health}. ${reason(m.name)}`);
   check(`${when}: everything is still healthy`, unhealthy.length === 0, unhealthy.join("\n"));
 }
 
-function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; replacements: Record<string, string> } {
+function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; replacements: Record<string, string> } {
   const replacements: Record<string, string> = {};
-  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome";
+  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "";
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
     if (!value) throw new Error(`${flag} needs a value`);
@@ -131,14 +146,15 @@ function options(argv: string[]): { packages: string; ck: string; testDaemon: st
     else if (flag === "--test-daemon") testDaemon = resolve(value);
     else if (flag === "--account") account = value;
     else if (flag === "--chrome") chrome = value;
+    else if (flag === "--app") app = resolve(value);
     else if (flag === "--with" && value.includes("=")) replacements[value.slice(0, value.indexOf("="))] = resolve(value.slice(value.indexOf("=") + 1));
     else throw new Error(`unknown option ${flag} ${value}`);
   }
   if (!packages || !ck) throw new Error("usage: bun stack/run.ts --packages <folder> --ck <test-support ck> [--with name=path]...");
-  return { packages, ck, testDaemon, account, chrome, replacements };
+  return { packages, ck, testDaemon, account, chrome, app, replacements };
 }
 
-const { packages, ck, testDaemon, account, chrome, replacements } = options(process.argv.slice(2));
+const { packages, ck, testDaemon, account, chrome, app, replacements } = options(process.argv.slice(2));
 const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
 const shape = must(`${ck} --ck-build-shape`).trim();
@@ -164,6 +180,9 @@ try {
     const left = summary.filter((line) => /^\s+-\s/.test(line) && !MAY_BE_UNSUPPORTED.some((name) => line.includes(`(${name})`)));
     check("Setup leaves nothing out", left.length === 0, left.join("\n"));
 
+    const models = secondsToFirstModel();
+    check(models === undefined ? "a model can be chosen" : `a model can be chosen ${models} s after Setup`, models !== undefined && models <= 30);
+
     const first = waitForAll(1);
     const count = modules().length;
     check(`all ${count} modules are healthy after ${first.seconds} s`, first.waiting.length === 0, first.waiting.join("\n"));
@@ -181,25 +200,37 @@ try {
     check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
     checkLogs("after the message bus died");
 
+    const passkey = account ? (JSON.parse(await Bun.stdin.text()) as Passkey) : undefined;
     let signedIn = false;
-    if (account) {
-      const passkey = JSON.parse(await Bun.stdin.text()) as Passkey;
+    if (passkey) {
       signedIn = await attempt("the computer signs in with a passkey", () => signIn({ id: account, passkey, chrome }));
     } else {
       console.log("SKIP  signing in: it needs --account <id> and that account's passkey on stdin");
     }
 
+    let appLeaves: (() => Promise<void>) | undefined;
     if (testDaemon) {
-      await attempt("the first day runs to its end", () => firstChat(testDaemon, check, () => {
-        const back = waitForAll(count);
-        check(`all ${count} modules are healthy with the test daemon`, back.waiting.length === 0, back.waiting.join("\n"));
-      }));
+      await useTestDaemon(testDaemon);
+      const fourth = waitForAll(count);
+      check(`all ${count} modules are healthy with the test daemon`, fourth.waiting.length === 0, fourth.waiting.join("\n"));
+
+      // Pairing asks for "Verify it's you", which only the test daemon can answer without a person.
+      let paired: PairedApp | undefined;
+      if (signedIn && passkey && app) {
+        const device = new PairedApp(app);
+        const forApp = () => signInForApp({ id: account, passkey, chrome });
+        appLeaves = () => device.leave(forApp);
+        const joined = await attempt("an app joins the account", async () => device.join(account, await forApp()));
+        if (joined && await attempt("the app pairs with the computer", () => device.pair())) paired = device;
+      }
+      await attempt("the first day runs to its end", () => firstChat(check, paired && ((module, method, params) => paired!.call(module, method, params))));
       checkLogs("after the first chat");
     } else {
       console.log("SKIP  the first chat: it needs --test-daemon <ck-subc-under-test>");
     }
 
-    // Also after a failure above, or the account fills up with computers that are gone.
+    // Also after a failure above, or the account fills up with devices that are gone.
+    if (appLeaves) await attempt("the app leaves the account again", appLeaves);
     if (signedIn) await attempt("the computer leaves the account again", removeThisComputer);
   }
 } finally {
