@@ -834,7 +834,7 @@ test("floats every E2E sibling checkout to its default branch and runs nightly",
   // A floating suite that only fires on push samples the fleet at moments this
   // repository happens to change, which is uncorrelated with when siblings break.
   const schedules = (record(e2e.on, "E2E triggers").schedule ?? []) as Array<Record<string, unknown>>;
-  expect(schedules.map((entry) => entry.cron)).toEqual(["0 3 * * *"]);
+  expect(schedules.map((entry) => entry.cron)).toEqual(["23 2 * * *"]);
 
   // Without this, a red nightly run does not identify the six commits it built, and
   // the first diagnostic step becomes guessing at sibling history.

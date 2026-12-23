@@ -9,8 +9,9 @@ on:
   # rather than whenever someone next pushes to this repository. The suite builds
   # each sibling's default branch (see the checkouts below), so with no schedule it
   # would only ever sample the fleet at the moments this repo happened to change.
+  # Not at a full hour, when GitHub's queue is longest and it may drop scheduled runs.
   schedule:
-    - cron: "0 3 * * *"
+    - cron: "23 2 * * *"
 
 # No job here holds a secret, so a pull request from a fork runs exactly what master runs.
 # tests/chaos/foundation-workflow.test.ts fails if a secret or a token is added. The two jobs
