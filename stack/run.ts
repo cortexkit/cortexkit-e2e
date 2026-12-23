@@ -135,6 +135,15 @@ function checkLogs(when: string): void {
   check(`${when}: everything is still healthy`, unhealthy.length === 0, unhealthy.join("\n"));
 }
 
+interface Finding { id: string; owner: string; severity: string; summary: string }
+
+/** The computer's own check-up, which a person runs first when something seems wrong. */
+function checkDoctor(when: string): void {
+  const result = shell("./ck doctor --json 2>/dev/null", USER);
+  const findings = (JSON.parse(result.output) as { findings: Finding[] }).findings.filter((f) => f.severity !== "info");
+  check(`${when}: \`ck doctor\` finds nothing wrong`, findings.length === 0, findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n"));
+}
+
 function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; replacements: Record<string, string> } {
   const replacements: Record<string, string> = {};
   let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "";
@@ -187,6 +196,7 @@ try {
     const count = modules().length;
     check(`all ${count} modules are healthy after ${first.seconds} s`, first.waiting.length === 0, first.waiting.join("\n"));
     checkLogs("after the installation");
+    checkDoctor("after the installation");
 
     // What a reboot does. `ck stack stop` would ask a person to confirm.
     must("systemctl --user restart cortexkit-subc.service", USER);

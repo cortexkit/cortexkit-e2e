@@ -70,7 +70,8 @@ export function packAll(source: PackageSource, directory: string, baseUrl: strin
     for (const name of [...component.programs, ...(component.extra?.[source.target] ?? [])]) {
       const file = `${name}-${source.target}.zip`;
       pack(pathOf(name), name, join(directory, file));
-      assets[name] = describe(join(directory, file), baseUrl);
+      // The daemon recognizes a running program as ours by this checksum.
+      assets[name] = { ...describe(join(directory, file), baseUrl), executable_sha256: sha256(readFileSync(pathOf(name))) };
     }
     for (const name of component.archives ?? []) {
       const file = `${name}-${source.target}.zip`;
