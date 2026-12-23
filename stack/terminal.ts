@@ -30,6 +30,30 @@ export class Terminal {
     }
   }
 
+  /** Answers each question that comes, in any order and as often as it comes, until the command ends. */
+  async converse(answers: readonly (readonly [RegExp, string])[], limitMs: number): Promise<{ exitCode: number | null; said: string }> {
+    let from = 0;
+    for (const started = Date.now(); this.process.exitCode === null && Date.now() - started < limitMs;) {
+      const next = answers.map(([question, answer]) => ({ answer, match: this.output.slice(from).match(question) }))
+        .filter(({ match }) => match !== null).sort((a, b) => a.match!.index! - b.match!.index!)[0];
+      if (next) {
+        from += next.match!.index! + next.match![0].length;
+        this.type(next.answer);
+      }
+      await Bun.sleep(200);
+    }
+    const exitCode = this.process.exitCode;
+    this.process.kill();
+    return { exitCode, said: this.withoutSecrets().trim() };
+  }
+
+  /** Everything the command prints, whichever way it ends. */
+  async whole(): Promise<string> {
+    await Promise.race([this.process.exited, Bun.sleep(WAIT_MS)]);
+    this.process.kill();
+    return this.withoutSecrets().trim();
+  }
+
   type(line: string): void {
     this.process.stdin.write(`${line}\n`);
     void this.process.stdin.flush();

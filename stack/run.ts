@@ -6,10 +6,14 @@
  *   bun stack/run.ts --packages <folder> --ck <test-support ck> [--with ck-broca=/path/to/build]...
  *     [--account <id> --chrome <program>]    also sign in; the account's passkey as JSON on stdin (sign-in.ts)
  *     [--app <fed-app-stdio>]                 also pair an app without a screen (paired-app.ts); needs --account
+ *     [--phone <phone-probe>]                 also pair Alfonso for Android without its screens (phone.ts); needs --account
  *     [--test-daemon <ck-subc-under-test>]   also hire a Fonso and give it work (chat.ts)
+ *     [--role additional]                     install the person's second computer and stop there (two-computers.ts)
+ *     [--search-model qwen3-embedding-0.6b]   also download the model for search by meaning; needs a graphics card
  *
- * It creates a Linux user called `cktest` and deletes that user at the start of each run, so run
- * it on a throwaway computer: systemd, sudo without a password, and nothing else named cktest.
+ * It creates a Linux user called `cktest` (or CK_STACK_USER) and deletes that user at the start of
+ * each run, so run it on a throwaway computer: systemd, sudo without a password, npm, and nothing
+ * else with that name. CortexKit's ports must be free, so no other user may run it meanwhile.
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,16 +23,22 @@ import type { Passkey } from "./browser.js";
 import { firstChat, useTestDaemon } from "./chat.js";
 import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
 import { must, shell, USER } from "./computer.js";
+import { setUpConfirmation } from "./confirm.js";
+import { newCustomer } from "./customer.js";
 import { PairedApp } from "./paired-app.js";
+import { Phone } from "./phone.js";
 import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
 import { removeThisComputer, signIn, signInForApp } from "./sign-in.js";
 
 const PORT = 8765;
+const LOGIN_UNIT = "ck-stack-login";
 const READY_WAIT_MS = 300_000;
 // How long nothing may complain once everything is ready. Retries that began during the start
 // pause for up to two minutes, so a shorter wait before it would catch their last words.
 const SETTLE_MS = 150_000;
 const QUIET_MS = 60_000;
+// Many small rented servers have 4 GB in all.
+const MEMORY_LIMIT_MIB = 3_500;
 
 /** Parts Setup may leave out on a computer without the hardware for them. */
 const MAY_BE_UNSUPPORTED = ["synapse"];
@@ -49,14 +59,30 @@ async function attempt(what: string, part: () => Promise<void>): Promise<boolean
 function freshUser(ck: string): void {
   if (shell(`id ${USER}`).exitCode === 0) {
     shell("systemctl --user stop cortexkit-subc.service", USER);
-    shell(`sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo find /tmp /var/tmp -xdev -user ${USER} -delete; sudo userdel -rf ${USER}`);
+    shell(`sudo systemctl stop ${LOGIN_UNIT}; sudo loginctl disable-linger ${USER}; sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo find /tmp /var/tmp -xdev -user ${USER} -delete; sudo rm -f /usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u$(id -u ${USER}).policy; sudo userdel -rf ${USER}`);
   }
-  must(`sudo useradd -m -s /bin/bash ${USER} && sudo loginctl enable-linger ${USER}`);
+  // The person is logged in, as over SSH, until `logOut`.
+  must(`sudo useradd -m -s /bin/bash ${USER} && sudo systemd-run --quiet --collect --unit=${LOGIN_UNIT} -p PAMName=login -p User=${USER} sleep infinity`);
+  // As on a rented server: administrator rights, but no password.
+  must(`sudo tee /etc/sudoers.d/${USER} <<< '${USER} ALL=(ALL) NOPASSWD: ALL'`);
   must(`for i in $(seq 1 30); do sudo test -S /run/user/$(id -u ${USER})/bus && exit 0; sleep 1; done; exit 1`);
   // Where the public installer puts `ck` before it starts Setup, with its folder permissions;
   // other programs look for it there.
   must(`install -m 644 ${ck} /tmp/ck-stack-ck`);
   must(`umask 077 && mkdir -p ~/.local/share/cortexkit && mkdir -m 755 ~/.local/share/cortexkit/cmd && install -m 755 /tmp/ck-stack-ck ~/.local/share/cortexkit/cmd/ck && ln -s ~/.local/share/cortexkit/cmd/ck ~/ck`, USER);
+}
+
+/** On a computer without a desktop everything stops when the person logs out, unless they follow Setup's advice. */
+function logOut(setupLog: string): void {
+  check("Setup says that work stops at the logout, and what keeps it running", setupLog.includes("loginctl enable-linger"));
+  // Typed in a login of its own, because the system refuses it from outside of one.
+  const { exitCode, output } = shell(`sudo systemd-run --quiet --wait --pipe --collect -p PAMName=login -p User=${USER} loginctl enable-linger`);
+  check("that command works without administrator rights", exitCode === 0, output);
+  if (exitCode !== 0) must(`sudo loginctl enable-linger ${USER}`);
+  must(`sudo systemctl stop ${LOGIN_UNIT}`);
+  Bun.sleepSync(60_000);
+  const running = modules().filter((m) => m.state === "running").length;
+  check(`a minute after the logout, ${running} modules are still running`, running > 0);
 }
 
 interface ModuleState { name: string; state: string; health: string }
@@ -135,6 +161,17 @@ function checkLogs(when: string): void {
   check(`${when}: everything is still healthy`, unhealthy.length === 0, unhealthy.join("\n"));
 }
 
+/**
+ * The memory of all CortexKit programs with nobody using them. Pss splits a page that several
+ * programs share between them, so the sum is what the computer really gives up.
+ */
+function checkMemory(): void {
+  const lines = must(`for p in $(ps -u ${USER} -o pid=); do exe=$(sudo readlink /proc/$p/exe) || continue; case "$exe" in */share/cortexkit/*) pss=$(sudo awk '/^Pss:/ {print $2}' /proc/$p/smaps_rollup) && echo "$(basename "$exe") $pss";; esac; done 2>/dev/null; true`);
+  const programs = lines.trim().split("\n").map((line) => line.split(" ")).map(([name, kib]) => ({ name, mib: Math.round(Number(kib) / 1024) })).sort((a, b) => b.mib - a.mib);
+  const sum = programs.reduce((total, program) => total + program.mib, 0);
+  check(`all modules together take ${sum} MiB of memory`, sum <= MEMORY_LIMIT_MIB, `most: ${programs.slice(0, 6).map((p) => `${p.name} ${p.mib}`).join(", ")}`);
+}
+
 interface Finding { id: string; owner: string; severity: string; summary: string }
 
 /** The computer's own check-up, which a person runs first when something seems wrong. */
@@ -144,9 +181,9 @@ function checkDoctor(when: string): void {
   check(`${when}: \`ck doctor\` finds nothing wrong`, findings.length === 0, findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n"));
 }
 
-function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; replacements: Record<string, string> } {
+function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; phone: string; additional: boolean; searchModel: string; replacements: Record<string, string> } {
   const replacements: Record<string, string> = {};
-  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "";
+  let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "", phone = "", additional = false, searchModel = "";
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
     if (!value) throw new Error(`${flag} needs a value`);
@@ -156,14 +193,17 @@ function options(argv: string[]): { packages: string; ck: string; testDaemon: st
     else if (flag === "--account") account = value;
     else if (flag === "--chrome") chrome = value;
     else if (flag === "--app") app = resolve(value);
+    else if (flag === "--phone") phone = resolve(value);
+    else if (flag === "--role" && value === "additional") additional = true;
+    else if (flag === "--search-model") searchModel = value;
     else if (flag === "--with" && value.includes("=")) replacements[value.slice(0, value.indexOf("="))] = resolve(value.slice(value.indexOf("=") + 1));
     else throw new Error(`unknown option ${flag} ${value}`);
   }
   if (!packages || !ck) throw new Error("usage: bun stack/run.ts --packages <folder> --ck <test-support ck> [--with name=path]...");
-  return { packages, ck, testDaemon, account, chrome, app, replacements };
+  return { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, replacements };
 }
 
-const { packages, ck, testDaemon, account, chrome, app, replacements } = options(process.argv.slice(2));
+const { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, replacements } = options(process.argv.slice(2));
 const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
 const shape = must(`${ck} --ck-build-shape`).trim();
@@ -179,13 +219,18 @@ try {
   const started = Date.now();
   // Setup runs beside this process, which has to stay free to serve the packages.
   const setup = Bun.spawn(["sudo", "-n", "-u", USER, "-H", "bash", "-c",
-    `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus CK_RELEASE_INDEX_URL=${baseUrl}/index.json CK_TEST_RELEASE_INDEX_PUBKEY=${LIST_PUBLIC_KEY}; cd ~; ./ck setup --yes --first-computer --safety-level balanced --key-path ~/vault.key --verbose > setup.log 2>&1`],
+    `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus CK_RELEASE_INDEX_URL=${baseUrl}/index.json CK_TEST_RELEASE_INDEX_PUBKEY=${LIST_PUBLIC_KEY}; cd ~; ./ck setup --yes ${additional ? "--add-computer" : "--first-computer"} --safety-level balanced --key-path ~/vault.key --verbose > setup.log 2>&1`],
     { cwd: "/", env: process.env });
   const exitCode = await setup.exited;
   const log = must("cat setup.log", USER);
   const summary = log.slice(log.lastIndexOf("\nDone.") + 1).split("\n").filter(Boolean);
   check(`Setup installs everything (${Math.round((Date.now() - started) / 1000)} s)`, exitCode === 0, exitCode === 0 ? summary[0] : log.slice(-3000));
-  if (exitCode === 0) {
+  if (exitCode === 0 && additional) {
+    logOut(log);
+    if (testDaemon) await useTestDaemon(testDaemon);
+    const ready = waitForAll(1);
+    check(`all modules are healthy after ${ready.seconds} s`, ready.waiting.length === 0, ready.waiting.join("\n"));
+  } else if (exitCode === 0) {
     const left = summary.filter((line) => /^\s+-\s/.test(line) && !MAY_BE_UNSUPPORTED.some((name) => line.includes(`(${name})`)));
     check("Setup leaves nothing out", left.length === 0, left.join("\n"));
 
@@ -196,7 +241,11 @@ try {
     const count = modules().length;
     check(`all ${count} modules are healthy after ${first.seconds} s`, first.waiting.length === 0, first.waiting.join("\n"));
     checkLogs("after the installation");
+    let password = "";
+    await attempt("the person sets up \"Verify it's you\"", async () => { password = await setUpConfirmation(check); });
     checkDoctor("after the installation");
+    checkMemory();
+    logOut(log);
 
     // What a reboot does. `ck stack stop` would ask a person to confirm.
     must("systemctl --user restart cortexkit-subc.service", USER);
@@ -210,6 +259,8 @@ try {
     check(`all ${count} modules are healthy again ${third.seconds + 10} s after the message bus died`, third.waiting.length === 0, third.waiting.join("\n"));
     checkLogs("after the message bus died");
 
+    await attempt("a new customer's computer has all that nobody sets up", () => newCustomer(check, modules().map((m) => m.name)));
+
     const passkey = account ? (JSON.parse(await Bun.stdin.text()) as Passkey) : undefined;
     let signedIn = false;
     if (passkey) {
@@ -218,29 +269,36 @@ try {
       console.log("SKIP  signing in: it needs --account <id> and that account's passkey on stdin");
     }
 
-    let appLeaves: (() => Promise<void>) | undefined;
+    const leaving: [string, () => Promise<void>][] = [];
+    /** Joins the account and pairs; undefined when that failed. */
+    const pairDevice = async <T extends PairedApp>(what: string, device: T, key: Passkey): Promise<T | undefined> => {
+      const forDevice = () => signInForApp({ id: account, passkey: key, chrome });
+      leaving.push([`${what} leaves the account again`, () => device.leave(forDevice)]);
+      const joined = await attempt(`${what} joins the account`, async () => device.join(account, await forDevice()));
+      return joined && await attempt(`${what} pairs with the computer`, () => device.pair(password)) ? device : undefined;
+    };
+    const paired = signedIn && passkey && app ? await pairDevice("an app", new PairedApp([app]), passkey) : undefined;
+    const pairedPhone = signedIn && passkey && phone ? await pairDevice("a phone", new Phone(phone), passkey) : undefined;
+
+    if (searchModel) {
+      const began = Date.now();
+      const { exitCode, output } = shell(`./ck synapse models download ${searchModel}`, USER);
+      check(`the model for search by meaning downloads (${Math.round((Date.now() - began) / 1000)} s)`, exitCode === 0, exitCode === 0 ? "" : output.slice(-1_000));
+    }
+
     if (testDaemon) {
       await useTestDaemon(testDaemon);
       const fourth = waitForAll(count);
       check(`all ${count} modules are healthy with the test daemon`, fourth.waiting.length === 0, fourth.waiting.join("\n"));
 
-      // Pairing asks for "Verify it's you", which only the test daemon can answer without a person.
-      let paired: PairedApp | undefined;
-      if (signedIn && passkey && app) {
-        const device = new PairedApp(app);
-        const forApp = () => signInForApp({ id: account, passkey, chrome });
-        appLeaves = () => device.leave(forApp);
-        const joined = await attempt("an app joins the account", async () => device.join(account, await forApp()));
-        if (joined && await attempt("the app pairs with the computer", () => device.pair())) paired = device;
-      }
-      await attempt("the first day runs to its end", () => firstChat(check, paired && ((module, method, params) => paired!.call(module, method, params))));
+      await attempt("the first day runs to its end", () => firstChat(check, paired && ((module, method, params) => paired.call(module, method, params)), searchModel !== "", pairedPhone));
       checkLogs("after the first chat");
     } else {
       console.log("SKIP  the first chat: it needs --test-daemon <ck-subc-under-test>");
     }
 
     // Also after a failure above, or the account fills up with devices that are gone.
-    if (appLeaves) await attempt("the app leaves the account again", appLeaves);
+    for (const [what, leave] of leaving) await attempt(what, leave);
     if (signedIn) await attempt("the computer leaves the account again", removeThisComputer);
   }
 } finally {

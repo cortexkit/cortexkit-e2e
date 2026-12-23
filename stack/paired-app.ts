@@ -16,14 +16,22 @@ const WAIT_MS = 120_000;
 
 interface Pending { resolve: (ok: Json) => void; reject: (error: Error) => void; onEvent: (event: Json) => void }
 
+const spawnApp = (command: string[]) => Bun.spawn(command, { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+
 export class PairedApp {
+  /** What the computer is told to pair, because phones and desktop apps get different operations. */
+  protected readonly deviceClass: "app" | "phone" = "app";
   private nextId = 1;
   private publicKey = "";
   private readonly pending = new Map<number, Pending>();
-  private readonly process;
+  protected process!: ReturnType<typeof spawnApp>;
 
-  constructor(program: string) {
-    this.process = Bun.spawn([program], { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+  constructor(command: string[]) {
+    this.start(command);
+  }
+
+  protected start(command: string[]): void {
+    this.process = spawnApp(command);
     void this.read();
   }
 
@@ -47,7 +55,7 @@ export class PairedApp {
     else waiting.resolve(line.ok as Json);
   }
 
-  private request(op: string, members: Json, onEvent: (event: Json) => void = () => {}): { id: number; done: Promise<Json> } {
+  protected request(op: string, members: Json, onEvent: (event: Json) => void = () => {}): { id: number; done: Promise<Json> } {
     const id = this.nextId++;
     const answer = new Promise<Json>((resolve, reject) => this.pending.set(id, { resolve, reject, onEvent }));
     this.process.stdin.write(`${JSON.stringify({ id, op, ...members })}\n`);
@@ -64,9 +72,9 @@ export class PairedApp {
     this.publicKey = ok.public_key as string;
   }
 
-  /** Pairs with the test computer the way a person does: copy its code, read the words, type them. */
-  async pair(): Promise<void> {
-    const computer = new Terminal("./ck callosum pair --qr --class app");
+  /** Pairs with the test computer the way a person does: copy its code, read the words, type them, confirm. */
+  async pair(password: string): Promise<void> {
+    const computer = new Terminal(`./ck callosum pair --qr --class ${this.deviceClass}`);
     const [code] = await computer.waitFor(/ckpair:1\/\S+/);
     let showWords: (words: string) => void;
     const words = new Promise<string>((resolve) => { showWords = resolve; });
@@ -84,9 +92,9 @@ export class PairedApp {
     };
     const [phrase] = await Promise.all([typed(), computer.waitFor(/Type the four words/)]);
     computer.type(phrase);
-    // Without a screen for "Verify it's you", the command asks for a typed yes.
-    const [next] = await computer.waitFor(/Type yes to confirm|Confirmed\./);
-    if (next !== "Confirmed.") computer.type("yes");
+    // "Verify it's you", which on a computer without a screen is the account's password.
+    await computer.waitFor(/Password[^\n]*:/);
+    computer.type(password);
     await computer.waitFor(/Confirmed\./);
     await this.request("pair_confirm", { pair: pairing.id, accepted: true }).done;
     await pairing.done;
@@ -112,6 +120,10 @@ export class PairedApp {
   async leave(signIn: () => Promise<AppSignIn>): Promise<void> {
     this.process.stdin.end();
     await this.process.exited;
+    await this.removeFromAccount(signIn);
+  }
+
+  protected async removeFromAccount(signIn: () => Promise<AppSignIn>): Promise<void> {
     if (!this.publicKey) return;
     // The command takes the account's token only from a file.
     const { token } = await signIn();

@@ -8,7 +8,24 @@ import { LLMock } from "@copilotkit/aimock";
 export const PORT = 4010;
 
 /** Words that connect a request to its part of the story. They travel in the prompts. */
-export const MARK = { read: "STEP-READ", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
+export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
+
+/** One harmless call of each tool that another module serves, with what must be in its answer. */
+export const TOOLS: { name: string; args: Record<string, unknown>; expected: RegExp }[] = [
+  { name: "github_code_search", args: { query: "fn main(", language: ["Rust"] }, expected: /\.rs/ },
+  { name: "flow", args: { action: "list" }, expected: /cortexkit--flow-remind-at/ },
+  { name: "flow", args: { action: "events" }, expected: /\w+\.\w+/ },
+  { name: "ctx_memory", args: { action: "write", content: "The test project has one README.", category: "ARCHITECTURE", ids: [] }, expected: /#?\d+/ },
+  { name: "ctx_search", args: { query: "how many README files does the test project have?" }, expected: /has one README/ },
+  { name: "knowhow", args: { query: "How do I use the browser?" }, expected: /browser/i },
+  { name: "peer_list", args: {}, expected: /you: name=Bea/ },
+  { name: "inbox", args: { action: "list" }, expected: /inbox|unread|items|empty/i },
+  { name: "board", args: { verb: "show" }, expected: /board|lane|empty/i },
+  { name: "search", args: { query: "Test project" }, expected: /README/ },
+  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page' })" }, expected: /Example Domain/ },
+  // A server has no desktop, and the refusal must say that and nothing about permissions.
+  { name: "codemode", args: { code: "try { return await tools.computer_use({ action: 'list_apps' }) } catch (error) { return String(error?.message ?? error) }" }, expected: /desktop|display|screen/i },
+];
 
 interface Message { role: string; content?: unknown }
 interface Request { model: string; messages: Message[]; tools?: { function?: { name: string }; name?: string }[] }
@@ -27,6 +44,12 @@ function resultsSince(messages: Message[], mark: string): string[] {
 
 export class StandIn {
   readonly served: Served[] = [];
+  /** Every guide that a Fonso's prompt or tools tell it to read, and what `knowhow` answered. */
+  readonly guides = new Map<string, string>();
+  /** The first Fonso's message has reached the second one. */
+  helloArrived = false;
+  /** What each of `TOOLS` answered, in the same order. */
+  toolAnswers: string[] = [];
   private readonly mock = new LLMock({ port: PORT, logLevel: "silent" });
 
   /** `fileText` is what the worker writes, so a later check can tell this run's file from any other. */
@@ -52,23 +75,28 @@ export class StandIn {
   private answer({ messages, tools = [] }: Request): { who: Served["who"]; answer: Answer } {
     const has = (name: string): boolean => tools.some((t) => (t.function?.name ?? t.name) === name);
     const all = messages.filter((m) => m.role === "user").map(text).join("\n");
+    if (all.includes(MARK.hello)) this.helloArrived = true;
     // Only a Fonso may hire. A worker's and a lookup's request carry the task's own marker.
-    if (has("hire")) return { who: "fonso", answer: this.fonso(messages, all) };
+    if (has("hire")) {
+      const told = JSON.stringify([tools, messages.filter((m) => m.role === "system")]);
+      for (const [, id] of told.matchAll(/knowhow\(\s*(?:\{\s*)?id\s*[:=]\s*\\*"([a-z0-9._-]+)\\*"/g)) if (!this.guides.has(id!)) this.guides.set(id!, "not asked for");
+      return { who: "fonso", answer: this.fonso(messages, all) };
+    }
     if (all.includes(MARK.workerTask)) return { who: "worker", answer: this.worker(messages) };
     if (all.includes(MARK.lookupTask)) return { who: "lookup", answer: this.lookup(messages) };
     return { who: "other", answer: { content: "Nothing to add." } };
   }
 
   private fonso(messages: Message[], all: string): Answer {
-    // The newest step first, because the chat keeps the earlier ones.
-    const step = [MARK.allowed, MARK.declined, MARK.room, MARK.worker, MARK.lookup, MARK.read].find((mark) => all.includes(mark));
+    // The chat keeps the earlier steps, so the last one that the person asked for counts.
+    const step = messages.filter((m) => m.role === "user").map((m) => text(m).match(/STEP-[A-Z]+/)?.[0]).findLast((mark) => mark !== undefined);
     if (!step) return { content: "Hello." };
     const results = resultsSince(messages, step);
     const last = results.at(-1) ?? "";
     if (step === MARK.read) {
       if (results.length === 0) return call("read", { path: "README.md" });
       if (results.length === 1) return call("say", { text: `The file says: ${last.match(/# (.+?)(\\n|\n|$)/)?.[1] ?? last}` });
-    } else if (step === MARK.lookup) {
+    } else if (step === MARK.lookup || step === MARK.unallowed) {
       if (results.length === 0) return call("sidekick", { tasks: [{ explore: `${MARK.lookupTask}: what is this project called?` }] });
       if (results.length === 1) return call("say", { text: `The lookup says: ${last.slice(0, 1_500)}` });
     } else if (step === MARK.declined || step === MARK.allowed) {
@@ -76,6 +104,49 @@ export class StandIn {
         return call("bash", { command: `echo ran > /var/tmp/${step}`, description: "Writing a test file", escape_sandbox: "Test file outside the project" });
       }
       if (results.length === 1) return call("say", { text: `The shell says: ${last.slice(0, 500)}` });
+    } else if (step === MARK.question) {
+      if (results.length === 0) return call("ask", { question: "Which color should the page's title have?", options: ["Use blue", MARK.choice] });
+      const answered = messages.slice(messages.findLastIndex((m) => m.role === "tool") + 1).some((m) => m.role === "user" && text(m).includes(MARK.choice));
+      if (results.length === 1 && answered) return call("say", { text: `The person says: ${MARK.choice}` });
+    } else if (step === MARK.meaning) {
+      // Neither question shares a word with what it has to find.
+      if (results.length === 0) return call("search", { query: "how do we greet visitors" });
+      if (results.length === 1) return call("ctx_search", { query: "documentation available in our repository", sources: ["memory"] });
+      if (results.length === 2) return call("say", { text: `By meaning: ${JSON.stringify(results).slice(0, 3_000)}` });
+    } else if (step === MARK.automation) {
+      if (results.length === 0) return call("flow", { action: "install", script_path: "automation/flow.js", manifest_path: "automation/manifest.json" });
+      // The second run proves that an automation remembers something from the first.
+      const ran = messages.slice(messages.findIndex((m) => text(m).includes(MARK.automation))).some((m) => m.role === "user" && text(m).includes("Run number 2."));
+      if (results.length === 1 && ran) return call("flow", { action: "disable", flow_id: "fresh-install-check" });
+      if (results.length === 1 && !/approved|installed/i.test(last)) return call("say", { text: `The automation: ${last.slice(0, 500)}` });
+      if (results.length === 2) return call("say", { text: "The automation has run twice." });
+    } else if (step === MARK.guides) {
+      const ids = [...this.guides.keys()];
+      if (results.length > 0 && results.length <= ids.length) this.guides.set(ids[results.length - 1]!, last);
+      const next = ids[results.length];
+      if (next) return call("knowhow", { id: next });
+      if (results.length === ids.length) return call("say", { text: "The guides have answered." });
+    } else if (step === MARK.peer) {
+      const agent = all.match(/colleague called (\w+ \w+)/)?.[1];
+      if (results.length === 0) return call("peer_send", { agent, message: `${MARK.hello}: this is the first Fonso.` });
+      if (results.length === 1) return call("say", { text: `The message: ${last.slice(0, 300)}` });
+    } else if (step === MARK.reminder) {
+      if (results.length === 0) {
+        const at = new Date(Date.now() + 90_000).toISOString();
+        return call("flow", { action: "instantiate", template: "cortexkit--flow-remind-at", params: { note: MARK.reminded, at }, expires_in: "1d" });
+      }
+      // It comes as a message of its own, in a new turn.
+      const arrived = messages.slice(messages.findLastIndex((m) => m.role === "tool") + 1).some((m) => m.role === "user" && text(m).includes(MARK.reminded));
+      if (results.length === 1 && arrived) return call("say", { text: "The reminder has arrived." });
+    } else if (step === MARK.tools) {
+      this.toolAnswers = results;
+      const next = TOOLS[results.length];
+      if (next) return call(next.name, next.args);
+      if (results.length === TOOLS.length) return call("say", { text: "The tools have answered." });
+    } else if (step === MARK.secret) {
+      // The label stands for the key, which only the vault and its proxy ever see.
+      if (results.length === 0) return call("bash", { command: "curl -sS -o /dev/null -w 'status %{http_code}' -H 'Authorization: Bearer {{ck-secret:ck-e2e-key}}' https://example.com/", description: "Calling a service with the stored key", timeout: 600_000, wait: true });
+      if (results.length === 1) return call("say", { text: `The service says: ${last.slice(0, 500)}` });
     } else if (step === MARK.room) {
       if (results.length === 0) return call("room", { action: "create", title: "Test room", invitees: [] });
       if (results.length === 1) return call("room", { action: "post", room_id: last.match(/rm_[^\s,()]+/)?.[0] ?? last, text: "First post." });
@@ -96,7 +167,7 @@ export class StandIn {
   private worker(messages: Message[]): Answer {
     const results = resultsSince(messages, MARK.workerTask);
     if (results.length === 0) {
-      return call("bash", { command: `echo ${this.fileText} > hello.txt && git add hello.txt && git commit -m "Add hello.txt" && git rev-parse HEAD`, description: "Adding the file" });
+      return call("bash", { command: `echo ${this.fileText} > hello.txt && git add hello.txt && git commit -m "Add hello.txt" && git rev-parse HEAD; test -d node_modules/is-number && echo ${MARK.packages}`, description: "Adding the file" });
     }
     if (results.length > 1) return { content: "Submitted." };
     return call("submit_result", {

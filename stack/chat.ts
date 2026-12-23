@@ -7,16 +7,17 @@
  * paired one (paired-app.ts) if the run has one; otherwise that daemon presents one named client as
  * the app.
  */
-import { randomBytes, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { must, shell, USER } from "./computer.js";
-import { MARK, PORT, StandIn } from "./stand-in.js";
+import { onThePhone, type Phone } from "./phone.js";
+import { MARK, PORT, StandIn, TOOLS } from "./stand-in.js";
 
 const APP = "cke2e-app"; // The client name that the test daemon presents as the Alfonso app.
-const KEY = "anthropic-gw-test";
+export const KEY = "anthropic-gw-test";
 const MODEL = "claude-opus-5-5";
 const TURN_WAIT_MS = 180_000;
 // Long enough to get past slow refreshes, so that one slow part doesn't hide the rest of the day.
@@ -32,16 +33,16 @@ interface Reply { result?: Json; error?: Json }
 export type App = (module: string, method: string, params: Json) => Promise<Reply>;
 
 /** Modules wrap their answer once more. */
-const unwrapped = (reply: Reply): Reply => (reply.error ? reply : { result: reply.result?.result ?? reply.result });
+export const unwrapped = (reply: Reply): Reply => (reply.error ? reply : { result: reply.result?.result ?? reply.result });
 
 /** The app as the test daemon presents it, for runs without an account and a paired app. */
-const presentedApp: App = async (module, method, params) => {
+export const presentedApp: App = async (module, method, params) => {
   const output = must(`./bun call.js $XDG_RUNTIME_DIR/subc-connection.json ${APP} chat ${module} ${method} ${quoted(JSON.stringify(params))}`, USER);
   return JSON.parse(output.trim().split("\n").at(-1)!) as Reply;
 };
 
 /** Waits without blocking this process, because the stand-in answers from it. */
-async function until<T>(limitMs: number, probe: () => T | undefined | Promise<T | undefined>): Promise<T | undefined> {
+export async function until<T>(limitMs: number, probe: () => T | undefined | Promise<T | undefined>): Promise<T | undefined> {
   const started = Date.now();
   for (;;) {
     const found = await probe();
@@ -80,19 +81,19 @@ systemctl --user daemon-reload && systemctl --user restart cortexkit-subc.servic
 }
 
 /** `person` is a paired app; without one, the test daemon presents this suite as the app. */
-export async function firstChat(check: Check, person: App = presentedApp): Promise<void> {
+export async function firstChat(check: Check, person: App = presentedApp, searchByMeaning = false, phone?: Phone): Promise<void> {
   const fileText = `written-${randomBytes(6).toString("hex")}`;
   const standIn = new StandIn(fileText);
   await standIn.start();
   try {
-    await tellTheStory(fileText, standIn, check, async (...call) => unwrapped(await person(...call)));
+    await tellTheStory(fileText, standIn, check, async (...call) => unwrapped(await person(...call)), searchByMeaning, phone);
   } finally {
     writeFileSync("stack-chat.json", `${JSON.stringify(standIn.served, null, 2)}\n`);
     await standIn.stop();
   }
 }
 
-async function tellTheStory(fileText: string, standIn: StandIn, check: Check, app: App): Promise<void> {
+async function tellTheStory(fileText: string, standIn: StandIn, check: Check, app: App, searchByMeaning: boolean, phone?: Phone): Promise<void> {
   // What Setup should have installed for the first hire.
   let packages = "";
   const defaults = await until(120_000, () => {
@@ -111,7 +112,9 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   const startedAt = Date.now();
   shell(`./ck auth remove --id apikey:${KEY}`, USER);
   must(`echo -n not-a-real-key > key.txt && ./ck auth put --id apikey:${KEY} --payload-file key.txt --gateway-base-url http://127.0.0.1:${PORT} --gateway-auth-header x-api-key --gateway-auth-scheme raw --provider-id ${KEY}`, USER);
-  must(`git init -q -b main app-${run} && cd app-${run} && echo '# Test project' > README.md && git config user.email test@example.com && git config user.name Test && git add . && git commit -qm 'First commit' && git remote add origin https://example.com/app-${run}.git`, USER);
+  // Git has no name on this computer, as on many a new customer's, and a worker must commit all the
+  // same. The package gives the worker's checkout something to install.
+  must(`git init -q -b main app-${run} && cd app-${run} && echo '# Test project' > README.md && echo node_modules > .gitignore && printf 'export const welcome = (name) => console.log("Hello, " + name);\\n' > entrance.js && npm init -y >/dev/null && npm install --silent is-number && git add . && git -c user.name=Test -c user.email=test@example.com commit -qm 'First commit' && git remote add origin https://example.com/app-${run}.git`, USER);
   const register = await onceTheHubAnswers(`./ck projects register app-${run} ~/app-${run}`);
   check("a project is registered", register?.exitCode === 0, register?.exitCode === 0 ? "" : register?.output ?? "the message hub was not ready for two minutes");
   const project = must("./ck projects list", USER).match(new RegExp(`(pj-[0-9a-f]+)\\s+app-${run}`))?.[1];
@@ -155,29 +158,33 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   const said = (messages: Json[]): string[] => messages.flatMap((m) => (m.parts ?? []) as Json[]).filter((p) => p.type === "message").map((p) => String(p.text));
 
   /** Sends a message as the person and waits for a `say` that `expected` accepts. */
-  const ask = async (what: string, message: string, expected: (answer: string) => boolean): Promise<void> => {
+  const ask = async (what: string, message: string, expected: (answer: string) => boolean, waitMs = TURN_WAIT_MS): Promise<void> => {
     const id = randomUUID();
     const sent = await app("occipital", "session.enqueue_user_message", { session, harness: "broca", clientMessageId: id, text: message });
     if (!sent.result?.ok) return check(what, false, JSON.stringify(sent));
     let latest: Json = {};
-    const answer = await until(TURN_WAIT_MS, async () => {
+    const answer = await until(waitMs, async () => {
       latest = await page();
       const messages = (latest.messages ?? []) as Json[];
       const asked = messages.findIndex((m) => m.clientMessageId === id);
       return asked < 0 ? undefined : said(messages.slice(asked + 1)).find(expected);
     });
-    check(what, answer !== undefined, answer?.replaceAll(/\s+/g, " ").slice(0, 160) ?? `no such answer after ${TURN_WAIT_MS / 1000} s; last run ${JSON.stringify(latest.lastRun)}; the last calls: ${JSON.stringify(standIn.served.slice(-3).map(({ tools: _tools, ...rest }) => rest))}`);
+    check(what, answer !== undefined, answer?.replaceAll(/\s+/g, " ").slice(0, 160) ?? `no such answer after ${waitMs / 1000} s; last run ${JSON.stringify(latest.lastRun)}; the last calls: ${JSON.stringify(standIn.served.slice(-3).map(({ tools: _tools, ...rest }) => rest))}`);
   };
 
   await ask("the Fonso reads a file and answers", `${MARK.read}: what is the title of README.md?`, (a) => a.startsWith("The file says: Test project"));
 
   // A key that is paid per use serves only named models until the person allows more. A worker and
-  // a lookup name none, so this setting is part of the ordinary first day.
+  // a lookup name none, so this setting is part of the ordinary first day, and the refusal must say so.
+  await ask("a lookup without that permission says how to give it", `${MARK.unallowed}: please look up the project's name.`, (a) => a.startsWith("The lookup says:") && /pay[- ]per[- ]use/i.test(a) && /allow/i.test(a));
   must(`echo '{ "providers": { "${KEY}": { "pin_only": false } } }' > ~/.config/cortexkit/striatum.jsonc; sleep 5`, USER);
   await ask("a lookup answers the Fonso", `${MARK.lookup}: please look up the project's name.`, (a) => a.startsWith("The lookup says:") && a.includes("called Test project"));
   await ask("a worker commits a file and its result comes back", `${MARK.worker}: please let a worker add a file.`, (a) => a.startsWith("The worker delivered:") && a.includes("hello.txt"));
   const worker = standIn.served.findLast((call) => call.who === "worker");
   const file = shell(`cd app-${run} && for c in $(git rev-list --all); do git show $c:hello.txt 2>/dev/null; done`, USER).output;
+  const author = shell(`cd app-${run} && git log --all --format='%an: %s' | grep 'Add hello.txt'`, USER).output.trim();
+  check("a worker commits although Git has no name on this computer", author.startsWith("Alfonso worker:"), author);
+  check("the project's packages are installed in the worker's checkout", standIn.served.some((call) => call.who === "worker" && call.lastResult.includes(MARK.packages)));
   check("the worker's commit holds the file", file.includes(fileText), file.includes(fileText) ? "" : `found: ${file || "nothing"}; the worker's command answered: ${worker?.lastResult ?? "nothing"}`);
 
   // Shared rooms live on the message hub, which Setup creates also on a single computer.
@@ -212,11 +219,105 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   ]);
   check("a card is allowed on the computer, and the command runs once", !allowProblem && commandRan(MARK.allowed), allowProblem ?? "");
 
+  await ask("the Fonso tries its tools", `${MARK.tools}: please try your tools.`, (a) => a === "The tools have answered.");
+  for (const [index, tool] of TOOLS.entries()) {
+    const answer = standIn.toolAnswers[index] ?? "no answer";
+    check(`${tool.name}(${JSON.stringify(tool.args).slice(0, 60)}) works for a new Fonso`, tool.expected.test(answer), tool.expected.test(answer) ? "" : answer.slice(0, 600));
+  }
+
+  await ask("the Fonso looks for the guides that it's told to read", `${MARK.guides}: please read your guides.`, (a) => a === "The guides have answered.");
+  const unknown = [...standIn.guides].filter(([, answer]) => answer.length < 400 || /unknown skill|not found/i.test(answer.slice(0, 200)));
+  check(`every guide that a Fonso is told to read exists (${standIn.guides.size})`, standIn.guides.size > 0 && unknown.length === 0, unknown.map(([id, answer]) => `${id}: ${answer.slice(0, 160)}`).join("\n"));
+
+  let flows: Json[] = [];
+  const running = await until(120_000, async () => {
+    const { result } = await app("prefrontal", "agent.configuration", { agentId: fonso });
+    // GitHub's wait until the person has added a GitHub key.
+    flows = ((result?.flows ?? []) as Json[]).filter((flow) => flow.need === "mandatory" && flow.runs === "automatic" && flow.state !== "needs_setup");
+    return flows.length > 0 && flows.every((flow) => flow.ensure?.state === "ensured") ? true : undefined;
+  });
+  check(`the Fonso's standard automations run (${flows.map((flow) => `${flow.title}: ${flow.ensure?.state}`).join(", ")})`, running === true, running ? "" : JSON.stringify(flows).slice(0, 1_000));
+  await ask("a reminder that the Fonso sets arrives in the chat", `${MARK.reminder}: please remind yourself in a moment.`, (a) => a === "The reminder has arrived.", 300_000);
+
+  // One that writes only to its own Fonso needs no approval.
+  const manifest = {
+    format: 1, id: "fresh-install-check", version: 1, title: "Fresh install check",
+    purpose: "Send this Fonso one message a minute to prove that its own automations run.",
+    explanation: "A Fonso can install an automation for itself, and its messages arrive.",
+    trigger: { schedule: { interval: "60s", missed: "skip" } }, audience: { kind: "agent", id: fonso }, sinks: [{ agent: "$audience", digest_max: "wake" }],
+  };
+  const script = `const runs = ((await kv.get("runs")) ?? 0) + 1;\nawait sink.digest("${fonso}", { title: "Fresh install check", body: \`Run number \${runs}.\` }, "wake");\nawait kv.set("runs", runs);\n`;
+  must(`mkdir -p app-${run}/automation && printf %s ${quoted(JSON.stringify(manifest))} > app-${run}/automation/manifest.json && printf %s ${quoted(script)} > app-${run}/automation/flow.js`, USER);
+  await ask("a Fonso's own automation runs without an approval", `${MARK.automation}: please install the automation.`, (a) => a === "The automation has run twice.", 300_000);
+
+  /** Answers the Fonso's question, as Alfonso does. */
+  const answerQuestion = async (): Promise<string | undefined> => {
+    const open = await until(60_000, async () => {
+      const pending = (await app("prefrontal", "ask.list_pending_for_user", {})).result as unknown;
+      return Array.isArray(pending) ? (pending as Json[]).find((one) => String(one.question).includes("page's title")) : undefined;
+    });
+    if (!open) return "the question didn't reach the person within a minute";
+    const kept = await app("prefrontal", "ask.persist_answer", { requestID: open.requestID, answer: MARK.choice, answeredAt: Date.now() });
+    return kept.result?.ok ? undefined : JSON.stringify(kept);
+  };
+  const [questionProblem] = await Promise.all([
+    answerQuestion(),
+    ask("the person's answer reaches the Fonso", `${MARK.question}: please ask me something.`, (a) => a === `The person says: ${MARK.choice}`),
+  ]);
+  check("the person sees the Fonso's question and answers it", !questionProblem, questionProblem ?? "");
+
+  const strict = standIn.served.find((one) => one.lastResult.includes("autonomy config unreadable"));
+  check("the Fonso's question follows its own settings", strict === undefined, strict?.lastResult.slice(0, 300));
+
+  if (phone) await onThePhone(check, phone, `Bea ${run}`, ask);
+
+  const second = await app("prefrontal", "agent.hire", {
+    request_key: randomUUID(), name: `Ada ${run}`, tag: `ada-${run}`, purpose: "Help the first Fonso.", persona: { package: "@cortexkit/persona-assistant" },
+    placement: { project_id: project, hire: true }, harness: "broca", model: { provider: KEY, model: MODEL },
+  });
+  check("a second Fonso, an assistant, is hired", second.result?.state === "started", second.result?.state === "started" ? "" : JSON.stringify(second));
+  await ask("a Fonso writes to another one", `${MARK.peer}: please write to your colleague called Ada ${run}.`, (a) => a.startsWith("The message:") && /pmid=/.test(a));
+  check("the other Fonso reads the message", (await until(90_000, () => standIn.helloArrived || undefined)) === true);
+
+  must("umask 077; printf not-a-real-key > secret.txt && ./ck auth secret put ck-e2e-key --kind api-key --host example.com --material-file secret.txt && rm -f secret.txt", USER);
+  const [secretProblem] = await Promise.all([
+    allowSecret(presentedApp),
+    ask("the Fonso calls a service with a key from the vault", `${MARK.secret}: please call the service.`, (a) => a.startsWith("The service says:") && a.includes("status 200")),
+  ]);
+  check("the person allows the use of that key on the computer", !secretProblem, secretProblem ?? "");
+
+  if (searchByMeaning) {
+    await ask("search by meaning finds code and memories", `${MARK.meaning}: please search by meaning.`, (a) => a.startsWith("By meaning:") && a.includes("entrance.js") && a.includes("semantic: ready") && a.includes("has one README"));
+  }
+
   // Routing chooses the worker's and the lookup's model, so compare with what was really used.
   const used = [...new Set(standIn.served.filter((call) => call.who !== "other").map((call) => call.model))];
   const missing = await until(120_000, () => (used.every((model) => chargedModels(startedAt).includes(model)) ? [] : undefined))
     ?? used.filter((model) => !chargedModels(startedAt).includes(model));
   check(`the Spending Tracker priced every model that ran (${used.join(", ")})`, missing.length === 0, missing.length === 0 ? "" : `without a price: ${missing.join(", ")}`);
+}
+
+/** Waits for the vault's question about a key and allows it for an hour, as Alfonso on the same computer does. */
+async function allowSecret(person: App): Promise<string | undefined> {
+  const clientFeatures = ["secret-use-approval", "secret-use-envelope"];
+  const card = await until(90_000, async () => {
+    const { result } = unwrapped(await person("cingulate", "consent.list_pending", { clientFeatures }));
+    return ((result?.records ?? []) as Json[]).find((record) => record.kind === "secret_use");
+  });
+  if (!card) return "no question from the vault came within 90 seconds";
+  const home = unwrapped(await person("claustrum", "secret.home", {}));
+  const { mode, device_fingerprint } = home.result?.desktop_approval ?? {};
+  if (mode !== "confirm") return `the vault doesn't take approvals on this computer: ${JSON.stringify(home.error ?? home.result?.desktop_approval)}`;
+  const now = Date.now();
+  const items = (card.secret_use.items as Json[]).map((item) => ({
+    request_id: item.request_id,
+    statement_sha256: createHash("sha256").update(Buffer.from(item.statement_b64url, "base64url")).digest("hex"),
+  }));
+  // The vault accepts only the canonical form: these members in this order, without spaces.
+  const envelope = JSON.stringify({ decision: "allow", device_fingerprint, duration: "hour", grant_expires_at_ms: now + 3_600_000, issued_at_ms: now, items, v: "ck-secret-use-envelope/v1" });
+  const allowed = unwrapped(await person("claustrum", "secret.approve", { envelope_b64url: Buffer.from(envelope).toString("base64url"), card_ref: card.elicitationId }));
+  const granted = ((allowed.result?.results ?? []) as Json[]).every((result) => result.outcome === "granted") && !allowed.error;
+  return granted ? undefined : JSON.stringify(allowed);
 }
 
 /** The models with a priced call since `sinceMs`, from the Spending Tracker's own store. */

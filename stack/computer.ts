@@ -1,7 +1,7 @@
 /** Commands on the test computer, as the test's own user or as the test user that owns the stack. */
 
 /** The Linux user the stack is installed for. */
-export const USER = "cktest";
+export const USER = process.env.CK_STACK_USER ?? "cktest";
 
 export interface Result { exitCode: number; output: string }
 

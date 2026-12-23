@@ -20,7 +20,9 @@ This one takes the configuration from Setup, so it can't drift from a real insta
 6. With `--account`: the computer signs in to a CortexKit account with a passkey, through a real
    browser and the real account service. With `--app`, an Alfonso app without a screen joins the
    account and pairs with the computer, and plays the person in step 7. At the end of the run both
-   leave the account again.
+   leave the account again. `--phone` adds a second device, Alfonso for Android without its screens:
+   its person sees the Fonso on the home page, answers a question, answers another one that was open
+   while the computer restarted, and opens the app again after Android has ended it.
 7. With `--test-daemon`: a customer's first day. A project is added, a first Fonso is hired; it
    reads a file and answers, asks for a lookup, gives a job to a worker that commits, and posts in a
    room. Two commands ask to leave the sandbox: the app declines one card, and the other is allowed
@@ -59,7 +61,7 @@ bun stack/run.ts --packages <folder> --ck <ck> --test-daemon <ck-subc-under-test
 
 The app is `fed-app-stdio` from [cortexkit/callosum](https://github.com/cortexkit/callosum)
 (`cargo build --release --locked -p fed-app-stdio`). Without it, the test daemon presents this suite
-as the app.
+as the app. The phone is `phone-probe` from cortexkit/alfonso-android (`scripts/build-probe.sh`).
 
 Signing in needs an account that only tests use, Google Chrome, and the passkey as JSON on standard
 input (`rpId`, `credentialId`, `privateKey`, `userHandle`).
