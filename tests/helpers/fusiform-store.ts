@@ -24,14 +24,15 @@ const MODULE_ID = "fusiform";
 /**
  * Copy a stopped Fusiform's folder: the store, its write-ahead log if one is left, and the
  * records of which signed catalog it holds. The lease stays behind because it belongs to one
- * running copy, and SQLite rebuilds `-shm`.
+ * running copy, and SQLite rebuilds `-shm`. Folders stay behind too: `logs/`, and the scratch
+ * folder that a stop during a download leaves; Fusiform fetches that release again.
  */
 function copyStore(source: string, target: string): void {
   mkdirSync(target, { recursive: true, mode: 0o700 });
-  for (const file of readdirSync(source)) {
-    if (file.endsWith(".lease") || file.endsWith("-shm")) continue;
+  for (const entry of readdirSync(source, { withFileTypes: true })) {
+    if (!entry.isFile() || entry.name.endsWith(".lease") || entry.name.endsWith("-shm")) continue;
     // A file-system clone where that is supported (APFS, Btrfs, XFS), a plain copy elsewhere.
-    copyFileSync(join(source, file), join(target, file), constants.COPYFILE_FICLONE);
+    copyFileSync(join(source, entry.name), join(target, entry.name), constants.COPYFILE_FICLONE);
   }
 }
 
