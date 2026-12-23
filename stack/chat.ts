@@ -18,7 +18,7 @@ import { MARK, PORT, StandIn, TOOLS } from "./stand-in.js";
 
 const APP = "cke2e-app"; // The client name that the test daemon presents as the Alfonso app.
 export const KEY = "anthropic-gw-test";
-const MODEL = "claude-opus-5-5";
+export const MODEL = "claude-opus-5-5";
 const TURN_WAIT_MS = 180_000;
 // Long enough to get past slow refreshes, so that one slow part doesn't hide the rest of the day.
 const HIRE_WAIT_MS = 15 * 60_000;
