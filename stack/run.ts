@@ -187,13 +187,16 @@ function checkDoctor(when: string): void {
   const list = (findings: Finding[]) => findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n");
   const wrong = () => (JSON.parse(shell("./ck doctor --json 2>/dev/null", USER).output) as { findings: Finding[] }).findings.filter((f) => f.severity !== "info");
   const findings = wrong();
-  // Ubuntu 24.04 forbids what the sandbox needs, unless an administrator allows it for `bwrap`.
-  const sandboxed = shell("bwrap --ro-bind / / true", USER).exitCode === 0;
+  // Ubuntu 24.04 forbids what the sandbox needs, unless an administrator allows it for `bwrap`. Ubuntu 22.04 and
+  // Red Hat 9 have a `bwrap` older than 0.8, which can't stop a command from making namespaces of its own.
+  const sandboxed = shell("bwrap --unshare-user --disable-userns --ro-bind / / true", USER).exitCode === 0;
   const weak = findings.filter((f) => f.id.startsWith("sandbox."));
   const others = findings.filter((f) => !weak.includes(f));
   check(`${when}: \`ck doctor\` finds nothing wrong`, others.length === 0 && (weak.length === 0) === sandboxed, list(findings));
   const repair = weak.map((f) => /`(sudo sh -c "[^`]+")`/.exec(f.summary)?.[1]).find(Boolean);
-  if (sandboxed || !repair) return check(`${when}: \`ck doctor\` says how to repair a weak sandbox`, sandboxed, list(weak));
+  // With a `bwrap` that is too old, only a newer Linux helps, so there is no command to name.
+  const tooOld = weak.some((f) => f.summary.includes("too old"));
+  if (sandboxed || !repair) return check(`${when}: \`ck doctor\` says how to repair a weak sandbox`, sandboxed || tooOld, list(weak));
   // Other test users need this computer as Ubuntu makes it, so the permission is taken back.
   const profile = "/etc/apparmor.d/bwrap-userns-restrict";
   try {
