@@ -94,11 +94,14 @@ export async function onThePhone(check: Check, phone: Phone, fonso: string, ask:
     const error = await problem(part);
     check(`phone: ${what}`, error === "", error);
   };
-  const answerQuestion = async (): Promise<void> => {
+  const openQuestion = async (): Promise<Json> => {
     const { rows } = await phone.wait("bell", { questions: 1 });
     const row = (rows as Json[]).find((one) => one.kind === "question" && String(one.words).includes("page's title"));
     if (!row) throw new Error(`the question isn't in the bell: ${JSON.stringify(rows)}`);
-    const { end } = await phone.tap("answer", { question: row.id, option: MARK.choice });
+    return row;
+  };
+  const answerQuestion = async (): Promise<void> => {
+    const { end } = await phone.tap("answer", { question: (await openQuestion()).id, option: MARK.choice });
     if (end !== "answered") throw new Error(`the answer ended with ${end}`);
   };
   const saysTheAnswer = (answer: string): boolean => answer === `The person says: ${MARK.choice}`;
@@ -138,4 +141,22 @@ export async function onThePhone(check: Check, phone: Phone, fonso: string, ask:
     if (standing !== "ready") throw new Error(`the phone is ${standing}`);
     await phone.wait("home", { fonso, is: "idle" });
   });
+
+  // The app sends an answer about a second after the tap, so one cut comes before that and one after.
+  // A person who still sees the question answers again. The Fonso has to get the answer either way.
+  for (const [when, ms] of [["before", 20], ["just after", 1_000]] as const) {
+    await Promise.all([
+      step(`Android ends the app ${when} it sends an answer, and the question can still be settled`, async () => {
+        const { id } = await openQuestion();
+        void problem(() => phone.tap("answer", { question: id, option: MARK.choice }));
+        await Bun.sleep(ms);
+        const standing = await phone.killAndOpen();
+        if (standing !== "ready") throw new Error(`the phone is ${standing}`);
+        // The page is empty until the computer has answered, so an empty one proves nothing at first.
+        const open = (await problem(() => phone.wait("bell", { questions: 1 }, 15_000))) === "";
+        if (open) await answerQuestion();
+      }),
+      ask(`phone: the Fonso gets the answer from the app that was ended ${when} sending`, `${MARK.question}: please ask me something.`, saysTheAnswer),
+    ]);
+  }
 }

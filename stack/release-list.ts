@@ -50,6 +50,8 @@ export interface PackageSource {
   ck: string;
   /** Programs to take from somewhere else than `packages`, by name: the builds under test. */
   replacements: Record<string, string>;
+  /** Alfonso, still packed, with its version, because the program doesn't print it. */
+  desktop?: { archive: string; version: string };
 }
 
 /** Pack every program into `directory` and return the list, refusing when a program is missing. */
@@ -87,6 +89,19 @@ export function packAll(source: PackageSource, directory: string, baseUrl: strin
       published_at_ms: Date.now(),
       assets: { [source.target]: assets },
       ...(component.stores ? { stores: component.stores } : {}),
+    };
+  }
+  if (source.desktop) {
+    const file = `alfonso-desktop-${source.target}.zip`;
+    writeFileSync(join(directory, file), readFileSync(source.desktop.archive));
+    const program = Bun.spawnSync(["unzip", "-p", source.desktop.archive, "alfonso-desktop"], { env: process.env, maxBuffer: 1024 * 1024 * 1024 }).stdout;
+    entries["alfonso-desktop"] = {
+      repository: "cortexkit/alfonso-desktop",
+      release: "test-alfonso-desktop",
+      version: source.desktop.version,
+      requires_core: null,
+      published_at_ms: Date.now(),
+      assets: { [source.target]: { "alfonso-desktop": { ...describe(join(directory, file), baseUrl), executable_sha256: sha256(program) } } },
     };
   }
   return { schema: 1, channel: "alpha", components: entries };

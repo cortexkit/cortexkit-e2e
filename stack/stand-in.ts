@@ -25,8 +25,8 @@ export const TOOLS: { name: string; args: Record<string, unknown>; expected: Reg
   { name: "inbox", args: { action: "list" }, expected: /inbox|unread|items|empty/i },
   { name: "board", args: { verb: "show" }, expected: /board|lane|empty/i },
   { name: "search", args: { query: "Test project" }, expected: /README/ },
-  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page', severity: { tier: 1, credential: false, financial: false } })" }, expected: /"http_status": 200/ },
-  // A server has no desktop, and the refusal must say that and nothing about permissions.
+  // A server has no desktop, and both refusals must say that and nothing about permissions.
+  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page', severity: { tier: 1, credential: false, financial: false } })" }, expected: /no desktop that the browser can open/ },
   { name: "codemode", args: { code: "try { return await tools.computer_use({ action: 'list_apps' }) } catch (error) { return String(error?.message ?? error) }" }, expected: /desktop|display|screen/i },
 ];
 

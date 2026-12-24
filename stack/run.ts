@@ -10,11 +10,12 @@
  *     [--test-daemon <ck-subc-under-test>]   also hire a Fonso and give it work (chat.ts)
  *     [--role additional]                     install the person's second computer and stop there (two-computers.ts)
  *     [--restarts no]                         leave out the restarts, when only the chat is of interest
+ *     [--desktop <version>=<archive>]         also install Alfonso for the desktop
  *     [--search-model qwen3-embedding-0.6b]   also download the model for search by meaning; needs a graphics card
  *
  * It creates a Linux user called `cktest` (or CK_STACK_USER) and deletes that user at the start of
  * each run, so run it on a throwaway computer: systemd, sudo without a password, npm, and nothing
- * else with that name. CortexKit's ports must be free, so no other user may run it meanwhile.
+ * else with that name. Another user of that computer may run CortexKit meanwhile.
  */
 import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -33,7 +34,7 @@ import { removeThisComputer, signIn, signInForApp } from "./sign-in.js";
 
 /** Two runs at once on one computer each serve their own list of packages. */
 const PORT = Number(process.env.CK_STACK_LIST_PORT ?? 8765);
-const LOGIN_UNIT = "ck-stack-login";
+const LOGIN_UNIT = `ck-stack-login-${USER}`;
 const READY_WAIT_MS = 300_000;
 // How long nothing may complain once everything is ready. Retries that began during the start
 // pause for up to two minutes, so a shorter wait before it would catch their last words.
@@ -101,6 +102,9 @@ function modules(): ModuleState[] {
   }
 }
 
+/** The module's own sentence about its state, which is the second line of `ck health`. */
+const reason = (name: string): string => shell(`./ck health ${name}`, USER).output.split("\n")[1]?.trim() ?? "no reason given";
+
 /** Wait until every module runs and is healthy. Returns the seconds it took, or the ones that aren't. */
 function waitForAll(expected: number): { seconds: number; waiting: string[] } {
   const started = Date.now();
@@ -112,7 +116,7 @@ function waitForAll(expected: number): { seconds: number; waiting: string[] } {
     if (waiting.length === 0) break;
     Bun.sleepSync(2_000);
   }
-  return { seconds: Math.round((Date.now() - started) / 1000), waiting };
+  return { seconds: Math.round((Date.now() - started) / 1000), waiting: waiting.map((line) => (line.includes(": running,") ? `${line}. ${reason(line.split(":")[0]!)}` : line)) };
 }
 
 /** Without a model nobody can hire or ask anything, however healthy the modules are. */
@@ -160,8 +164,6 @@ function checkLogs(when: string): void {
   Bun.sleepSync(QUIET_MS);
   const later = newComplaints();
   check(`${when}: no complaint in a quiet minute afterwards`, later.length === 0, show(later));
-  // The second line of `ck health` is the module's own sentence about its state.
-  const reason = (name: string): string => shell(`./ck health ${name}`, USER).output.split("\n")[1]?.trim() ?? "no reason given";
   const unhealthy = modules().filter((m) => m.health !== "healthy").map((m) => `${m.name}: ${m.health}. ${reason(m.name)}`);
   check(`${when}: everything is still healthy`, unhealthy.length === 0, unhealthy.join("\n"));
 }
@@ -186,9 +188,10 @@ function checkDoctor(when: string): void {
   check(`${when}: \`ck doctor\` finds nothing wrong`, findings.length === 0, findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n"));
 }
 
-function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; phone: string; additional: boolean; searchModel: string; restarts: boolean; replacements: Record<string, string> } {
+function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; phone: string; additional: boolean; searchModel: string; restarts: boolean; replacements: Record<string, string>; desktop?: { archive: string; version: string } } {
   const replacements: Record<string, string> = {};
   let packages = "", ck = "", testDaemon = "", account = "", chrome = "google-chrome", app = "", phone = "", additional = false, searchModel = "", restarts = true;
+  let desktop: { archive: string; version: string } | undefined;
   for (let i = 0; i < argv.length; i += 2) {
     const [flag, value] = [argv[i], argv[i + 1]];
     if (!value) throw new Error(`${flag} needs a value`);
@@ -202,14 +205,15 @@ function options(argv: string[]): { packages: string; ck: string; testDaemon: st
     else if (flag === "--role" && value === "additional") additional = true;
     else if (flag === "--search-model") searchModel = value;
     else if (flag === "--restarts" && value === "no") restarts = false;
+    else if (flag === "--desktop" && value.includes("=")) desktop = { version: value.slice(0, value.indexOf("=")), archive: resolve(value.slice(value.indexOf("=") + 1)) };
     else if (flag === "--with" && value.includes("=")) replacements[value.slice(0, value.indexOf("="))] = resolve(value.slice(value.indexOf("=") + 1));
     else throw new Error(`unknown option ${flag} ${value}`);
   }
   if (!packages || !ck) throw new Error("usage: bun stack/run.ts --packages <folder> --ck <test-support ck> [--with name=path]...");
-  return { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements };
+  return { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements, desktop };
 }
 
-const { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements } = options(process.argv.slice(2));
+const { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements, desktop } = options(process.argv.slice(2));
 const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
 if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
 const shape = must(`${ck} --ck-build-shape`).trim();
@@ -218,7 +222,7 @@ if (shape !== "test-support: on") throw new Error(`${ck} can't install from a te
 const served = mkdtempSync(join(tmpdir(), "ck-stack-"));
 const baseUrl = `http://127.0.0.1:${PORT}`;
 console.log(`packing ${target} from ${packages}${Object.entries(replacements).map(([name, path]) => `, ${name} from ${path}`).join("")}`);
-const list = packAll({ target, packages, ck, replacements }, served, baseUrl);
+const list = packAll({ target, packages, ck, replacements, desktop }, served, baseUrl);
 const server = serveList(list, served, PORT);
 try {
   freshUser(ck);
