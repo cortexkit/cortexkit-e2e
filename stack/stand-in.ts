@@ -7,10 +7,11 @@ import { LLMock } from "@copilotkit/aimock";
 
 import { USER } from "./computer.js";
 
-export const PORT = 4010;
+/** Two test users on one computer each need a port of their own. */
+export const PORT = Number(process.env.CK_STACK_MODEL_PORT ?? 4010);
 
 /** Words that connect a request to its part of the story. They travel in the prompts. */
-export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
+export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", watch: "STEP-WATCH", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
 
 /** One harmless call of each tool that another module serves, with what must be in its answer. */
 export const TOOLS: { name: string; args: Record<string, unknown>; expected: RegExp }[] = [
@@ -135,6 +136,10 @@ export class StandIn {
       const agent = all.match(/colleague called (\w+ \w+)/)?.[1];
       if (results.length === 0) return call("peer_send", { agent, message: `${MARK.hello}: this is the first Fonso.` });
       if (results.length === 1) return call("say", { text: `The message: ${last.slice(0, 300)}` });
+    } else if (step === MARK.watch) {
+      const repo = all.match(/our GitHub repository ([\w.-]+\/[\w.-]+)/)?.[1];
+      if (results.length === 0) return call("flow", { action: "instantiate", template: "cortexkit--flow-github-repo-events", params: { repo }, expires_in: "7d" });
+      if (results.length === 1) return call("say", { text: `The watch: ${last.slice(0, 600)}` });
     } else if (step === MARK.reminder) {
       if (results.length === 0) {
         const at = new Date(Date.now() + 90_000).toISOString();

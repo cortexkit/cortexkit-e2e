@@ -17,8 +17,10 @@ import { onThePhone, type Phone } from "./phone.js";
 import { MARK, PORT, ran, StandIn, TOOLS } from "./stand-in.js";
 
 const APP = "cke2e-app"; // The client name that the test daemon presents as the Alfonso app.
+// The public key of the test package index. With it the test daemon recognizes the installed programs
+// as CortexKit's own, and only those get the permissions that they declare in the Credential Vault.
+const TEST_INDEX_KEY = "IVL40Zt5HSRFMkLhXy6rbLfP+ntqXtMAl5YOBpiB2xI=";
 export const KEY = "anthropic-gw-test";
-export const MODEL = "claude-opus-5-5";
 const TURN_WAIT_MS = 180_000;
 // Long enough to get past slow refreshes, so that one slow part doesn't hide the rest of the day.
 const HIRE_WAIT_MS = 15 * 60_000;
@@ -51,8 +53,15 @@ export async function until<T>(limitMs: number, probe: () => T | undefined | Pro
   }
 }
 
+/** The model that a person would pick. The model list changes by itself, so no name is fixed here. */
+export async function modelToHire(): Promise<{ provider: string; model: string } | undefined> {
+  const models = (unwrapped(await presentedApp("striatum", "route.head_choices", { runner_module: "broca" })).result?.models ?? []) as Json[];
+  const model = models.find((one) => one.provider === KEY && String(one.model).includes("opus"))?.model as string | undefined;
+  return model ? { provider: KEY, model } : undefined;
+}
+
 /** Right after a start the project and package lists may still be catching up with the message hub. */
-function onceTheHubAnswers(command: string): Promise<ReturnType<typeof shell> | undefined> {
+export function onceTheHubAnswers(command: string): Promise<ReturnType<typeof shell> | undefined> {
   return until(120_000, () => {
     const reply = shell(command, USER);
     return /hub_not_ready|hub_unavailable/.test(reply.output) ? undefined : reply;
@@ -72,6 +81,7 @@ mkdir -p ~/.config/systemd/user/cortexkit-subc.service.d
 cat > ~/.config/systemd/user/cortexkit-subc.service.d/test.conf <<X
 [Service]
 Environment=SUBC_TEST_OPERATOR_APP_HARNESS=${APP}
+Environment=CK_TEST_RELEASE_INDEX_PUBKEY=${TEST_INDEX_KEY}
 Environment=SUBC_TEST_OPERATOR_SCRIPT=$HOME/confirm.txt
 Environment=SUBC_TEST_OPERATOR_EVENTS=$HOME/confirmations.jsonl
 ExecStart=
@@ -128,9 +138,11 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   let last: Json = {};
   let requestKey: string = randomUUID();
   const hired = await until(HIRE_WAIT_MS, async () => {
+    const model = await modelToHire();
+    if (!model) return undefined;
     const reply = await app("prefrontal", "agent.hire", {
       request_key: requestKey, name: `Bea ${run}`, tag: `bea-${run}`, purpose: "Look after the test project.",
-      placement: { project_id: project }, harness: "broca", model: { provider: KEY, model: MODEL },
+      placement: { project_id: project }, harness: "broca", model,
     });
     last = reply;
     if (reply.result?.state === "failed") return undefined;
@@ -273,7 +285,7 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
 
   const second = await app("prefrontal", "agent.hire", {
     request_key: randomUUID(), name: `Ada ${run}`, tag: `ada-${run}`, purpose: "Help the first Fonso.", persona: { package: "@cortexkit/persona-assistant" },
-    placement: { project_id: project, hire: true }, harness: "broca", model: { provider: KEY, model: MODEL },
+    placement: { project_id: project, hire: true }, harness: "broca", model: await modelToHire(),
   });
   check("a second Fonso, an assistant, is hired", second.result?.state === "started", second.result?.state === "started" ? "" : JSON.stringify(second));
   await ask("a Fonso writes to another one", `${MARK.peer}: please write to your colleague called Ada ${run}.`, (a) => a.startsWith("The message:") && /pmid=/.test(a));

@@ -17,7 +17,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 
 import type { Passkey } from "./browser.js";
-import { KEY, MODEL, presentedApp, unwrapped, until } from "./chat.js";
+import { KEY, modelToHire, presentedApp, unwrapped, until } from "./chat.js";
 import { must, shell, USER } from "./computer.js";
 import { signIn } from "./sign-in.js";
 import { MARK, PORT, StandIn } from "./stand-in.js";
@@ -62,7 +62,7 @@ async function move(fonso: string, to: string): Promise<void> {
 async function hire(name: string, project: string): Promise<void> {
   const hired = await call("prefrontal", "agent.hire", {
     request_key: randomUUID(), name, tag: name.toLowerCase(), purpose: "Help the first Fonso.", persona: { package: "@cortexkit/persona-assistant" },
-    placement: { project_id: project, hire: true }, harness: "broca", model: { provider: KEY, model: MODEL },
+    placement: { project_id: project, hire: true }, harness: "broca", model: await modelToHire(),
   });
   console.log(JSON.stringify(hired).slice(0, 1_000));
   if (hired.result?.state !== "started") process.exitCode = 1;
