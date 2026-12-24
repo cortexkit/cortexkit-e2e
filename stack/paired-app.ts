@@ -102,9 +102,9 @@ export class PairedApp {
     };
     const [phrase] = await Promise.all([typed(), computer.waitFor(/Type the four words/)]);
     computer.type(phrase);
-    // "Verify it's you", which on a computer without a screen is the account's password.
-    await computer.waitFor(/Password[^\n]*:/);
-    computer.type(password);
+    // "Verify it's you", which on a computer without a screen is the account's password. The test daemon confirms by itself.
+    const [asked] = await computer.waitFor(/Password[^\n]*:|Confirmed\./);
+    if (asked !== "Confirmed.") computer.type(password);
     await computer.waitFor(/Confirmed\./);
     await this.request("pair_confirm", { pair: pairing.id, accepted: true }).done;
     await pairing.done;

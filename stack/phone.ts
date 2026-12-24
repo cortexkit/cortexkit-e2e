@@ -48,11 +48,12 @@ export class Phone extends PairedApp {
     const fingerprint = createHash("sha256").update(Buffer.from(this.publicKey, "hex")).digest("hex").slice(0, 32);
     const access = JSON.parse(must(`./ck callosum peer access ${fingerprint} --json`, USER)) as { name: string; modules: (Offers & { module: string; groups: Offers[] })[] };
     const allowed = access.modules.flatMap(({ module, operations, groups }) => [...operations, ...groups.flatMap((g) => g.operations)].filter((o) => o.surface === "management").map((o) => `--module ${module} --operation ${o.name}`));
-    must(allowed.map((one) => `./ck callosum expose add --profile phone-probe ${one} > /dev/null`).join(" && "), USER);
+    // An earlier phone may have left the group on this computer.
+    must(allowed.map((one) => `{ ./ck callosum expose add --profile phone-probe ${one} 2>&1 | grep -v "already exposes" | grep "ck-callosum:" && exit 1; true; }`).join(" && "), USER);
     const terminal = new Terminal(`./ck callosum peer set-profile --peer "${access.name}" --profile phone-probe`);
-    await terminal.waitFor(/Password[^\n]*:/);
-    terminal.type(password);
-    await terminal.end();
+    const answers: [RegExp, string][] = [[/Password[^\n]*:/, password]];
+    const { exitCode, said } = await terminal.converse(answers, 60_000);
+    if (exitCode !== 0) throw new Error(`the phone didn't get its permission group: ${said}`);
   }
 
   /** What Android does to an app in the background, and the person opening it again. */
