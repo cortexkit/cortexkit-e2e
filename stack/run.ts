@@ -260,7 +260,8 @@ try {
 
     if (restarts) {
       await attempt("`ck stack restart` starts everything again", async () => {
-        const { exitCode, said } = await new Terminal("./ck stack restart").converse([[/Password[^\n]*: ?/, password]], 180_000);
+        // A `ck` built for tests asks nobody unless it's told to, so that no test disturbs a person.
+        const { exitCode, said } = await new Terminal("SUBC_TEST_REAL_PROMPT=1 ./ck stack restart").converse([[/Password[^\n]*: ?/, password]], 180_000);
         if (exitCode !== 0) {
           must("systemctl --user start cortexkit-subc.service", USER); // The rest of the run needs it.
           throw new Error(`exit ${exitCode}: ${said.slice(-800)}`);
