@@ -186,10 +186,16 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
 
   await ask("the Fonso reads a file and answers", `${MARK.read}: what is the title of README.md?`, (a) => a.startsWith("The file says: Test project"));
 
-  // A key that is paid per use serves only named models until the person allows more. A worker and
-  // a lookup name none, so this setting is part of the ordinary first day, and the refusal must say so.
+  /** The models that Routing would pick from for a chat's summary; asking runs no model. */
+  const summaryModels = (): Json[] => JSON.parse(must("./ck striatum what-if magic-context.summary --json", USER)).results[0].adequate;
+
+  // A key that is paid per use serves only named models until the person allows more. A worker, a
+  // lookup and a summary name none, so this setting is part of the ordinary first day, and the
+  // refusal must say so.
+  check("a chat's summary doesn't use a pay-per-use key without that permission", summaryModels().length === 0);
   await ask("a lookup without that permission says how to give it", `${MARK.unallowed}: please look up the project's name.`, (a) => a.startsWith("The lookup says:") && /pay[- ]per[- ]use/i.test(a) && /allow/i.test(a));
   must(`echo '{ "providers": { "${KEY}": { "pin_only": false } } }' > ~/.config/cortexkit/striatum.jsonc; sleep 5`, USER);
+  check("with the permission a chat's summary finds a model", summaryModels().length > 0);
   await ask("a lookup answers the Fonso", `${MARK.lookup}: please look up the project's name.`, (a) => a.startsWith("The lookup says:") && a.includes("called Test project"));
   await ask("a worker commits a file and its result comes back", `${MARK.worker}: please let a worker add a file.`, (a) => a.startsWith("The worker delivered:") && a.includes("hello.txt"));
   const worker = standIn.served.findLast((call) => call.who === "worker");
