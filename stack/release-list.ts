@@ -81,10 +81,12 @@ export function packAll(source: PackageSource, directory: string, baseUrl: strin
       writeFileSync(join(directory, file), bytes);
       assets[name] = describe(join(directory, file), baseUrl);
     }
+    const version = versionOf(pathOf(component.programs[0]!));
     entries[label] = {
       repository: label === "core" ? "cortexkit/subconscious" : `local/${label}`,
-      release: `test-${label}`,
-      version: versionOf(pathOf(component.programs[0]!)),
+      // Alfonso Setup, which fetches `ck` from the list itself, takes the core only under its public release's name.
+      release: label === "core" ? `subc-core-v${version}` : `test-${label}`,
+      version,
       requires_core: null,
       published_at_ms: Date.now(),
       assets: { [source.target]: assets },
