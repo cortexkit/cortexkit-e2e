@@ -39,6 +39,14 @@ paths = [
 regexes = ['''(?i)^tokenizer_sha(256)? ?= ?"[0-9a-f]{64}"$''']
 
 [[allowlists]]
+description = "Public key that verifies the test package index"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''^stack/chat\.ts$''']
+regexes = ['''^TEST_INDEX_KEY = "IVL40Zt5HSRFMkLhXy6rbLfP\+ntqXtMAl5YOBpiB2xI="$''']
+
+[[allowlists]]
 description = "Throwaway TLS keys for the listener tests"
 targetRules = ["private-key"]
 paths = [
