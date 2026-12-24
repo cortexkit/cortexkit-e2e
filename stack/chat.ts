@@ -329,7 +329,10 @@ async function allowSecret(person: App): Promise<string | undefined> {
   const envelope = JSON.stringify({ decision: "allow", device_fingerprint, duration: "hour", grant_expires_at_ms: now + 3_600_000, issued_at_ms: now, items, v: "ck-secret-use-envelope/v1" });
   const allowed = unwrapped(await person("claustrum", "secret.approve", { envelope_b64url: Buffer.from(envelope).toString("base64url"), card_ref: card.elicitationId }));
   const granted = ((allowed.result?.results ?? []) as Json[]).every((result) => result.outcome === "granted") && !allowed.error;
-  return granted ? undefined : JSON.stringify(allowed);
+  if (!granted) return JSON.stringify(allowed);
+  // The vault holds the permission. The answer to the card tells the waiting command about it.
+  const answered = unwrapped(await person("cingulate", "consent.answer", { elicitationId: card.elicitationId, choiceId: "allow", clientFeatures }));
+  return answered.error && JSON.stringify(answered.error);
 }
 
 /** The models with a priced call since `sinceMs`, from the Spending Tracker's own store. */

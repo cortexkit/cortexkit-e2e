@@ -31,7 +31,8 @@ import { Phone } from "./phone.js";
 import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
 import { removeThisComputer, signIn, signInForApp } from "./sign-in.js";
 
-const PORT = 8765;
+/** Two runs at once on one computer each serve their own list of packages. */
+const PORT = Number(process.env.CK_STACK_LIST_PORT ?? 8765);
 const LOGIN_UNIT = "ck-stack-login";
 const READY_WAIT_MS = 300_000;
 // How long nothing may complain once everything is ready. Retries that began during the start
