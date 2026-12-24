@@ -323,29 +323,35 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   check(`the Spending Tracker priced every model that ran (${used.join(", ")})`, missing.length === 0, missing.length === 0 ? "" : `without a price: ${missing.join(", ")}`);
 }
 
-/** Waits for the vault's question about a key and allows it for an hour, as Alfonso on the same computer does. */
+/**
+ * Waits for the vault's question about a key and allows it, as Alfonso on the same computer does.
+ * A vault whose permissions hold on all of a person's computers asks with a `grant` card, any other one with a `secret_use` card.
+ */
 async function allowSecret(person: App): Promise<string | undefined> {
-  const clientFeatures = ["secret-use-approval", "secret-use-envelope"];
+  const clientFeatures = ["secret-use-approval", "secret-use-envelope", "grant-card", "grant-card-alternatives", "grant-card-secrets"];
   const card = await until(90_000, async () => {
     const { result } = unwrapped(await person("cingulate", "consent.list_pending", { clientFeatures }));
-    return ((result?.records ?? []) as Json[]).find((record) => record.kind === "secret_use");
+    return ((result?.records ?? []) as Json[]).find((record) => record.kind === "secret_use" || record.kind === "grant");
   });
   if (!card) return "no question from the vault came within 90 seconds";
   const home = unwrapped(await person("claustrum", "secret.home", {}));
   const { mode, device_fingerprint } = home.result?.desktop_approval ?? {};
   if (mode !== "confirm") return `the vault doesn't take approvals on this computer: ${JSON.stringify(home.error ?? home.result?.desktop_approval)}`;
   const now = Date.now();
-  const items = (card.secretUse.items as Json[]).map((item) => ({
-    request_id: item.request_id,
-    statement_sha256: createHash("sha256").update(Buffer.from(item.statement_b64url, "base64url")).digest("hex"),
-  }));
+  // A `grant` card's longer choices need the app's own signature, "For a day" doesn't.
+  const [duration, choiceId, hours] = card.kind === "grant" ? ["session", "session", 24] : ["hour", "allow", 1];
+  const statements: string[] = card.kind === "grant" ? [card.grant.local_statement_b64url] : card.secretUse.items.map((item: Json) => item.statement_b64url);
+  const items = statements.map((encoded) => {
+    const statement = Buffer.from(encoded, "base64url");
+    return { request_id: JSON.parse(statement.toString()).request_id, statement_sha256: createHash("sha256").update(statement).digest("hex") };
+  });
   // The vault accepts only the canonical form: these members in this order, without spaces.
-  const envelope = JSON.stringify({ decision: "allow", device_fingerprint, duration: "hour", grant_expires_at_ms: now + 3_600_000, issued_at_ms: now, items, v: "ck-secret-use-envelope/v1" });
+  const envelope = JSON.stringify({ decision: "allow", device_fingerprint, duration, grant_expires_at_ms: now + hours * 3_600_000, issued_at_ms: now, items, v: "ck-secret-use-envelope/v1" });
   const allowed = unwrapped(await person("claustrum", "secret.approve", { envelope_b64url: Buffer.from(envelope).toString("base64url"), card_ref: card.elicitationId }));
   const granted = ((allowed.result?.results ?? []) as Json[]).every((result) => result.outcome === "granted") && !allowed.error;
   if (!granted) return JSON.stringify(allowed);
   // The vault holds the permission. The answer to the card tells the waiting command about it.
-  const answered = unwrapped(await person("cingulate", "consent.answer", { elicitationId: card.elicitationId, choiceId: "allow", clientFeatures }));
+  const answered = unwrapped(await person("cingulate", "consent.answer", { elicitationId: card.elicitationId, choiceId, clientFeatures }));
   return answered.error && JSON.stringify(answered.error);
 }
 
