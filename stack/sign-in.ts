@@ -19,7 +19,7 @@ async function withPasskey(account: TestAccount, command: string): Promise<void>
     await browser.press("Confirm");
     await terminal.end();
   } finally {
-    browser.close();
+    await browser.close();
   }
 }
 
@@ -44,7 +44,7 @@ export async function signInForApp(account: TestAccount): Promise<AppSignIn> {
       terminal.type(code);
       await terminal.end();
     } finally {
-      browser.close();
+      await browser.close();
     }
     return { token: must("cat app-token/token", USER).trim(), context: must("cat app-token/context 2>/dev/null || true", USER).trim() || undefined };
   } finally {

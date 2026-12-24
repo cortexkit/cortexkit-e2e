@@ -321,7 +321,7 @@ async function allowSecret(person: App): Promise<string | undefined> {
   const { mode, device_fingerprint } = home.result?.desktop_approval ?? {};
   if (mode !== "confirm") return `the vault doesn't take approvals on this computer: ${JSON.stringify(home.error ?? home.result?.desktop_approval)}`;
   const now = Date.now();
-  const items = (card.secret_use.items as Json[]).map((item) => ({
+  const items = (card.secretUse.items as Json[]).map((item) => ({
     request_id: item.request_id,
     statement_sha256: createHash("sha256").update(Buffer.from(item.statement_b64url, "base64url")).digest("hex"),
   }));

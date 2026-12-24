@@ -2,14 +2,13 @@
  * A headless Chrome with one passkey in it, driven over its debugging connection. It holds only
  * what the sign-in needs, so the suite gets by without a browser library.
  */
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 /** What the account service's own tests store for a passkey; Chrome takes these fields as they are. */
 export interface Passkey { rpId: string; credentialId: string; privateKey: string; userHandle: string }
 
-const PORT = 9333;
 const WAIT_MS = 30_000;
 
 export class Browser {
@@ -29,12 +28,16 @@ export class Browser {
 
   static async open(program: string, passkey: Passkey): Promise<Browser> {
     const profile = mkdtempSync(join(tmpdir(), "ck-stack-chrome-"));
-    const chrome = Bun.spawn([program, "--headless=new", `--remote-debugging-port=${PORT}`, `--user-data-dir=${profile}`, "about:blank"],
+    // Chrome picks a free port and writes it into its own folder. With a fixed port, a Chrome left
+    // over from an earlier run would answer in place of this one.
+    const chrome = Bun.spawn([program, "--headless=new", "--remote-debugging-port=0", `--user-data-dir=${profile}`, "about:blank"],
       { env: process.env, stdout: "ignore", stderr: "ignore" });
+    const portFile = join(profile, "DevToolsActivePort");
     const started = Date.now();
     let url: string | undefined;
     while (!url) {
-      const targets = (await fetch(`http://127.0.0.1:${PORT}/json/list`).then((r) => r.json()).catch(() => [])) as { type: string; webSocketDebuggerUrl: string }[];
+      const port = existsSync(portFile) ? readFileSync(portFile, "utf8").split("\n")[0] : "";
+      const targets = (port ? await fetch(`http://127.0.0.1:${port}/json/list`).then((r) => r.json()).catch(() => []) : []) as { type: string; webSocketDebuggerUrl: string }[];
       url = targets.find((t) => t.type === "page")?.webSocketDebuggerUrl;
       if (!url && Date.now() - started > WAIT_MS) {
         chrome.kill();
@@ -103,9 +106,11 @@ export class Browser {
     }
   }
 
-  close(): void {
+  /** Waits until Chrome has ended, because it writes into its folder until then. */
+  async close(): Promise<void> {
     this.socket.close();
     this.chrome.kill();
+    await this.chrome.exited;
     rmSync(this.profile, { recursive: true, force: true });
   }
 }
