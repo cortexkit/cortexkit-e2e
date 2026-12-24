@@ -14,6 +14,7 @@ import { join } from "node:path";
 
 import { must, shell, USER } from "./computer.js";
 import { onThePhone, type Phone } from "./phone.js";
+import { quickSessions } from "./quick-session.js";
 import { MARK, PORT, ran, StandIn, TOOLS } from "./stand-in.js";
 
 const APP = "cke2e-app"; // The client name that the test daemon presents as the Alfonso app.
@@ -25,7 +26,7 @@ const TURN_WAIT_MS = 180_000;
 // Long enough to get past slow refreshes, so that one slow part doesn't hide the rest of the day.
 const HIRE_WAIT_MS = 15 * 60_000;
 
-type Check = (what: string, ok: boolean, detail?: string) => void;
+export type Check = (what: string, ok: boolean, detail?: string) => void;
 type Json = Record<string, any>;
 
 const quoted = (value: string): string => `'${value.replaceAll("'", "'\\''")}'`;
@@ -54,8 +55,8 @@ export async function until<T>(limitMs: number, probe: () => T | undefined | Pro
 }
 
 /** The model that a person would pick. The model list changes by itself, so no name is fixed here. */
-export async function modelToHire(): Promise<{ provider: string; model: string } | undefined> {
-  const models = (unwrapped(await presentedApp("striatum", "route.head_choices", { runner_module: "broca" })).result?.models ?? []) as Json[];
+export async function modelToHire(where: { runner_module: string; harness?: string } = { runner_module: "broca" }): Promise<{ provider: string; model: string } | undefined> {
+  const models = (unwrapped(await presentedApp("striatum", "route.head_choices", where)).result?.models ?? []) as Json[];
   const model = models.find((one) => one.provider === KEY && String(one.model).includes("opus"))?.model as string | undefined;
   return model ? { provider: KEY, model } : undefined;
 }
@@ -287,6 +288,7 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   const strict = standIn.served.find((one) => one.lastResult.includes("autonomy config unreadable"));
   check("the Fonso's question follows its own settings", strict === undefined, strict?.lastResult.slice(0, 300));
 
+  await quickSessions(check, app, project);
   if (phone) await onThePhone(check, phone, `Bea ${run}`, ask);
 
   const second = await app("prefrontal", "agent.hire", {

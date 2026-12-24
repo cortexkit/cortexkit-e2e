@@ -184,9 +184,25 @@ interface Finding { id: string; owner: string; severity: string; summary: string
 
 /** The computer's own check-up, which a person runs first when something seems wrong. */
 function checkDoctor(when: string): void {
-  const result = shell("./ck doctor --json 2>/dev/null", USER);
-  const findings = (JSON.parse(result.output) as { findings: Finding[] }).findings.filter((f) => f.severity !== "info");
-  check(`${when}: \`ck doctor\` finds nothing wrong`, findings.length === 0, findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n"));
+  const list = (findings: Finding[]) => findings.map((f) => `${f.owner}, ${f.id}: ${f.summary}`).join("\n");
+  const wrong = () => (JSON.parse(shell("./ck doctor --json 2>/dev/null", USER).output) as { findings: Finding[] }).findings.filter((f) => f.severity !== "info");
+  const findings = wrong();
+  // Ubuntu 24.04 forbids what the sandbox needs, unless an administrator allows it for `bwrap`.
+  const sandboxed = shell("bwrap --ro-bind / / true", USER).exitCode === 0;
+  const weak = findings.filter((f) => f.id.startsWith("sandbox."));
+  const others = findings.filter((f) => !weak.includes(f));
+  check(`${when}: \`ck doctor\` finds nothing wrong`, others.length === 0 && (weak.length === 0) === sandboxed, list(findings));
+  const repair = weak.map((f) => /`(sudo sh -c "[^`]+")`/.exec(f.summary)?.[1]).find(Boolean);
+  if (sandboxed || !repair) return check(`${when}: \`ck doctor\` says how to repair a weak sandbox`, sandboxed, list(weak));
+  // Other test users need this computer as Ubuntu makes it, so the permission is taken back.
+  const profile = "/etc/apparmor.d/bwrap-userns-restrict";
+  try {
+    must(repair.replace("apt install", "DEBIAN_FRONTEND=noninteractive apt-get install -yq"));
+    const left = wrong();
+    check(`${when}: the command that \`ck doctor\` names repairs a weak sandbox`, left.length === 0, list(left));
+  } finally {
+    must(`sudo apparmor_parser -R ${profile}; sudo rm -f ${profile}`);
+  }
 }
 
 function options(argv: string[]): { packages: string; ck: string; testDaemon: string; account: string; chrome: string; app: string; phone: string; additional: boolean; searchModel: string; restarts: boolean; replacements: Record<string, string>; desktop?: { archive: string; version: string } } {

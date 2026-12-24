@@ -11,7 +11,7 @@ import { USER } from "./computer.js";
 export const PORT = Number(process.env.CK_STACK_MODEL_PORT ?? 4010);
 
 /** Words that connect a request to its part of the story. They travel in the prompts. */
-export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", watch: "STEP-WATCH", notify: "STEP-NOTIFY", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
+export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", watch: "STEP-WATCH", notify: "STEP-NOTIFY", quick: "STEP-QUICK", quickAgain: "STEP-QUICK-AGAIN", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
 
 /** One harmless call of each tool that another module serves, with what must be in its answer. */
 export const TOOLS: { name: string; args: Record<string, unknown>; expected: RegExp }[] = [
@@ -25,8 +25,8 @@ export const TOOLS: { name: string; args: Record<string, unknown>; expected: Reg
   { name: "inbox", args: { action: "list" }, expected: /inbox|unread|items|empty/i },
   { name: "board", args: { verb: "show" }, expected: /board|lane|empty/i },
   { name: "search", args: { query: "Test project" }, expected: /README/ },
-  // A server has no desktop, and both refusals must say that and nothing about permissions.
-  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page', severity: { tier: 1, credential: false, financial: false } })" }, expected: /no desktop that the browser can open/ },
+  // A server has no desktop, and many have no Chrome. The refusals must say that and nothing about permissions.
+  { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page', severity: { tier: 1, credential: false, financial: false } })" }, expected: /no desktop that the browser can open|Google Chrome wasn.t found/ },
   { name: "codemode", args: { code: "try { return await tools.computer_use({ action: 'list_apps' }) } catch (error) { return String(error?.message ?? error) }" }, expected: /desktop|display|screen/i },
   // A new customer has no key for pictures yet, so only that it answers counts, not how many models it lists.
   { name: "codemode", args: { code: "return await tools.media({ action: 'models', kind: 'image' })" }, expected: /completed/ },
@@ -37,7 +37,7 @@ export const ran = (step: string): string => `/var/tmp/${USER}-${step}`;
 
 interface Message { role: string; content?: unknown }
 interface Request { model: string; messages: Message[]; tools?: { function?: { name: string }; name?: string }[] }
-export interface Served { who: "fonso" | "worker" | "lookup" | "other"; model: string; tools: string[]; lastUser: string; lastResult: string; answer: string }
+export interface Served { who: "fonso" | "worker" | "lookup" | "quick session" | "other"; model: string; tools: string[]; lastUser: string; lastResult: string; answer: string }
 
 type Answer = { content: string } | { toolCalls: { name: string; arguments: string }[] };
 const call = (name: string, args: Record<string, unknown>): Answer => ({ toolCalls: [{ name, arguments: JSON.stringify(args) }] });
@@ -91,6 +91,7 @@ export class StandIn {
       return { who: "fonso", answer: this.fonso(messages, all) };
     }
     if (all.includes(MARK.workerTask)) return { who: "worker", answer: this.worker(messages) };
+    if (all.includes(MARK.quick)) return { who: "quick session", answer: this.quick(messages, all) };
     if (all.includes(MARK.lookupTask)) return { who: "lookup", answer: this.lookup(messages) };
     return { who: "other", answer: { content: "Nothing to add." } };
   }
@@ -188,6 +189,14 @@ export class StandIn {
       status: "completed", commit_sha: results[0]!.match(/\b[0-9a-f]{40}\b/)?.[0] ?? "", changed_files: ["hello.txt"],
       verified: ["git commit succeeded"], notes: [], confidence: 95, least_confident: [], mutation_evidence: [],
     });
+  }
+
+  /** A quick session belongs to no hired agent, so it has no `say` tool: its plain words are the answer. Its second message needs a tool. */
+  private quick(messages: Message[], all: string): Answer {
+    if (!all.includes(MARK.quickAgain)) return { content: "Hello from the quick session." };
+    const read = resultsSince(messages, MARK.quickAgain);
+    if (read.length === 0) return call("read", { path: "README.md" });
+    return { content: `The quick session read: ${read[0]!.match(/# (.+?)(\\n|\n|$)/)?.[1] ?? read[0]!.slice(0, 300)}` };
   }
 
   private lookup(messages: Message[]): Answer {
