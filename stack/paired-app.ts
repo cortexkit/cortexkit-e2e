@@ -10,13 +10,22 @@ import { Terminal } from "./terminal.js";
 type Json = Record<string, any>;
 
 const RENDEZVOUS = "https://rdv.cortexkit.io";
-// A pairing code never names the computer's own loopback address, and this app runs on that computer.
-const COMPUTER = "127.0.0.1:7841";
 const WAIT_MS = 120_000;
 
 interface Pending { resolve: (ok: Json) => void; reject: (error: Error) => void; onEvent: (event: Json) => void }
 
 const spawnApp = (command: string[]) => Bun.spawn(command, { env: process.env, stdin: "pipe", stdout: "pipe", stderr: "ignore" });
+
+/**
+ * Where the test user's Connected Devices listens. A pairing code never names the computer's own
+ * loopback address, and this app runs on that computer. The port isn't always the usual 7841:
+ * another user of the same computer may have it.
+ */
+function computerAddress(): string {
+  const port = must("ss -ltnHp", USER).split("\n").find((line) => line.includes('"ck-callosum"'))?.match(/:(\d+)\s/)?.[1];
+  if (!port) throw new Error("Connected Devices isn't listening for devices");
+  return `127.0.0.1:${port}`;
+}
 
 export class PairedApp {
   /** What the computer is told to pair, because phones and desktop apps get different operations. */
@@ -76,9 +85,10 @@ export class PairedApp {
   async pair(password: string): Promise<void> {
     const computer = new Terminal(`./ck callosum pair --qr --class ${this.deviceClass}`);
     const [code] = await computer.waitFor(/ckpair:1\/\S+/);
+    const address = computerAddress();
     let showWords: (words: string) => void;
     const words = new Promise<string>((resolve) => { showWords = resolve; });
-    const ask = () => this.request("pair", { code, addresses: [COMPUTER] }, (event) => { if (event.words) showWords((event.words as string[]).join(" ")); });
+    const ask = () => this.request("pair", { code, addresses: [address] }, (event) => { if (event.words) showWords((event.words as string[]).join(" ")); });
     let pairing = ask();
     const typed = async (): Promise<string> => {
       for (const started = Date.now(); ;) {

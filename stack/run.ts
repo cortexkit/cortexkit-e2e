@@ -59,6 +59,9 @@ async function attempt(what: string, part: () => Promise<void>): Promise<boolean
 
 function freshUser(ck: string): void {
   if (shell(`id ${USER}`).exitCode === 0) {
+    // Deleting the user deletes its keys, and an account may have no other computer.
+    const kept = shell(`sudo cat /home/${USER}/KEEP`);
+    if (kept.exitCode === 0) throw new Error(`${USER} is still needed and stays: ${kept.output.trim()}`);
     shell("systemctl --user stop cortexkit-subc.service", USER);
     shell(`sudo systemctl stop ${LOGIN_UNIT}; sudo loginctl disable-linger ${USER}; sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo find /tmp /var/tmp -xdev -user ${USER} -delete; sudo rm -f /usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u$(id -u ${USER}).policy; sudo userdel -rf ${USER}`);
   }
