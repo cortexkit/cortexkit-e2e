@@ -11,7 +11,7 @@ import { USER } from "./computer.js";
 export const PORT = Number(process.env.CK_STACK_MODEL_PORT ?? 4010);
 
 /** Words that connect a request to its part of the story. They travel in the prompts. */
-export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", watch: "STEP-WATCH", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
+export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "STEP-LOOKUP", worker: "STEP-WORKER", room: "STEP-ROOM", declined: "STEP-DECLINED", allowed: "STEP-ALLOWED", secret: "STEP-SECRET", tools: "STEP-TOOLS", reminder: "STEP-REMINDER", reminded: "THE-REMINDER-ITSELF", question: "STEP-QUESTION", choice: "Use green", guides: "STEP-GUIDES", meaning: "STEP-MEANING", automation: "STEP-AUTOMATION", peer: "STEP-PEER", watch: "STEP-WATCH", notify: "STEP-NOTIFY", hello: "HELLO-FROM-THE-FIRST", packages: "PACKAGES-ARE-THERE", lookupTask: "TASK-LOOKUP", workerTask: "TASK-WORKER" };
 
 /** One harmless call of each tool that another module serves, with what must be in its answer. */
 export const TOOLS: { name: string; args: Record<string, unknown>; expected: RegExp }[] = [
@@ -28,6 +28,8 @@ export const TOOLS: { name: string; args: Record<string, unknown>; expected: Reg
   // A server has no desktop, and both refusals must say that and nothing about permissions.
   { name: "codemode", args: { code: "return await tools.browser_use({ action: 'navigate', url: 'https://example.com', intent: 'Open a test page', severity: { tier: 1, credential: false, financial: false } })" }, expected: /no desktop that the browser can open/ },
   { name: "codemode", args: { code: "try { return await tools.computer_use({ action: 'list_apps' }) } catch (error) { return String(error?.message ?? error) }" }, expected: /desktop|display|screen/i },
+  // A new customer has no key for pictures yet, so only that it answers counts, not how many models it lists.
+  { name: "codemode", args: { code: "return await tools.media({ action: 'models', kind: 'image' })" }, expected: /completed/ },
 ];
 
 /** What a command outside the sandbox writes. Another test user's file there can't be removed. */
@@ -136,8 +138,10 @@ export class StandIn {
       const agent = all.match(/colleague called (\w+ \w+)/)?.[1];
       if (results.length === 0) return call("peer_send", { agent, message: `${MARK.hello}: this is the first Fonso.` });
       if (results.length === 1) return call("say", { text: `The message: ${last.slice(0, 300)}` });
+    } else if (step === MARK.notify) {
+      if (results.length === 0) return call("say", { text: "The person's notices list this.", level: "info" });
     } else if (step === MARK.watch) {
-      const repo = all.match(/our GitHub repository ([\w.-]+\/[\w.-]+)/)?.[1];
+      const repo = all.match(/our GitHub repository ([\w.-]+\/[\w.-]*[\w-])/)?.[1];
       if (results.length === 0) return call("flow", { action: "instantiate", template: "cortexkit--flow-github-repo-events", params: { repo }, expires_in: "7d" });
       if (results.length === 1) return call("say", { text: `The watch: ${last.slice(0, 600)}` });
     } else if (step === MARK.reminder) {

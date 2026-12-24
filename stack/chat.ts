@@ -288,10 +288,16 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
     placement: { project_id: project, hire: true }, harness: "broca", model: await modelToHire(),
   });
   check("a second Fonso, an assistant, is hired", second.result?.state === "started", second.result?.state === "started" ? "" : JSON.stringify(second));
+  // Its package is installed already, unlike at the first hire.
+  const third = await app("prefrontal", "agent.hire", {
+    request_key: randomUUID(), name: `Cem ${run}`, tag: `cem-${run}`, purpose: "Look after the test project, too.", persona: { package: "@cortexkit/persona-swe-head" },
+    placement: { project_id: project, hire: true }, harness: "broca", model: await modelToHire(),
+  });
+  check("another Fonso with the first one's persona is hired", third.result?.state === "started", third.result?.state === "started" ? "" : JSON.stringify(third));
   await ask("a Fonso writes to another one", `${MARK.peer}: please write to your colleague called Ada ${run}.`, (a) => a.startsWith("The message:") && /pmid=/.test(a));
   check("the other Fonso reads the message", (await until(90_000, () => standIn.helloArrived || undefined)) === true);
 
-  must("umask 077; printf not-a-real-key > secret.txt && ./ck auth secret put ck-e2e-key --kind api-key --host example.com --material-file secret.txt && rm -f secret.txt", USER);
+  must("umask 077; printf not-a-real-key-but-long-enough > secret.txt && ./ck auth secret put ck-e2e-key --kind api-key --host example.com --material-file secret.txt && rm -f secret.txt", USER);
   const [secretProblem] = await Promise.all([
     allowSecret(presentedApp),
     ask("the Fonso calls a service with a key from the vault", `${MARK.secret}: please call the service.`, (a) => a.startsWith("The service says:") && a.includes("status 200")),

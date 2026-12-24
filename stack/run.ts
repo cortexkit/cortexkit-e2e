@@ -22,7 +22,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import type { Passkey } from "./browser.js";
-import { firstChat, useTestDaemon } from "./chat.js";
+import { firstChat, presentedApp, until, useTestDaemon } from "./chat.js";
 import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
 import { must, shell, USER } from "./computer.js";
 import { setUpConfirmation } from "./confirm.js";
@@ -31,6 +31,7 @@ import { PairedApp } from "./paired-app.js";
 import { Phone } from "./phone.js";
 import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
 import { removeThisComputer, signIn, signInForApp } from "./sign-in.js";
+import { Terminal } from "./terminal.js";
 
 /** Two runs at once on one computer each serve their own list of packages. */
 const PORT = Number(process.env.CK_STACK_LIST_PORT ?? 8765);
@@ -258,7 +259,17 @@ try {
     logOut(log);
 
     if (restarts) {
-      // What a reboot does. `ck stack stop` would ask a person to confirm.
+      await attempt("`ck stack restart` starts everything again", async () => {
+        const { exitCode, said } = await new Terminal("./ck stack restart").converse([[/Password[^\n]*: ?/, password]], 180_000);
+        if (exitCode !== 0) {
+          must("systemctl --user start cortexkit-subc.service", USER); // The rest of the run needs it.
+          throw new Error(`exit ${exitCode}: ${said.slice(-800)}`);
+        }
+      });
+      const restarted = waitForAll(count);
+      check(`all ${count} modules are healthy ${restarted.seconds} s after \`ck stack restart\``, restarted.waiting.length === 0, restarted.waiting.join("\n"));
+
+      // What a reboot does.
       must("systemctl --user restart cortexkit-subc.service", USER);
       const second = waitForAll(count);
       check(`all ${count} modules are healthy ${second.seconds} s after a restart`, second.waiting.length === 0, second.waiting.join("\n"));
@@ -302,6 +313,11 @@ try {
       await useTestDaemon(testDaemon);
       const fourth = waitForAll(count);
       check(`all ${count} modules are healthy with the test daemon`, fourth.waiting.length === 0, fourth.waiting.join("\n"));
+      // Without the public release list the answer can't name a version yet, but the service must be
+      // able to run the installed `ck` that gives it.
+      const updates = await until(150_000, async () => (await presentedApp("service", "updates.status", {})).result?.report as Record<string, any> | null ?? undefined);
+      const why = updates?.index?.reason?.code as string | undefined;
+      check("the service can look for updates", updates !== undefined && !["ck_missing", "check_timeout", "check_unreadable"].includes(why ?? ""), JSON.stringify(updates)?.slice(0, 400));
 
       await attempt("the first day runs to its end", () => firstChat(check, paired && ((module, method, params) => paired.call(module, method, params)), searchModel !== "", pairedPhone));
       checkLogs("after the first chat");
