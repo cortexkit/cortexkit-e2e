@@ -47,13 +47,6 @@ export class Terminal {
     return { exitCode, said: this.withoutSecrets().trim() };
   }
 
-  /** Everything the command prints, whichever way it ends. */
-  async whole(): Promise<string> {
-    await Promise.race([this.process.exited, Bun.sleep(WAIT_MS)]);
-    this.process.kill();
-    return this.withoutSecrets().trim();
-  }
-
   type(line: string): void {
     this.process.stdin.write(`${line}\n`);
     void this.process.stdin.flush();

@@ -199,11 +199,9 @@ gated(() => {
         // subc gives each module its store under <data home>/cortexkit/<module id>, so the
         // vault must be seeded there for the supervised claustrum to find it.
         seedRigVault(join(dataHome, "cortexkit", "claustrum"), join(home, "vault-master.key"));
-        const brocaDir = join(configHome, "cortexkit", "broca");
-        mkdirSync(brocaDir, { recursive: true });
         // Redirect OpenAI HTTP requests to aimock without replacing the catalog
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
-        writeFileSync(join(brocaDir, "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
+        writeFileSync(join(configHome, "cortexkit", "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));
         const configPath = join(configHome, "cortexkit", "astrocyte.jsonc");
         // Astrocyte's settings file is closed (`Settings` in crates/astrocyte-module/src/
         // config.rs): it rejects unknown members, and every member is optional. When
@@ -358,9 +356,12 @@ gated(() => {
       // Broca takes each model's request format from Fusiform's catalog (broca 0.3.253), so the
       // run may arrive as OpenAI Responses or as Chat Completions, depending on what Fusiform
       // serves for the model. Either one is the run reaching the provider.
-      await eventually("aimock must serve the supervised run", () =>
-        mock.journal.getAll().some((entry) => entry.path.endsWith("/responses") || entry.path.endsWith("/chat/completions")),
-      );
+      await eventually("aimock must serve the supervised run", async () => {
+        if (mock.journal.getAll().some((entry) => entry.path.endsWith("/responses") || entry.path.endsWith("/chat/completions"))) return true;
+        // A run that ended without a request names its reason only here, not in broca's log.
+        const status = unwrapRunnerResult<Record<string, unknown>>(await (await consumer()).call("broca", "run.status", { run_id: response.run_id }));
+        throw new Error(`no request yet; broca says ${JSON.stringify(status)}`);
+      });
       return runId;
     })();
   }
@@ -442,6 +443,9 @@ gated(() => {
         SELECT event_id, auth_selection, charge_basis, account_ref FROM usage_event
         WHERE producer='broca' AND run_ref=? AND provider=? AND model=?
       `).all(id, MODEL.provider, MODEL.model);
+      // Astrocyte stores the fact first and learns how the credential is charged from the vault's
+      // listing, so the basis can be "unknown" for a moment.
+      expect(facts.map((fact) => fact.charge_basis), "charge basis of the run's facts").not.toContain("unknown");
       return facts.length > 0;
     }, ASTROCYTE_POLL_WAIT_MS);
     for (const fact of facts) {

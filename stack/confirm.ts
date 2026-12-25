@@ -15,11 +15,12 @@ export async function setUpConfirmation(check: Check): Promise<string> {
   const advice = new RegExp(`has no password.*sudo passwd ${USER}`);
   check("Setup says that the account needs a password", advice.test(must("cat setup.log", USER)));
 
-  const setup = new Terminal("./ck setup operator-prompt");
-  const said = await setup.whole();
+  const { said } = await new Terminal("./ck setup operator-prompt").converse([[/Choose an answer \[\d+\]: /, "1"]], 60_000);
   check("`ck setup operator-prompt` says that the account needs a password", advice.test(said), said);
 
   const password = randomBytes(12).toString("hex");
   must(`sudo chpasswd <<< '${USER}:${password}'`);
+  const again = await new Terminal("./ck setup operator-prompt").converse([[/Choose an answer \[\d+\]: /, "1"], [/Password[^\n]*: ?/, password]], 60_000);
+  check("with a password, the same command sets \"Verify it's you\" up", again.exitCode === 0 && again.said.includes("Verify it's you: set up"), again.said);
   return password;
 }

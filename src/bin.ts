@@ -588,7 +588,7 @@ export function assertBrocaReleasePair(
 }
 
 /**
- * Write a rig's broca.jsonc where broca reads it, <config home>/cortexkit/broca/broca.jsonc.
+ * Write a rig's broca.jsonc where broca reads it, <config home>/cortexkit/broca.jsonc.
  *
  * Broca encrypts new sessions by default with a key it reads from the credential vault
  * (`opaque:broca-deployment:1`) and never generates, and until that read succeeds it refuses
@@ -596,7 +596,7 @@ export function assertBrocaReleasePair(
  * as broca's own real-daemon rigs do; a rig with a vault can seed the key instead.
  */
 export function writeBrocaConfig(configHome: string, config: Record<string, unknown>): void {
-  const directory = join(configHome, "cortexkit", "broca");
+  const directory = join(configHome, "cortexkit");
   mkdirSync(directory, { recursive: true });
   writeFileSync(join(directory, "broca.jsonc"), JSON.stringify(config));
 }
