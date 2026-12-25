@@ -311,6 +311,8 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
     ask("the Fonso calls a service with a key from the vault", `${MARK.secret}: please call the service.`, (a) => a.startsWith("The service says:") && a.includes("status 200")),
   ]);
   check("the person allows the use of that key on the computer", !secretProblem, secretProblem ?? "");
+  const stayed = await removeWhileTheVaultIsOff(presentedApp);
+  check("a permission removed while the vault is off is gone once it runs again", !stayed, stayed ?? "");
 
   if (searchByMeaning) {
     await ask("search by meaning finds code and memories", `${MARK.meaning}: please search by meaning.`, (a) => a.startsWith("By meaning:") && a.includes("entrance.js") && a.includes("semantic: ready") && a.includes("has one README"));
@@ -353,6 +355,27 @@ async function allowSecret(person: App): Promise<string | undefined> {
   // The vault holds the permission. The answer to the card tells the waiting command about it.
   const answered = unwrapped(await person("cingulate", "consent.answer", { elicitationId: card.elicitationId, choiceId, clientFeatures }));
   return answered.error && JSON.stringify(answered.error);
+}
+
+/** Removes the test key's permission while the vault can't hear it. Approvals has to pass that on at the vault's next start. */
+async function removeWhileTheVaultIsOff(person: App): Promise<string | undefined> {
+  // Approvals shows what it read last while a module is off, so the first read has to come before the stop.
+  const permission = async (): Promise<Json | undefined> => {
+    const { result } = unwrapped(await person("cingulate", "permissions.list_all", { clientFeatures: ["last-read-permissions"] }));
+    const vault = ((result?.modules ?? []) as Json[]).find((one) => one.module === "claustrum");
+    return ((vault?.grants ?? vault?.last_read?.grants ?? []) as Json[]).find((grant) => JSON.stringify(grant).includes("ck-e2e-key"));
+  };
+  const before = await permission();
+  if (!before) return "the permission isn't in the list";
+  must("./ck module stop claustrum", USER);
+  try {
+    const removed = unwrapped(await person("cingulate", "permissions.revoke", { module: "claustrum", id: before.id }));
+    if (removed.result?.outcome !== "pending") return `the removal didn't wait for the vault: ${JSON.stringify(removed)}`;
+  } finally {
+    must("./ck module start claustrum", USER);
+  }
+  const gone = await until(60_000, async () => (/^claustrum: ok/.test(shell("./ck health claustrum", USER).output) && !(await permission()) ? true : undefined));
+  return gone ? undefined : "the permission is still there after 60 seconds";
 }
 
 /** The models with a priced call since `sinceMs`, from the Spending Tracker's own store. */
