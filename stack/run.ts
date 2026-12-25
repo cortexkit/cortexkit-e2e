@@ -17,9 +17,8 @@
  * each run, so run it on a throwaway computer: systemd, sudo without a password, npm, and nothing
  * else with that name. Another user of that computer may run CortexKit meanwhile.
  */
-import { mkdtempSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { writeFileSync } from "node:fs";
+import { resolve } from "node:path";
 
 import type { Passkey } from "./browser.js";
 import { firstChat, presentedApp, until, useTestDaemon } from "./chat.js";
@@ -27,16 +26,12 @@ import { complaintsIn, isKnown, type Complaint } from "./complaints.js";
 import { must, shell, USER } from "./computer.js";
 import { setUpConfirmation } from "./confirm.js";
 import { newCustomer } from "./customer.js";
+import { attempt, check, failures, freshUser, LIST_ENVIRONMENT, LOGIN_UNIT, modules, READY_WAIT_MS, reason, serve, waitForAll } from "./install.js";
 import { PairedApp } from "./paired-app.js";
 import { Phone } from "./phone.js";
-import { LIST_PUBLIC_KEY, packAll, serveList, type Target } from "./release-list.js";
 import { removeThisComputer, signIn, signInForApp } from "./sign-in.js";
 import { Terminal } from "./terminal.js";
 
-/** Two runs at once on one computer each serve their own list of packages. */
-const PORT = Number(process.env.CK_STACK_LIST_PORT ?? 8765);
-const LOGIN_UNIT = `ck-stack-login-${USER}`;
-const READY_WAIT_MS = 300_000;
 // How long nothing may complain once everything is ready. Retries that began during the start
 // pause for up to two minutes, so a shorter wait before it would catch their last words.
 const SETTLE_MS = 150_000;
@@ -46,38 +41,6 @@ const MEMORY_LIMIT_MIB = 3_500;
 
 /** Parts Setup may leave out on a computer without the hardware for them. */
 const MAY_BE_UNSUPPORTED = ["synapse"];
-
-const failures: string[] = [];
-function check(what: string, ok: boolean, detail = ""): void {
-  console.log(`${ok ? "PASS" : "FAIL"}  ${what}${detail ? `\n      ${detail.replaceAll("\n", "\n      ")}` : ""}`);
-  if (!ok) failures.push(what);
-}
-
-/** Runs a part that throws when it fails, and records it as one check. */
-async function attempt(what: string, part: () => Promise<void>): Promise<boolean> {
-  const error = await part().then(() => "", (reason) => String(reason));
-  check(what, error === "", error);
-  return error === "";
-}
-
-function freshUser(ck: string): void {
-  if (shell(`id ${USER}`).exitCode === 0) {
-    // Deleting the user deletes its keys, and an account may have no other computer.
-    const kept = shell(`sudo cat /home/${USER}/KEEP`);
-    if (kept.exitCode === 0) throw new Error(`${USER} is still needed and stays: ${kept.output.trim()}`);
-    shell("systemctl --user stop cortexkit-subc.service", USER);
-    shell(`sudo systemctl stop ${LOGIN_UNIT}; sudo loginctl disable-linger ${USER}; sudo loginctl terminate-user ${USER}; sleep 2; sudo pkill -KILL -u ${USER}; sleep 1; sudo find /tmp /var/tmp -xdev -user ${USER} -delete; sudo rm -f /usr/share/polkit-1/actions/io.cortexkit.subc.elevate.u$(id -u ${USER}).policy; sudo userdel -rf ${USER}`);
-  }
-  // The person is logged in, as over SSH, until `logOut`.
-  must(`sudo useradd -m -s /bin/bash ${USER} && sudo systemd-run --quiet --collect --unit=${LOGIN_UNIT} -p PAMName=login -p User=${USER} sleep infinity`);
-  // As on a rented server: administrator rights, but no password.
-  must(`sudo tee /etc/sudoers.d/${USER} <<< '${USER} ALL=(ALL) NOPASSWD: ALL'`);
-  must(`for i in $(seq 1 30); do sudo test -S /run/user/$(id -u ${USER})/bus && exit 0; sleep 1; done; exit 1`);
-  // Where the public installer puts `ck` before it starts Setup, with its folder permissions;
-  // other programs look for it there.
-  must(`install -m 644 ${ck} /tmp/ck-stack-ck`);
-  must(`umask 077 && mkdir -p ~/.local/share/cortexkit && mkdir -m 755 ~/.local/share/cortexkit/cmd && install -m 755 /tmp/ck-stack-ck ~/.local/share/cortexkit/cmd/ck && ln -s ~/.local/share/cortexkit/cmd/ck ~/ck`, USER);
-}
 
 /** On a computer without a desktop everything stops when the person logs out, unless they follow Setup's advice. */
 function logOut(setupLog: string): void {
@@ -90,34 +53,6 @@ function logOut(setupLog: string): void {
   Bun.sleepSync(60_000);
   const running = modules().filter((m) => m.state === "running").length;
   check(`a minute after the logout, ${running} modules are still running`, running > 0);
-}
-
-interface ModuleState { name: string; state: string; health: string }
-
-function modules(): ModuleState[] {
-  const result = shell("./ck stack status --json 2>/dev/null", USER);
-  try {
-    return (JSON.parse(result.output) as { modules: ModuleState[] }).modules;
-  } catch {
-    return []; // The daemon isn't answering yet.
-  }
-}
-
-/** The module's own sentence about its state, which is the second line of `ck health`. */
-const reason = (name: string): string => shell(`./ck health ${name}`, USER).output.split("\n")[1]?.trim() ?? "no reason given";
-
-/** Wait until every module runs and is healthy. Returns the seconds it took, or the ones that aren't. */
-function waitForAll(expected: number): { seconds: number; waiting: string[] } {
-  const started = Date.now();
-  let waiting: string[] = ["no answer from the daemon"];
-  while (Date.now() - started < READY_WAIT_MS) {
-    const current = modules();
-    waiting = current.filter((m) => m.state !== "running" || m.health !== "healthy").map((m) => `${m.name}: ${m.state}, ${m.health}`);
-    if (current.length < expected) waiting.push(`${current.length} of ${expected} modules listed`);
-    if (waiting.length === 0) break;
-    Bun.sleepSync(2_000);
-  }
-  return { seconds: Math.round((Date.now() - started) / 1000), waiting: waiting.map((line) => (line.includes(": running,") ? `${line}. ${reason(line.split(":")[0]!)}` : line)) };
 }
 
 /** Without a model nobody can hire or ask anything, however healthy the modules are. */
@@ -234,22 +169,13 @@ function options(argv: string[]): { packages: string; ck: string; testDaemon: st
 }
 
 const { packages, ck, testDaemon, account, chrome, app, phone, additional, searchModel, restarts, replacements, desktop } = options(process.argv.slice(2));
-const target: Target = process.arch === "arm64" ? "linux-arm64" : "linux-x64";
-if (process.platform !== "linux") throw new Error("this installs a systemd user service, so it runs on Linux only");
-const shape = must(`${ck} --ck-build-shape`).trim();
-if (shape !== "test-support: on") throw new Error(`${ck} can't install from a test list (${shape})`);
-
-const served = mkdtempSync(join(tmpdir(), "ck-stack-"));
-const baseUrl = `http://127.0.0.1:${PORT}`;
-console.log(`packing ${target} from ${packages}${Object.entries(replacements).map(([name, path]) => `, ${name} from ${path}`).join("")}`);
-const list = packAll({ target, packages, ck, replacements, desktop }, served, baseUrl);
-const server = serveList(list, served, PORT);
+const server = serve({ packages, ck, replacements, desktop });
 try {
   freshUser(ck);
   const started = Date.now();
   // Setup runs beside this process, which has to stay free to serve the packages.
   const setup = Bun.spawn(["sudo", "-n", "-u", USER, "-H", "bash", "-c",
-    `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus CK_RELEASE_INDEX_URL=${baseUrl}/index.json CK_TEST_RELEASE_INDEX_PUBKEY=${LIST_PUBLIC_KEY}; cd ~; ./ck setup --yes ${additional ? "--add-computer" : "--first-computer"} --safety-level balanced --key-path ~/vault.key --verbose > setup.log 2>&1`],
+    `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus ${LIST_ENVIRONMENT}; cd ~; ./ck setup --yes ${additional ? "--add-computer" : "--first-computer"} --safety-level balanced --key-path ~/vault.key --verbose > setup.log 2>&1`],
     { cwd: "/", env: process.env });
   const exitCode = await setup.exited;
   const log = must("cat setup.log", USER);

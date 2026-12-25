@@ -66,6 +66,19 @@ as the app. The phone is `phone-probe` from cortexkit/alfonso-android (`scripts/
 Signing in needs an account that only tests use, Google Chrome, and the passkey as JSON on standard
 input (`rpId`, `credentialId`, `privateKey`, `userHandle`).
 
+### Setup, page by page
+
+`run.ts` answers Setup's questions with flags. `setup-by-hand.ts` walks its pages in a terminal
+instead, as a person does on a rented server: it chooses a password for the vault, has the recovery
+key shown, and allows "Verify it's you" with the login password. Then the kernel is made to forget
+the open vault's key, as a restart of the computer does. The vault must wait for its password,
+refuse a wrong one and open with the right one. It takes about five minutes and also needs `tmux`
+and `python3`.
+
+```sh
+bun stack/setup-by-hand.ts --packages <folder> --ck <ck>
+```
+
 ## Limits
 
 It runs on Linux only: it needs systemd, and on macOS and Windows an installation changes the
