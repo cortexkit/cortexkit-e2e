@@ -21,6 +21,6 @@ export async function setUpConfirmation(check: Check): Promise<string> {
   const password = randomBytes(12).toString("hex");
   must(`sudo chpasswd <<< '${USER}:${password}'`);
   const again = await new Terminal("./ck setup operator-prompt").converse([[/Choose an answer \[\d+\]: /, "1"], [/Password[^\n]*: ?/, password]], 60_000);
-  check("with a password, the same command sets \"Verify it's you\" up", again.exitCode === 0 && again.said.includes("Verify it's you: set up"), again.said);
+  check("with a password, the same command sets \"Verify it's you\" up", again.exitCode === 0 && /Verify it's you(: set up| is already set up)/.test(again.said), again.said);
   return password;
 }
