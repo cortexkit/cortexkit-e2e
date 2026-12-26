@@ -42,7 +42,7 @@
       "ck-auth"
     ],
     "stores": {
-      "store.db": 81
+      "store.db": 90
     }
   },
   "synapse": {
@@ -96,7 +96,11 @@
   },
   "cerebellum": {
     "programs": [
-      "ck-cerebellum"
+      "ck-cerebellum",
+      "ck-cerebellum-native-host"
+    ],
+    "archives": [
+      "ck-cerebellum-extension"
     ]
   },
   "plexus": {
