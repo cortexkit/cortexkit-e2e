@@ -173,6 +173,10 @@ const server = serve({ packages, ck, replacements, desktop });
 try {
   freshUser(ck);
   const started = Date.now();
+  // `ck` learns the test's list from its environment, the service only from its unit. Without the
+  // key it can't check that list and takes no module for CortexKit's own (`--with ck-subc=` gives
+  // it a build that reads the key).
+  must(`mkdir -p ~/.config/systemd/user/cortexkit-subc.service.d && printf '[Service]\\nEnvironment=%s\\n' '${LIST_ENVIRONMENT}' > ~/.config/systemd/user/cortexkit-subc.service.d/list.conf`, USER);
   // Setup runs beside this process, which has to stay free to serve the packages.
   const setup = Bun.spawn(["sudo", "-n", "-u", USER, "-H", "bash", "-c",
     `export XDG_RUNTIME_DIR=/run/user/$(id -u) DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$(id -u)/bus ${LIST_ENVIRONMENT}; cd ~; ./ck setup --yes ${additional ? "--add-computer" : "--first-computer"} --safety-level balanced --key-path ~/vault.key --verbose > setup.log 2>&1`],
