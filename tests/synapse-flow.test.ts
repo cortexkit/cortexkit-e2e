@@ -105,9 +105,7 @@ function stageArtifact(source: string, destination: string, expectedSha256: stri
 
 async function startSynapse(tag: string, root: string, config: JsonObject): Promise<StartedSynapse> {
   const leaseRoot = join(root, "leases");
-  const configPath = join(root, "synapse.jsonc");
   mkdirSync(leaseRoot, { recursive: true });
-  writeFileSync(configPath, JSON.stringify(config, null, 2));
   const rig = await Rig.start({
     tag,
     modules: [
@@ -117,12 +115,16 @@ async function startSynapse(tag: string, root: string, config: JsonObject): Prom
         env: {
           CORTEXKIT_LEASE_ROOT: leaseRoot,
           CORTEXKIT_MODEL_CACHE: join(root, "model-cache"),
-          SYNAPSE_CONFIG_PATH: configPath,
           // Keep llama fixture execution on CPU even on a developer Mac.
           GGML_METAL_DEVICES: "0",
         },
       },
     ],
+    // The service hands Synapse its settings from the user's settings folder; Synapse reads no
+    // file of its own while the service answers.
+    beforeStart: ({ configHome }) => {
+      writeFileSync(join(configHome, "cortexkit", "synapse.jsonc"), JSON.stringify(config, null, 2), { mode: 0o600 });
+    },
   });
   let client: SubcClient | undefined;
   try {
@@ -412,7 +414,7 @@ gatedDescribe("Synapse singleton lease through real subc", BASE_DEPENDENCIES, ()
           XDG_DATA_HOME: dataHome,
           SUBC_MODULE_ID: "synapse",
           CORTEXKIT_LEASE_ROOT: join(root, "leases"),
-          SYNAPSE_CONFIG_PATH: join(root, "synapse.jsonc"),
+          XDG_CONFIG_HOME: join(root, "second-instance-config"),
         },
         stdout: "ignore",
         stderr: "ignore",
