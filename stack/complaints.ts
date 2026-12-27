@@ -28,6 +28,16 @@ export const KNOWN_COMPLAINTS: readonly KnownComplaint[] = [
     pattern: /catalog discovery refused .*catalog_first_release_pending/,
     why: "Astrocyte doesn't know Fusiform's code for a first catalog that is still loading; it recovers. Reported 22 December 2026.",
   },
+  {
+    module: "aft",
+    pattern: /data layer meaning fill failed .*The Local AI Engine isn't installed/,
+    why: "A computer without a graphics card has no Local AI Engine, so there is nothing to fill. Reported 27 December 2026.",
+  },
+  {
+    module: "prefrontal",
+    pattern: /reclaim deferred: .*candidate refused: ResumeRetention/,
+    why: "Prefrontal keeps a finished worker's folder for a while, so that the worker can go on in it. Reported 27 December 2026.",
+  },
 ];
 
 // Codes and words that a module uses when it can't make sense of what another one sent or asked.

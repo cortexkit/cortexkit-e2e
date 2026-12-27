@@ -78,10 +78,13 @@ jobs:
       # The hosted image's /etc/environment points the settings folder of every user at the runner
       # user's own, where the new customer may not even look. A default ACL on /home would give
       # every file there group access, whatever the customer's umask says.
+      # A fresh Ubuntu has no Chrome either. Browser and Computer Use refuses the image's copy as one
+      # whose origin it can't verify (`identity_unverifiable`).
       - name: Make the runner look like a person's Ubuntu
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap unzip dbus-user-session
+          sudo apt-get remove -y -q google-chrome-stable
           sudo sed -i '/^XDG_/d' /etc/environment
           getfacl /home
           sudo setfacl --remove-default /home

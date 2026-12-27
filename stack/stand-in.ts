@@ -19,7 +19,8 @@ export const TOOLS: { name: string; args: Record<string, unknown>; expected: Reg
   { name: "flow", args: { action: "list" }, expected: /cortexkit--flow-remind-at/ },
   { name: "flow", args: { action: "events" }, expected: /\w+\.\w+/ },
   { name: "ctx_memory", args: { action: "write", content: "The test project has one README.", category: "ARCHITECTURE", ids: [] }, expected: /#?\d+/ },
-  { name: "ctx_search", args: { query: "how many README files does the test project have?" }, expected: /has one README/ },
+  // The memory written just before may already stand in the prompt; then the search says so instead of repeating it.
+  { name: "ctx_search", args: { query: "how many README files does the test project have?" }, expected: /has one README|1 match found, all already visible/ },
   { name: "knowhow", args: { query: "How do I use the browser?" }, expected: /browser/i },
   { name: "peer_list", args: {}, expected: /you: name=Bea/ },
   { name: "inbox", args: { action: "list" }, expected: /inbox|unread|items|empty/i },
