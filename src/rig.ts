@@ -514,9 +514,13 @@ export class Rig {
     const cacheHome = join(dir, "cache");
     const home = join(dir, "home");
     const configPath = join(configHome, "cortexkit", "subc.jsonc");
+    // The installed service always starts with a settings store. Without one it refuses
+    // every module's request for its settings (code `config_gate_inactive`), and a module that waits
+    // for its settings before it starts serving never becomes ready.
+    const configStoreRoot = join(dataHome, "cortexkit", "config-store");
     // Private whatever the umask is: the daemon refuses to publish its connection file below a
     // folder that another user could write to, and Ubuntu's default umask leaves the group's bit.
-    for (const path of [join(configHome, "cortexkit"), runtimeDir, dataHome, cacheHome, home]) {
+    for (const path of [join(configHome, "cortexkit"), runtimeDir, dataHome, cacheHome, home, configStoreRoot]) {
       mkdirSync(path, { recursive: true, mode: 0o700 });
     }
     // Record the owner before any process exists, so no daemon is ever unaccounted for.
@@ -587,7 +591,7 @@ export class Rig {
     const startupLease = await acquireRigStartupLease();
     let child: ChildProcess;
     try {
-      child = spawn(subcCore, [], {
+      child = spawn(subcCore, ["--config-store-root", configStoreRoot], {
       env: {
         ...process.env,
         XDG_CONFIG_HOME: configHome,
