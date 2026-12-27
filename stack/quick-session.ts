@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 
 import { type App, type Check, modelToHire, until } from "./chat.js";
+import { type Chat, readChat } from "./chat-list.js";
 import { shell, USER } from "./computer.js";
 import { MARK } from "./stand-in.js";
 
@@ -34,12 +35,12 @@ export async function quickSessions(check: Check, app: App, project: string): Pr
     if (!session) continue;
 
     const waitFor = async (what: string, words: string): Promise<void> => {
-      let page: Json = {};
+      let chat: Chat | undefined;
       const there = await until(90_000, async () => {
-        page = (await app("occipital", "session.transcript_page", { session, harness: host.harness, limit: 20, acceptTurnEnds: true, acceptTurnSaid: true })).result ?? {};
-        return ((page.messages ?? []) as Json[]).some((m) => m.role === "assistant" && JSON.stringify(m.parts ?? []).includes(words)) || undefined;
+        chat = await readChat(app, session, host.harness);
+        return chat.entries.some((e) => (e.kind === "say" || e.kind === "passage") && String(e.content?.text).includes(words)) || undefined;
       });
-      check(`${what} on ${title}`, there === true, there ? "" : `last run ${JSON.stringify(page.lastRun)}; ${JSON.stringify(page.messages ?? page).slice(-1_200)}`);
+      check(`${what} on ${title}`, there === true, there ? "" : `the chat's state ${JSON.stringify(chat?.state)}; ${JSON.stringify(chat?.entries).slice(-1_200)}`);
     };
     await waitFor("the quick session answers its first message", "Hello from the quick session.");
     const sent = await app("occipital", "session.enqueue_user_message", { session, harness: host.harness, clientMessageId: randomUUID(), text: `${MARK.quickAgain}: what is the title of README.md?` });

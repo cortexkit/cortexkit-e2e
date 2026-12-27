@@ -12,6 +12,7 @@ import { writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import { type Chat, readChat, saidAfter } from "./chat-list.js";
 import { must, shell, USER } from "./computer.js";
 import { onThePhone, type Phone } from "./phone.js";
 import { quickSessions } from "./quick-session.js";
@@ -167,22 +168,17 @@ async function tellTheStory(fileText: string, standIn: StandIn, check: Check, ap
   check("the new Fonso has a chat", session !== undefined);
   if (!session) return;
 
-  const page = async (): Promise<Json> => (await app("occipital", "session.transcript_page", { session, harness: "broca", limit: 40, acceptTurnEnds: true, acceptTurnSaid: true })).result ?? {};
-  const said = (messages: Json[]): string[] => messages.flatMap((m) => (m.parts ?? []) as Json[]).filter((p) => p.type === "message").map((p) => String(p.text));
-
   /** Sends a message as the person and waits for a `say` that `expected` accepts. */
   const ask = async (what: string, message: string, expected: (answer: string) => boolean, waitMs = TURN_WAIT_MS): Promise<void> => {
     const id = randomUUID();
     const sent = await app("occipital", "session.enqueue_user_message", { session, harness: "broca", clientMessageId: id, text: message });
     if (!sent.result?.ok) return check(what, false, JSON.stringify(sent));
-    let latest: Json = {};
+    let latest: Chat | undefined;
     const answer = await until(waitMs, async () => {
-      latest = await page();
-      const messages = (latest.messages ?? []) as Json[];
-      const asked = messages.findIndex((m) => m.clientMessageId === id);
-      return asked < 0 ? undefined : said(messages.slice(asked + 1)).find(expected);
+      latest = await readChat(app, session, "broca");
+      return saidAfter(latest, id).find(expected);
     });
-    check(what, answer !== undefined, answer?.replaceAll(/\s+/g, " ").slice(0, 160) ?? `no such answer after ${waitMs / 1000} s; last run ${JSON.stringify(latest.lastRun)}; the last calls: ${JSON.stringify(standIn.served.slice(-3).map(({ tools: _tools, ...rest }) => rest))}`);
+    check(what, answer !== undefined, answer?.replaceAll(/\s+/g, " ").slice(0, 160) ?? `no such answer after ${waitMs / 1000} s; the chat's state ${JSON.stringify(latest?.state)}; the last calls: ${JSON.stringify(standIn.served.slice(-3).map(({ tools: _tools, ...rest }) => rest))}`);
   };
 
   await ask("the Fonso reads a file and answers", `${MARK.read}: what is the title of README.md?`, (a) => a.startsWith("The file says: Test project"));

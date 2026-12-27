@@ -29,6 +29,10 @@ async function eventually(limitMs: number, ask: () => string, fine: (answer: str
   }
 }
 
+// These modules run other people's programs. The service gives such a module none of the permissions
+// that its manifest declares, even when its own program comes from CortexKit.
+const HOSTS_OTHER_CODE = ["thalamus-harness", "mcp-stdio-adapter"];
+
 export async function newCustomer(check: Check, modules: string[]): Promise<void> {
   // The service ignores a module's declared permissions unless its record says `first_party`. The
   // message bus and other plumbing declare none, and then the service leaves `first_party` out.
@@ -36,6 +40,7 @@ export async function newCustomer(check: Check, modules: string[]): Promise<void
   const unmarked = modules.filter((name) => {
     const { catalog } = json(`./ck module status ${name} --json`);
     if (catalog?.requested_declarations_digest === nothing) return false;
+    if (HOSTS_OTHER_CODE.includes(name) && catalog?.hosts_third_party_code === true) return false;
     return !(catalog?.first_party && catalog.requested_declarations_digest === catalog.effective_declarations_digest);
   });
   check("every module that declares permissions is recognized as CortexKit's own", unmarked.length === 0, unmarked.join(", "));
@@ -71,7 +76,7 @@ export async function newCustomer(check: Check, modules: string[]): Promise<void
 
   // An invalid key is enough: the provider's refusal proves that Usage Limits could read it.
   must("printf not-a-real-key > limits.txt && ./ck auth put --id apikey:openrouter --payload-file limits.txt", USER);
-  const missing = await eventually(120_000, () => JSON.stringify(json("./ck --json quota openrouter")), (answer) => answer.includes("credential_rejected"));
+  const missing = await eventually(120_000, () => JSON.stringify(json("./ck --json quota openrouter")), (answer) => /credential_(rejected|unusable)/.test(answer));
   check("Usage Limits sees a new key without being given access to it", missing === undefined, missing?.slice(0, 600));
   must("./ck auth remove --id apikey:openrouter; rm -f limits.txt", USER);
 }

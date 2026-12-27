@@ -18,6 +18,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 
 import type { Passkey } from "./browser.js";
 import { KEY, modelToHire, presentedApp, unwrapped, until } from "./chat.js";
+import { readChat, saidAfter } from "./chat-list.js";
 import { must, shell, USER } from "./computer.js";
 import { signIn } from "./sign-in.js";
 import { MARK, PORT, StandIn } from "./stand-in.js";
@@ -76,16 +77,11 @@ async function ask(fonso: string): Promise<void> {
     must(`printf not-a-real-key > key.txt && ./ck auth put --id apikey:${KEY} --payload-file key.txt --gateway-base-url http://127.0.0.1:${PORT} --gateway-auth-header x-api-key --gateway-auth-scheme raw --provider-id ${KEY} && rm -f key.txt`, USER);
     const session = await until(60_000, async () => (((await call("prefrontal", "fleet.status")).result?.agents ?? []) as Json[]).find((a) => a.agentId === fonso)?.residence?.session as string | undefined);
     if (!session) throw new Error("the Fonso has no chat here");
-    const page = async (): Promise<Json[]> => ((await call("occipital", "session.transcript_page", { session, harness: "broca", limit: 40, acceptTurnEnds: true, acceptTurnSaid: true })).result?.messages ?? []) as Json[];
-    const before = await page();
-    console.log(`the chat has ${before.length} messages, the first: ${JSON.stringify(before[0]).slice(0, 300)}`);
+    const before = (await readChat(call, session, "broca")).entries;
+    console.log(`the chat has ${before.length} entries, the first: ${JSON.stringify(before[0]).slice(0, 300)}`);
     const id = randomUUID();
     console.log("sent:", JSON.stringify(await call("occipital", "session.enqueue_user_message", { session, harness: "broca", clientMessageId: id, text: `${MARK.read}: what is the title of README.md?` })));
-    const answer = await until(180_000, async () => {
-      const messages = await page();
-      const asked = messages.findIndex((m) => m.clientMessageId === id);
-      return asked < 0 ? undefined : messages.slice(asked + 1).flatMap((m) => (m.parts ?? []) as Json[]).find((p) => p.type === "message" && String(p.text).startsWith("The file says:"))?.text as string | undefined;
-    });
+    const answer = await until(180_000, async () => saidAfter(await readChat(call, session, "broca"), id).find((text) => text.startsWith("The file says:")));
     console.log(answer ?? `no answer; the last calls: ${JSON.stringify(standIn.served.slice(-3))}`);
     if (!answer?.includes("Test project")) process.exitCode = 1;
   } finally {
