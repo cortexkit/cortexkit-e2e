@@ -64,27 +64,33 @@ jobs:
           path: subconscious
           persist-credentials: false
 
-      # Only a `test-support` build accepts the list this test signs, and only that service answers
+      # Only a `test-support` build accepts the list this test signs. `ck` installs from that list,
+      # and the service takes a module for CortexKit's own only when its program is on it; the public
+      # service would refuse the modules most of their rights. `ck-subc-under-test` also answers
       # "Verify it's you" without a person.
       - name: Build the test versions of ck and of the service
         working-directory: subconscious
         run: |
           cargo build --release --locked -p subc-core --features test-support \
-            --bin ck --bin ck-subc-under-test
+            --bin ck --bin ck-subc --bin ck-subc-under-test
 
       # Setup looks for these programs, and a person's Ubuntu has them or is told to install them.
       # The hosted image's /etc/environment points the settings folder of every user at the runner
-      # user's own, where the new customer may not even look.
+      # user's own, where the new customer may not even look. A default ACL on /home would give
+      # every file there group access, whatever the customer's umask says.
       - name: Make the runner look like a person's Ubuntu
         run: |
           sudo apt-get update -q
           sudo apt-get install -y -q bubblewrap unzip dbus-user-session
           sudo sed -i '/^XDG_/d' /etc/environment
+          getfacl /home
+          sudo setfacl --remove-default /home
 
       - name: Install everything and let a Fonso work
         run: |
           bun stack/run.ts --packages "$RUNNER_TEMP/packages" \
             --ck subconscious/target/release/ck \
+            --with ck-subc=subconscious/target/release/ck-subc \
             --test-daemon subconscious/target/release/ck-subc-under-test
 
       - name: Keep the logs of a failed run
