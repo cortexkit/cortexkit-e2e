@@ -72,9 +72,14 @@ jobs:
           cargo build --release --locked -p subc-core --features test-support \
             --bin ck --bin ck-subc-under-test
 
-      # Setup looks for these, and a person's Ubuntu has them or is told to install them.
-      - name: Install what a person's Ubuntu has
-        run: sudo apt-get update -q && sudo apt-get install -y -q bubblewrap unzip dbus-user-session
+      # Setup looks for these programs, and a person's Ubuntu has them or is told to install them.
+      # The hosted image's /etc/environment points the settings folder of every user at the runner
+      # user's own, where the new customer may not even look.
+      - name: Make the runner look like a person's Ubuntu
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q bubblewrap unzip dbus-user-session
+          sudo sed -i '/^XDG_/d' /etc/environment
 
       - name: Install everything and let a Fonso work
         run: |
