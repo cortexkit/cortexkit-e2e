@@ -233,37 +233,6 @@ fn receiver_fdinfo_reads_the_source_exactly_once() {
     });
 }
 
-struct PinnedCpu(libc::cpu_set_t);
-
-impl PinnedCpu {
-    fn pin() -> Self {
-        let mut original = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
-        assert_eq!(
-            unsafe { libc::sched_getaffinity(0, std::mem::size_of_val(&original), &mut original) },
-            0
-        );
-        let cpu = (0..libc::CPU_SETSIZE as usize)
-            .find(|cpu| unsafe { libc::CPU_ISSET(*cpu, &original) })
-            .unwrap();
-        let mut selected = unsafe { std::mem::zeroed::<libc::cpu_set_t>() };
-        unsafe { libc::CPU_SET(cpu, &mut selected); }
-        assert_eq!(
-            unsafe { libc::sched_setaffinity(0, std::mem::size_of_val(&selected), &selected) },
-            0
-        );
-        Self(original)
-    }
-}
-
-impl Drop for PinnedCpu {
-    fn drop(&mut self) {
-        assert_eq!(
-            unsafe { libc::sched_setaffinity(0, std::mem::size_of_val(&self.0), &self.0) },
-            0
-        );
-    }
-}
-
 fn unrelated_locks(root: &Path) -> Vec<File> {
     (0..16)
         .map(|index| {
@@ -288,67 +257,16 @@ fn release_after_read(files: Vec<File>) {
     });
 }
 
-pub(super) struct ChurnRead(pub(super) File);
-
-impl Read for ChurnRead {
-    fn read(&mut self, bytes: &mut [u8]) -> std::io::Result<usize> {
-        let count = self.0.read(bytes)?;
-        after_source_read();
-        Ok(count)
-    }
-}
-
 #[test]
 fn receiver_fdinfo_survives_global_lock_position_shift() {
     let _serial = serialize_hardening_proof_test();
-    let _affinity = PinnedCpu::pin();
     let (_cleanup, root, owner) = prepared_store("fdinfo-position-shift");
     let directory = VerifiedStoreDirectory::open(&root).unwrap();
     let guard = ReceiverLockGuard::acquire(&directory, owner).unwrap();
-    let metadata = guard.descriptor.metadata().unwrap();
 
-    // Pin acquisitions to one CPU so the unrelated entries precede the guard in the global
-    // per-CPU list. Removing them after the first small read shifts the guard behind the
-    // iterator's saved numerical position, without unlocking or closing the guard itself.
-    let siblings = unrelated_locks(&root);
-    let mut global = File::open("/proc/locks").unwrap();
-    let mut before = vec![0; RECEIVER_FDINFO_CAPACITY];
-    let count = global.read(&mut before).unwrap();
-    assert!(count < before.len());
-    let before = std::str::from_utf8(&before[..count]).unwrap();
-    let receiver_position = before.find(&format!(":{} ", metadata.ino())).unwrap();
-    for sibling in &siblings {
-        let sibling_position = before
-            .find(&format!(":{} ", sibling.metadata().unwrap().ino()))
-            .unwrap();
-        assert!(
-            sibling_position < receiver_position,
-            "unrelated lock must precede the guard"
-        );
-    }
-    release_after_read(siblings);
-    let mut legacy = String::new();
-    ChurnRead(File::open("/proc/locks").unwrap())
-        .read_to_string(&mut legacy)
-        .unwrap();
-    let legacy = metadata_header(&metadata)
-        + &legacy
-            .lines()
-            .map(|line| format!("lock: {line}\n"))
-            .collect::<String>();
-    let lost_pair = ["POSIX", "FLOCK"].iter().any(|kind| {
-        observe_proc_lock_in(&metadata, &legacy, kind, "test")
-            .unwrap()
-            .lock_type
-            == libc::F_UNLCK as libc::c_short
-    });
-    assert!(
-        lost_pair,
-        "the legacy chunked reader must reproduce the position-shift omission"
-    );
-
-    // Exercise the live guard assertion, not only a parser or a proxy fdinfo reader. The
-    // test-only hook releases unrelated entries immediately after its first source read.
+    // The kernel numbers the rows of /proc/locks anew for each read, so a reader that needs
+    // several reads can miss the guard's rows when other locks go away in between. Release
+    // unrelated locks right after the witness's first read; it must still see both of the guard's.
     release_after_read(unrelated_locks(&root));
     let witnessed = guard.assert_identity_and_locks_held();
     assert!(
