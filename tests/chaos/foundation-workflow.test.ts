@@ -650,8 +650,9 @@ test("the foundation job runs the ignored real-listener harness as root and chec
 test("no workflow holds a secret, widens its token, or runs fork code with this repository's rights", () => {
   // The whole directory, so a workflow added later is covered too.
   const files = readdirSync(".github/workflows").sort();
-  expect(files).toEqual(["chaos-foundation.yml", "e2e.yml"]);
+  expect(files).toEqual(["all-modules.yml", "chaos-foundation.yml", "e2e.yml"]);
   const writers: Record<string, unknown> = {};
+  const conditions: Record<string, string> = {};
   for (const file of files) {
     const path = `.github/workflows/${file}`;
     const parsed = workflow(path);
@@ -665,7 +666,10 @@ test("no workflow holds a secret, widens its token, or runs fork code with this 
     expect(parsed.permissions, `${file} default permissions`).toEqual({ contents: "read" });
     for (const [name, rawJob] of Object.entries(record(parsed.jobs, `${file} jobs`))) {
       const job = record(rawJob, name);
-      if (job.permissions !== undefined) writers[name] = job.permissions;
+      if (job.permissions !== undefined) {
+        writers[name] = job.permissions;
+        conditions[name] = String(job.if);
+      }
       for (const rawStep of (job.steps ?? []) as unknown[]) {
         const step = record(rawStep, `${name} step`);
         if (!String(step.uses).startsWith("actions/checkout@")) continue;
@@ -676,10 +680,8 @@ test("no workflow holds a secret, widens its token, or runs fork code with this 
     }
   }
   const issues = { contents: "read", issues: "write" };
-  expect(writers).toEqual({ "nightly-alarm": issues, "nightly-close": issues });
-  const jobs = record(workflow(".github/workflows/e2e.yml").jobs, "E2E jobs");
-  for (const name of Object.keys(writers)) {
-    const condition = String(record(jobs[name], name).if);
+  expect(writers).toEqual({ "all-modules-alarm": issues, "nightly-alarm": issues, "nightly-close": issues });
+  for (const [name, condition] of Object.entries(conditions)) {
     expect(condition, `${name} must not run on a pull request`).toContain("&& github.event_name == 'schedule' &&");
     expect(condition, `${name} must not run in a fork`).toContain("&& github.repository == 'cortexkit/cortexkit-e2e' &&");
     expect(condition).not.toContain("||");

@@ -39,7 +39,8 @@ bun stack/run.ts --packages <folder> --ck <ck>
 ```
 
 - `<folder>` holds one file per program, named as it is installed (`ck-broca`, `ck-aft`, …).
-  `components.json` lists them.
+  `components.json` lists them. `bun stack/public-packages.ts <folder>` fills it with
+  today's public release; `.github/workflows/all-modules.yml` does that every night.
 - `<ck>` is a `ck` built from `cortexkit/subconscious` with
   `cargo build --release -p subc-core --bin ck --features test-support`. Only that build installs
   from a list that this test signs.
