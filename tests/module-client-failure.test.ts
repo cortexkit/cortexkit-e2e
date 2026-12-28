@@ -14,10 +14,10 @@ import { binExists, fusiformBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { routeOpenWithRetry } from "../src/route.js";
 import { settleCleanup } from "./helpers/cleanup.js";
-import { ensureFusiformStore, seedFusiformStore, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
+import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
 
 const FUSIFORM_BIN = fusiformBin();
-const dependencies = [["ck-fusiform", FUSIFORM_BIN], ["ck-subc", subcCoreBin()]] as const;
+const dependencies = [["ck-fusiform", FUSIFORM_BIN], ["ck-subc", subcCoreBin()], ...FUSIFORM_VAULT_BINS] as const;
 const missing = dependencies.filter(([, path]) => !binExists(path));
 const requireDependencies = !!process.env.CKE2E_REQUIRE_BINS || process.env.CI === "true" || process.env.CI === "1";
 
@@ -28,7 +28,7 @@ function gated(body: () => void): void {
   } else if (requireDependencies) {
     describe(title, () => {
       test("required dependencies are available", () => {
-        throw new Error(`Required binaries missing: ${missing.map(([name, path]) => `${name} @ ${path}`).join(", ")}. Build fusiform-module and subc-core with cargo build --locked --bins.`);
+        throw new Error(`Required binaries missing: ${missing.map(([name, path]) => `${name} @ ${path}`).join(", ")}. Build fusiform-module, claustrum-module, ck-auth and subc-core with cargo build --locked --bins.`);
       });
     });
   } else {
@@ -63,7 +63,7 @@ gated(() => {
     await ensureFusiformStore(FUSIFORM_BIN);
     rig = await Rig.start({
       tag: "module-client-failure",
-      modules: [{ moduleId: "fusiform", program: FUSIFORM_BIN }],
+      modules: [rigVaultModule(), { moduleId: "fusiform", program: FUSIFORM_BIN }],
       beforeStart: ({ dataHome }) => seedFusiformStore(FUSIFORM_BIN, dataHome),
     });
     await waitForCatalog(rig);

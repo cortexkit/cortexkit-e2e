@@ -18,7 +18,7 @@ import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusifo
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
 import { settleCleanup } from "./helpers/cleanup.js";
-import { ensureFusiformStore, seedFusiformStore, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
+import { ensureFusiformStore, rigVaultKey, rigVaultModule, seedFusiformStore, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
 
 const ASTROCYTE_BIN = astrocyteBin();
 const BROCA = brocaContract();
@@ -37,8 +37,8 @@ const dependencies = [
 ] as const;
 
 // Broca gets its OpenAI key from the credentials vault, the only source production uses.
-// The rig runs its own claustrum on a vault seeded in the rig's own data home, so nothing
-// touches the operator's real vault. Recipe from broca's own real-daemon test
+// The rig runs its own claustrum on the vault that comes with the seeded Fusiform store, in the
+// rig's own data home, so nothing touches the operator's real vault. Recipe from broca's own real-daemon test
 // (crates/broca-module-serve/tests/it/single_turn_module_e2e.rs, seed_vault_credential and
 // the claustrum module config).
 // Broca sends a key only to a host its vault record lists (since broca 0.4.69), and the
@@ -54,8 +54,7 @@ const CREDENTIAL_ID = `apikey:${TEST_SERVICE}`;
 // operator would, so it runs broca's production default rather than plain storage.
 const DEPLOYMENT_KEY_ID = "opaque:broca-deployment:1";
 
-function seedRigVault(vaultDir: string, keyPath: string): void {
-  mkdirSync(vaultDir, { recursive: true });
+function addRigCredentials(vaultDir: string, keyPath: string): void {
   // ck-auth takes a credential only from a file or a hidden prompt, never from argv,
   // so the fake key goes in a file inside the rig's own data home.
   const payloadFile = join(vaultDir, "e2e-payload");
@@ -63,7 +62,6 @@ function seedRigVault(vaultDir: string, keyPath: string): void {
   const deploymentKeyFile = join(vaultDir, "e2e-deployment-key");
   writeFileSync(deploymentKeyFile, randomBytes(32).toString("hex"), { mode: 0o600 });
   const steps: string[][] = [
-    ["bootstrap"],
     ["provider", "set", "--service", TEST_SERVICE, "--host", "127.0.0.1", "--auth-header", "authorization",
       "--auth-scheme", "bearer", "--provider-id", "openai", "--category", "llm-provider"],
     ["put", "--id", CREDENTIAL_ID, "--payload-file", payloadFile],
@@ -165,14 +163,7 @@ gated(() => {
       tag: "astrocyte-progress",
       modules: [
         { moduleId: "astrocyte", program: ASTROCYTE_BIN },
-        {
-          moduleId: "claustrum",
-          program: CLAUSTRUM_BIN,
-          reserved: true,
-          // The master key sits outside the vault's data dir: claustrum refuses a key stored
-          // beside the ciphertext it protects.
-          env: () => ({ CK_MASTER_KEY_PATH: join(home, "vault-master.key") }),
-        },
+        rigVaultModule(),
         {
           moduleId: "broca",
           program: BROCA.moduleBin,
@@ -196,9 +187,7 @@ gated(() => {
       beforeStart: ({ configHome, dataHome }) => {
         mkdirSync(join(configHome, "cortexkit"), { recursive: true });
         seedFusiformStore(FUSIFORM_BIN, dataHome);
-        // subc gives each module its store under <data home>/cortexkit/<module id>, so the
-        // vault must be seeded there for the supervised claustrum to find it.
-        seedRigVault(join(dataHome, "cortexkit", "claustrum"), join(home, "vault-master.key"));
+        addRigCredentials(join(dataHome, "cortexkit", "claustrum"), rigVaultKey());
         // Redirect OpenAI HTTP requests to aimock without replacing the catalog
         // provider or API-key auth. BROCA_PROVIDER_BASE_URL would disable billing.
         writeFileSync(join(configHome, "cortexkit", "broca.jsonc"), JSON.stringify({ providers: { openai: { base_url: baseUrl } } }));

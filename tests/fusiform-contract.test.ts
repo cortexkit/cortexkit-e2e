@@ -10,14 +10,14 @@ import { describe, expect, test } from "bun:test";
 import { cpus } from "node:os";
 
 import { fusiformBin } from "../src/bin.js";
-import { ensureFusiformStore, FIRST_CATALOG_WAIT_MS, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
+import { ensureFusiformStore, FIRST_CATALOG_WAIT_MS, FUSIFORM_VAULT_BINS, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
 import { requiredBinsAvailable } from "./helpers/required-bins.js";
 
 const FUSIFORM_BIN = fusiformBin();
 const available = requiredBinsAvailable(
   "fusiform",
-  [["ck-fusiform", FUSIFORM_BIN]],
-  "Build it: (cd fusiform && cargo build --locked -p fusiform-module --bins).",
+  [["ck-fusiform", FUSIFORM_BIN], ...FUSIFORM_VAULT_BINS],
+  "Build them: (cd fusiform && cargo build --locked -p fusiform-module --bins), (cd claustrum && cargo build --locked --bins).",
 );
 
 describe.if(available)("Fusiform on a new computer", () => {

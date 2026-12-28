@@ -1,17 +1,25 @@
-import { createHash, randomUUID } from "node:crypto";
-import { constants, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { constants, copyFileSync, existsSync, linkSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { loadavg } from "node:os";
 import { basename, dirname, join } from "node:path";
 
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { Rig } from "../../src/rig.js";
+import { ckAuthBin, claustrumBin } from "../../src/bin.js";
+import { Rig, type ModuleSpec } from "../../src/rig.js";
+import type { RequiredBin } from "./required-bins.js";
 
 // Fusiform (Model Catalog) starts with an empty store and downloads every published release
 // before it serves anything: 125 s and 155 MB on a loaded Mac in December 2026. A rig is a new
 // computer each time, so every suite that needs a model would pay that, and more than five
 // minutes on a busy machine. These helpers load the catalog once per Fusiform build and copy the
 // finished store into the other rigs, where Fusiform only fetches what was published since.
+//
+// Fusiform keeps the record of which stored catalog it has checked in the credential vault
+// (claustrum) and serves nothing until the vault answers. So every rig with Fusiform also runs
+// claustrum, and a store is only ever copied together with the vault that holds its record: next
+// to another vault, Fusiform refuses the copied store and downloads everything again.
 
 /** How long an empty store may take to load its first catalog on a slow runner. */
 export const FIRST_CATALOG_WAIT_MS = 1_200_000;
@@ -20,14 +28,55 @@ export const FIRST_CATALOG_WAIT_MS = 1_200_000;
 export const WARM_STORE_HOOK_TIMEOUT_MS = FIRST_CATALOG_WAIT_MS + 120_000;
 
 const MODULE_ID = "fusiform";
+const VAULT_MODULE_ID = "claustrum";
+
+/** What a rig with Fusiform needs besides `ck-fusiform` and `ck-subc`. */
+export const FUSIFORM_VAULT_BINS: readonly RequiredBin[] = [["ck-claustrum", claustrumBin()], ["ck-auth", ckAuthBin()]];
+
+/** Beside the snapshot folders the rig runs binaries from. */
+function storesDir(): string {
+  return join(dirname(dirname(claustrumBin())), "fusiform-stores");
+}
 
 /**
- * Copy a stopped Fusiform's folder: the store, its write-ahead log if one is left, and the
- * records of which signed catalog it holds. The lease stays behind because it belongs to one
- * running copy, and SQLite rebuilds `-shm`. Folders stay behind too: `logs/`, and the scratch
- * folder that a stop during a download leaves; Fusiform fetches that release again.
+ * The master key of every rig vault made here, one file for all of them: a vault records the path
+ * of its key and refuses any other, so a copied vault opens only while the key stays where it was.
+ * It protects nothing but test credentials. Two test processes may ask for it at once; the link
+ * lets the first one win.
  */
-function copyStore(source: string, target: string): void {
+export function rigVaultKey(): string {
+  const path = join(storesDir(), "vault-master.key");
+  if (existsSync(path)) return path;
+  mkdirSync(storesDir(), { recursive: true });
+  const mine = `${path}.${randomUUID()}`;
+  writeFileSync(mine, randomBytes(32).toString("hex"), { mode: 0o600 });
+  try {
+    linkSync(mine, path);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  } finally {
+    rmSync(mine, { force: true });
+  }
+  return path;
+}
+
+/** The claustrum entry for the `modules` of a rig whose vault `seedFusiformStore` puts in place. */
+export function rigVaultModule(): ModuleSpec {
+  return {
+    moduleId: VAULT_MODULE_ID,
+    program: claustrumBin(),
+    reserved: true,
+    env: { CK_MASTER_KEY_PATH: rigVaultKey() },
+  };
+}
+
+/**
+ * Copy a stopped module's folder: the store, its write-ahead log if one is left, and the small
+ * files beside it. The lease stays behind because it belongs to one running copy, and SQLite
+ * rebuilds `-shm`. Folders stay behind too: `logs/`, and the scratch folder that a stop during a
+ * download leaves; Fusiform fetches that release again.
+ */
+function copyFolder(source: string, target: string): void {
   mkdirSync(target, { recursive: true, mode: 0o700 });
   for (const entry of readdirSync(source, { withFileTypes: true })) {
     if (!entry.isFile() || entry.name.endsWith(".lease") || entry.name.endsWith("-shm")) continue;
@@ -36,10 +85,23 @@ function copyStore(source: string, target: string): void {
   }
 }
 
-/** Beside the snapshot folders the rig runs binaries from, named by the Fusiform build. */
+/** Copy a stopped rig's Fusiform store and vault into another data home. */
+function copyStoreAndVault(source: string, target: string): void {
+  for (const id of [MODULE_ID, VAULT_MODULE_ID]) copyFolder(join(source, "cortexkit", id), join(target, "cortexkit", id));
+}
+
+/** Named by the builds of Fusiform and claustrum: an older claustrum can't open a newer one's vault. */
 function cacheDir(fusiformBin: string): string {
-  const digest = createHash("sha256").update(readFileSync(fusiformBin)).digest("hex");
-  return join(dirname(dirname(fusiformBin)), "fusiform-stores", digest);
+  const digest = createHash("sha256").update(readFileSync(fusiformBin)).update(readFileSync(claustrumBin())).digest("hex");
+  return join(storesDir(), digest);
+}
+
+/** Make an empty vault for a rig that has none yet. */
+function bootstrapVault(dataHome: string): void {
+  const vault = join(dataHome, "cortexkit", VAULT_MODULE_ID);
+  mkdirSync(vault, { recursive: true, mode: 0o700 });
+  const run = spawnSync(ckAuthBin(), ["--data-dir", vault, "--key-path", rigVaultKey(), "bootstrap"], { encoding: "utf8", env: process.env });
+  if (run.status !== 0) throw new Error(`ck-auth bootstrap failed (${run.error?.message ?? `exit ${run.status}`}): ${run.stderr}`);
 }
 
 /**
@@ -90,9 +152,13 @@ function firstLoadFile(fusiformBin: string): string {
   return `${cacheDir(fusiformBin)}.first-load.json`;
 }
 
-/** Start Fusiform on an empty store, wait for its first catalog and publish the finished store. */
+/** Start Fusiform on an empty store and an empty vault, wait for its first catalog and publish both. */
 async function buildFusiformStore(fusiformBin: string): Promise<void> {
-  const rig = await Rig.start({ tag: "fusiform-store", modules: [{ moduleId: MODULE_ID, program: fusiformBin }] });
+  const rig = await Rig.start({
+    tag: "fusiform-store",
+    modules: [rigVaultModule(), { moduleId: MODULE_ID, program: fusiformBin }],
+    beforeStart: ({ dataHome }) => bootstrapVault(dataHome),
+  });
   const startedAt = Date.now();
   try {
     await waitForCatalog(rig, FIRST_CATALOG_WAIT_MS);
@@ -104,7 +170,7 @@ async function buildFusiformStore(fusiformBin: string): Promise<void> {
     const firstLoad: FirstLoad = { currentMs, pastMs, load: loadavg()[0]! };
     mkdirSync(dirname(cacheDir(fusiformBin)), { recursive: true });
     writeFileSync(firstLoadFile(fusiformBin), JSON.stringify(firstLoad));
-    publish(join(rig.dir, "data", "cortexkit", MODULE_ID), cacheDir(fusiformBin));
+    publish(join(rig.dir, "data"), cacheDir(fusiformBin));
   } finally {
     await rig.stop();
   }
@@ -112,14 +178,19 @@ async function buildFusiformStore(fusiformBin: string): Promise<void> {
 
 function publish(source: string, target: string): void {
   const staging = join(dirname(target), `.staging-${basename(target)}-${randomUUID()}`);
-  copyStore(source, staging);
+  mkdirSync(staging, { recursive: true, mode: 0o700 });
+  copyStoreAndVault(source, staging);
   try {
     renameSync(staging, target);
   } catch (error) {
     // Another test process published the same build first; its store is as good as this one.
     rmSync(staging, { recursive: true, force: true });
-    if (!existsSync(join(target, "store.db"))) throw error;
+    if (!hasStore(target)) throw error;
   }
+}
+
+function hasStore(cache: string): boolean {
+  return existsSync(join(cache, "cortexkit", MODULE_ID, "store.db"));
 }
 
 /**
@@ -127,11 +198,15 @@ function publish(source: string, target: string): void {
  * Call it before `Rig.start`.
  */
 export async function ensureFusiformStore(fusiformBin: string): Promise<FirstLoad> {
-  if (!existsSync(join(cacheDir(fusiformBin), "store.db"))) await buildFusiformStore(fusiformBin);
+  if (!hasStore(cacheDir(fusiformBin))) await buildFusiformStore(fusiformBin);
   return JSON.parse(readFileSync(firstLoadFile(fusiformBin), "utf8")) as FirstLoad;
 }
 
-/** Copy the shared store into a rig's data home. Call it from the rig's `beforeStart`. */
+/**
+ * Copy the shared store and its vault into a rig's data home. Call it from the rig's
+ * `beforeStart`, and give the rig `rigVaultModule()`. A suite that needs credentials adds them to
+ * this vault with `ck-auth` afterwards.
+ */
 export function seedFusiformStore(fusiformBin: string, dataHome: string): void {
-  copyStore(cacheDir(fusiformBin), join(dataHome, "cortexkit", MODULE_ID));
+  copyStoreAndVault(cacheDir(fusiformBin), dataHome);
 }
