@@ -111,6 +111,8 @@ jobs:
         with:
           name: all-modules-logs-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ runner.temp }}/logs
+          # Every log lies under the test user's .local, which the action skips without this.
+          include-hidden-files: true
           retention-days: 7
 
   # A scheduled run that fails tells nobody by itself; e2e.yml's nightly-alarm explains why.
