@@ -28,6 +28,7 @@ import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
 import { aftBin, brocaContract, fusiformBin, PLAIN_SESSION_STORAGE, writeBrocaConfig } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
+import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, sendWhenListed, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from './helpers/fusiform-store.js';
 import { requiredBinsAvailable } from './helpers/required-bins.js';
 
 const AFT_BIN = aftBin();
@@ -36,14 +37,16 @@ const RUNNER = brocaContract();
 // whose catalog fetch fails cannot complete -- so fusiform is a hard
 // dependency of this suite, not an optional participant. It is listed here so a missing
 // binary fails by name in CI instead of surfacing as `unknown_module 'fusiform'` from
-// inside broca, which reads as a broca defect.
+// inside broca, which reads as a broca defect. Broca also refuses every new message until
+// fusiform has confirmed its model list, and fusiform needs its credential vault for that.
 const FUSIFORM_BIN = fusiformBin();
 const available = requiredBinsAvailable(
   "m2",
   [["aft", AFT_BIN], [RUNNER.moduleBinaryName, RUNNER.moduleBin],
-    [RUNNER.sessionBinaryName, RUNNER.sessionBin], ["ck-fusiform", FUSIFORM_BIN]],
+    [RUNNER.sessionBinaryName, RUNNER.sessionBin], ["ck-fusiform", FUSIFORM_BIN], ...FUSIFORM_VAULT_BINS],
   "Build them: (cd aft && cargo build --bin aft), (cd broca && cargo build --locked -p broca-module-serve --bins) and " +
-    "(cd fusiform && cargo build --locked -p fusiform-module --bins).",
+    "(cd fusiform && cargo build --locked -p fusiform-module --bins) and " +
+    "(cd claustrum && cargo build --locked --bins).",
 );
 
 interface JsonEvent {
@@ -105,12 +108,17 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
 
     mock = await startReadToolMock({ filePath: "hello.txt" });
 
+    await ensureFusiformStore(FUSIFORM_BIN);
     rig = await Rig.start({
       tag: "m2",
-      // No credential vault in this rig, so broca stores sessions unencrypted.
-      beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
+      // The vault here is only fusiform's: broca isn't enrolled in it and stores sessions unencrypted.
+      beforeStart: ({ configHome, dataHome }) => {
+        writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE);
+        seedFusiformStore(FUSIFORM_BIN, dataHome);
+      },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
+        rigVaultModule(),
         // Supervised because broca asks subc for it by module id; without it the daemon
         // answers unknown_module and the loop never reaches its first turn.
         { moduleId: "fusiform", program: FUSIFORM_BIN },
@@ -129,6 +137,8 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
         additionalCarriers: [{ principal: { kind: "reserved", module_id: RUNNER.moduleId }, targets: ["aft"] }],
       },
     });
+
+    await waitForCatalog(rig);
 
     const itemsFile = join(rig.dir, "tool-items.json");
     writeFileSync(itemsFile, JSON.stringify({
@@ -155,13 +165,15 @@ describe.if(available)("M2: agentic loop through real subc + real AFT", () => {
     client = await SubcClient.connect({ connectionFile: rig.connectionFile });
     const session = "agentic-loop";
     // Only the scope owner may send a scoped session; direct clients only observe it.
-    const reply = await client.call<{ result?: { state: string } }>(RIG_SCOPE_OWNER_ID, "session.send", {
-      send_id: randomUUID(), prompt: "Read the file hello.txt and report its contents.",
+    const sendId = randomUUID();
+    const caller = client;
+    const reply = await sendWhenListed(() => caller.call<{ result?: { state: string } }>(RIG_SCOPE_OWNER_ID, "session.send", {
+      send_id: sendId, prompt: "Read the file hello.txt and report its contents.",
       model: { provider: "mock", model: "mock-model" }, plan,
-    }, { identity: { project_root: projectRoot, harness: "runner", session }, timeoutMs: 30_000 });
+    }, { identity: { project_root: projectRoot, harness: "runner", session }, timeoutMs: 30_000 }));
     if (reply.result?.state !== "active") throw new Error(`session.send refused: ${JSON.stringify(reply)}`);
     result = await observeRun(rig, projectRoot, session);
-  }, 60_000);
+  }, WARM_STORE_HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
     await settleCleanup([() => client?.close(), () => mock?.stop(), () => rig?.stop()]);

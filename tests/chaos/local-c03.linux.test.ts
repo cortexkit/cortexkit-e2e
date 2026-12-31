@@ -3,7 +3,7 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
 
-import { aftBin, binExists, ckBin, brocaContract, PLAIN_SESSION_STORAGE, subcCoreBin, writeBrocaConfig } from "../../src/bin.js";
+import { aftBin, binExists, ckBin, brocaContract, fusiformBin, PLAIN_SESSION_STORAGE, subcCoreBin, writeBrocaConfig } from "../../src/bin.js";
 import { ChaosAimock } from "../../src/chaos/aimock.js";
 import {
   canonicalJson,
@@ -44,6 +44,7 @@ import { waitForSupervisorLifecycle } from "../../src/chaos/supervisor.js";
 import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
 import { Rig, RigStartError, type RigPaths } from "../../src/rig.js";
 import { RIG_SCOPE_OWNER_ID } from "../../src/rig-scope-owner.js";
+import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, sendWhenListed, waitForCatalog } from "../helpers/fusiform-store.js";
 
 interface SendOutcome {
   state: "active" | "pending" | "finished";
@@ -73,7 +74,9 @@ interface ObserverHandle {
 }
 
 const runner = brocaContract();
-const required = [subcCoreBin(), ckBin(), aftBin(), runner.moduleBin, runner.sessionBin];
+// Broca sends nothing until fusiform has confirmed its model list, for which fusiform needs
+// its credential vault.
+const required = [subcCoreBin(), ckBin(), aftBin(), runner.moduleBin, runner.sessionBin, fusiformBin(), ...FUSIFORM_VAULT_BINS.map(([, path]) => path)];
 const enabled = process.platform === "linux" && process.env.CKE2E_CHAOS === "1";
 const available = enabled && required.every(binExists);
 const budgetMs = 120_000;
@@ -673,20 +676,28 @@ describe.if(available)("local Linux chaos spike C03", () => {
         [runner.toolModuleEnv]: "aft",
         [runner.stateRootEnv]: join(dataHome, "cortexkit", "broca"),
       });
+      await ensureFusiformStore(fusiformBin());
       rig = await Rig.start({
         tag,
         preserveOnFailure: true,
-        // No credential vault in this rig, so broca stores sessions unencrypted.
-        beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
+        // The vault is only fusiform's: broca isn't enrolled in it and stores sessions unencrypted.
+        beforeStart: ({ configHome, dataHome }) => {
+          writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE);
+          seedFusiformStore(fusiformBin(), dataHome);
+        },
         scopeOwner: {
           workdir: projectRoot, targets: [runner.moduleId, "aft"],
           additionalCarriers: [{ principal: { kind: "reserved", module_id: runner.moduleId }, targets: ["aft"] }],
         },
         modules: [
           { moduleId: "aft", program: aftBin() },
+          rigVaultModule(),
+          { moduleId: "fusiform", program: fusiformBin() },
           { moduleId: runner.moduleId, program: runner.moduleBin, env: runnerEnv },
         ],
       });
+
+      await waitForCatalog(rig);
 
       daemon = openProcessHandle(rig.daemonPid);
       target = await waitForDirectChildHandle(rig.daemonPid, fileSha256(runner.moduleBin), 5_000);
@@ -754,7 +765,8 @@ describe.if(available)("local Linux chaos spike C03", () => {
         model: { provider: "mock", model: "mock-model" },
         plan,
       };
-      const send = await workload.command<SendOutcome>("send", sendParams);
+      const driver = workload;
+      const send = await sendWhenListed(() => driver.command<SendOutcome>("send", sendParams));
       if (send.state !== "active" || !send.run_id) throw new Error(`initial send was not active: ${JSON.stringify(send)}`);
       const runId = send.run_id;
       await mock.waitHeld(actionId, 0, 10_000);

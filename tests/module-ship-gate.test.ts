@@ -25,27 +25,33 @@ import { join } from "node:path";
 
 import { SubcClient } from "@cortexkit/subc-client";
 
-import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
+import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS, type RigPaths } from "../src/rig.js";
 import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startMultiTurnReadMock, type ModuleMockHandle } from "../src/aimock-module.js";
-import { aftBin, binExists, brocaContract, PLAIN_SESSION_STORAGE, writeBrocaConfig } from "../src/bin.js";
+import { aftBin, binExists, brocaContract, fusiformBin, PLAIN_SESSION_STORAGE, writeBrocaConfig } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
+import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, sendWhenListed, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from './helpers/fusiform-store.js';
 
 const AFT_BIN = aftBin();
 const RUNNER = brocaContract();
 const MODULE_SERVE = RUNNER.moduleBin;
 const RUNNER_SESSION = RUNNER.sessionBin;
+const FUSIFORM_BIN = fusiformBin();
 const SUBC_CORE = subcCoreBin();
 // Every binary the real spine needs. The suite skip-cleans locally if any is unbuilt (the
 // laptop-without-bins case), but ANTI-MASKING: when CKE2E_REQUIRE_BINS (or CI) is set, a
 // missing binary FAILS LOUD instead of skipping — a CI that skip-greens on an unbuilt bin
   // proves nothing while reporting success (the same false-green class the require-subc gate kills
 // in the spine tests). CI sets it; local dev leaves it unset.
-const REQUIRED_BINS: Array<[string, string]> = [
+const REQUIRED_BINS: Array<readonly [string, string]> = [
   ["aft", AFT_BIN],
   [RUNNER.moduleBinaryName, MODULE_SERVE],
   [RUNNER.sessionBinaryName, RUNNER_SESSION],
   ["ck-subc", SUBC_CORE],
+  // Broca sends nothing until fusiform has confirmed its model list, for which fusiform
+  // needs its credential vault.
+  ["ck-fusiform", FUSIFORM_BIN],
+  ...FUSIFORM_VAULT_BINS,
 ];
 const missing = REQUIRED_BINS.filter(([, path]) => !binExists(path));
 const requireBins =
@@ -55,7 +61,9 @@ if (missing.length > 0 && requireBins) {
     `[ship-gate] REQUIRED binaries missing (CKE2E_REQUIRE_BINS/CI set, fail-loud not skip): ` +
       missing.map(([name, path]) => `${name} @ ${path}`).join(", ") +
       `. Build the runner bins: (cd broca && cargo build -p ${RUNNER.cargoPackage} --bins); ` +
-      `ck-subc: (cd subconscious && cargo build -p subc-core --bins).`,
+      `ck-subc: (cd subconscious && cargo build -p subc-core --bins); ` +
+      `ck-fusiform: (cd fusiform && cargo build -p fusiform-module --bins); ` +
+      `ck-claustrum and ck-auth: (cd claustrum && cargo build --bins).`,
   );
 }
 const available = missing.length === 0;
@@ -64,6 +72,15 @@ if (!available) {
   console.warn(
     `[ship-gate] skipping (local, CKE2E_REQUIRE_BINS unset): missing ${missing.map(([n]) => n).join(", ")}`,
   );
+}
+
+/**
+ * Fusiform's store with its vault. The vault is only fusiform's: broca isn't enrolled in it and
+ * stores its sessions unencrypted.
+ */
+function prepareRig({ configHome, dataHome }: RigPaths): void {
+  writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE);
+  seedFusiformStore(FUSIFORM_BIN, dataHome);
 }
 
 interface JsonEvent {
@@ -118,9 +135,10 @@ async function scopedSender(rig: Rig, projectRoot: string): Promise<ScopedSender
     send: async (session, prompt) => {
       // This is broca-session's session.send envelope with --model mock/mock-model
       // and --plan: model is split into provider/model, and plan replaces tools.
-      const reply = await client.call<{ result?: SendOutcome }>(RIG_SCOPE_OWNER_ID, "session.send", {
-        send_id: randomUUID(), prompt, model: { provider: "mock", model: "mock-model" }, plan,
-      }, { identity: { project_root: projectRoot, harness: "runner", session }, timeoutMs: 30_000 });
+      const sendId = randomUUID();
+      const reply = await sendWhenListed(() => client.call<{ result?: SendOutcome }>(RIG_SCOPE_OWNER_ID, "session.send", {
+        send_id: sendId, prompt, model: { provider: "mock", model: "mock-model" }, plan,
+      }, { identity: { project_root: projectRoot, harness: "runner", session }, timeoutMs: 30_000 }));
       if (!reply.result) throw new Error(`session.send refused: ${JSON.stringify(reply)}`);
       return reply.result;
     },
@@ -189,10 +207,10 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // The daemon supervises both real AFT (tools) and the active runner module (the
     // coordinator). The module drives its provider through aimock (no creds) + dispatches
     // tools to aft.
+    await ensureFusiformStore(FUSIFORM_BIN);
     rig = await Rig.start({
       tag: "ship-gate",
-      // No credential vault in this rig, so broca stores sessions unencrypted.
-      beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
+      beforeStart: prepareRig,
       scopeOwner: {
         workdir: projectRoot, targets: ["broca", "aft"],
         // Broca fetches and calls AFT tools as its supervised module principal.
@@ -200,6 +218,8 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
       },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
+        rigVaultModule(),
+        { moduleId: "fusiform", program: FUSIFORM_BIN },
         {
           moduleId: RUNNER.moduleId,
           program: MODULE_SERVE,
@@ -210,8 +230,9 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
         },
       ],
     });
+    await waitForCatalog(rig);
     sender = await scopedSender(rig, projectRoot);
-  }, 60_000);
+  }, WARM_STORE_HOOK_TIMEOUT_MS);
 
   afterAll(async () => {
     await settleCleanup([() => sender?.close(), () => mock?.stop(), () => rig?.stop()]);
@@ -356,13 +377,15 @@ describe.if(available)(`Phase-4 ship gate: the ${RUNNER.moduleId} module over th
     // force the real reopen path), well under the test's waits.
     const ttlRig = await Rig.start({
       tag: "reopen",
-      beforeStart: ({ configHome }) => writeBrocaConfig(configHome, PLAIN_SESSION_STORAGE),
+      beforeStart: prepareRig,
       scopeOwner: {
         workdir: ttlRoot, targets: ["broca", "aft"],
         additionalCarriers: [{ principal: { kind: "reserved", module_id: "broca" }, targets: ["aft"] }],
       },
       modules: [
         { moduleId: "aft", program: AFT_BIN },
+        rigVaultModule(),
+        { moduleId: "fusiform", program: FUSIFORM_BIN },
         {
           moduleId: RUNNER.moduleId,
           program: MODULE_SERVE,
