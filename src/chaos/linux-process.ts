@@ -34,8 +34,11 @@ export interface ProcessState {
 
 const deathProofBrand: unique symbol = Symbol("ProcessDeathProof");
 
-/** Process executables larger than this reviewed ceiling are rejected instead of hashing without bound. */
-export const MAX_PROCESS_EXECUTABLE_BYTES = 512 * 1024 * 1024;
+/**
+ * Process executables larger than this are rejected instead of hashing without bound. CI runs
+ * debug builds, and Model Runner's passed 512 MiB on 1 January 2027.
+ */
+export const MAX_PROCESS_EXECUTABLE_BYTES = 1024 * 1024 * 1024;
 
 export interface ExecutableFileMetadata {
   device: string;
