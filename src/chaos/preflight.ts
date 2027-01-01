@@ -14,8 +14,11 @@ import { join } from "node:path";
 
 import { fileSha256, writeDurableJson } from "./durable.js";
 
-/** Executables above this limit are rejected before any bytes are read. */
-export const MAX_PREFLIGHT_BINARY_BYTES = 512 * 1024 * 1024;
+/**
+ * Executables above this limit are rejected before any bytes are read. CI runs debug builds,
+ * and Model Runner's passed 512 MiB on 1 January 2027.
+ */
+export const MAX_PREFLIGHT_BINARY_BYTES = 1024 * 1024 * 1024;
 
 function listCampaignFiles(root: string, current = ""): string[] {
   const files: string[] = [];
