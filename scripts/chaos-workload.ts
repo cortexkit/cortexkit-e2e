@@ -4,6 +4,7 @@ import { SubcClient } from "@cortexkit/subc-client";
 
 import { DurableJournal } from "../src/chaos/durable.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
+import { sendWhenListed } from "../src/send-when-listed.js";
 import { stripSupervisedIdentity } from "../src/supervised-identity.js";
 
 interface Command {
@@ -51,7 +52,12 @@ try {
         case "send":
           // Only the scope owner can admit scoped sessions. Status reads still go
           // directly to the runner so the relay exposes no extra operations.
-          result = unwrapRunnerResult(await client.call(sendModuleId, "session.send", command.params, { timeoutMs: 30_000 }));
+          // Broca may still be waiting for its model list. Repeating the same send is part of this
+          // one command, because the evidence template counts commands.
+          result = await sendWhenListed(
+            async () => unwrapRunnerResult(await client.call(sendModuleId, "session.send", command.params, { timeoutMs: 30_000 })),
+            20_000,
+          );
           break;
         case "session_status":
           result = unwrapRunnerResult(await client.call(moduleId, "run.status", {}));

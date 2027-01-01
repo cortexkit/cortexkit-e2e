@@ -28,7 +28,8 @@ import { RIG_SCOPE_OWNER_ID } from "../src/rig-scope-owner.js";
 import { startReadToolMock, type AimockHandle } from "../src/aimock-server.js";
 import { aftBin, brocaContract, fusiformBin, PLAIN_SESSION_STORAGE, writeBrocaConfig } from "../src/bin.js";
 import { settleCleanup } from './helpers/cleanup.js';
-import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, sendWhenListed, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from './helpers/fusiform-store.js';
+import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from './helpers/fusiform-store.js';
+import { sendWhenListed } from '../src/send-when-listed.js';
 import { requiredBinsAvailable } from './helpers/required-bins.js';
 
 const AFT_BIN = aftBin();

@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { beforeAll, describe, expect, test } from "bun:test";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { join, relative } from "node:path";
@@ -44,7 +44,7 @@ import { waitForSupervisorLifecycle } from "../../src/chaos/supervisor.js";
 import { ChaosWorkloadDriver } from "../../src/chaos/workload.js";
 import { Rig, RigStartError, type RigPaths } from "../../src/rig.js";
 import { RIG_SCOPE_OWNER_ID } from "../../src/rig-scope-owner.js";
-import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, sendWhenListed, waitForCatalog } from "../helpers/fusiform-store.js";
+import { ensureFusiformStore, FUSIFORM_VAULT_BINS, rigVaultModule, seedFusiformStore, waitForCatalog, WARM_STORE_HOOK_TIMEOUT_MS } from "../helpers/fusiform-store.js";
 
 interface SendOutcome {
   state: "active" | "pending" | "finished";
@@ -583,6 +583,12 @@ function closeHandles(handles: Array<ProcessHandle | undefined>): void {
 }
 
 describe.if(available)("local Linux chaos spike C03", () => {
+  // Outside the scenario's own time: on a machine without the shared store, the first load of the
+  // catalog alone takes about as long as the whole scenario may.
+  beforeAll(async () => {
+    await ensureFusiformStore(fusiformBin());
+  }, WARM_STORE_HOOK_TIMEOUT_MS);
+
   test("kills a target-local runner mid model step and the same run continues to one completed end", async () => {
     const campaignId = `local-c03-${process.pid}-${Date.now()}`;
     const actionId = `${campaignId}-kill-0`;
@@ -676,7 +682,6 @@ describe.if(available)("local Linux chaos spike C03", () => {
         [runner.toolModuleEnv]: "aft",
         [runner.stateRootEnv]: join(dataHome, "cortexkit", "broca"),
       });
-      await ensureFusiformStore(fusiformBin());
       rig = await Rig.start({
         tag,
         preserveOnFailure: true,
@@ -765,8 +770,7 @@ describe.if(available)("local Linux chaos spike C03", () => {
         model: { provider: "mock", model: "mock-model" },
         plan,
       };
-      const driver = workload;
-      const send = await sendWhenListed(() => driver.command<SendOutcome>("send", sendParams));
+      const send = await workload.command<SendOutcome>("send", sendParams);
       if (send.state !== "active" || !send.run_id) throw new Error(`initial send was not active: ${JSON.stringify(send)}`);
       const runId = send.run_id;
       await mock.waitHeld(actionId, 0, 10_000);

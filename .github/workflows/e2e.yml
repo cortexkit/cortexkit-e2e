@@ -610,6 +610,9 @@ jobs:
           CK_BIN: ${{ github.workspace }}/subconscious/target/debug/ck
           BROCA_MODULE_BIN: ${{ github.workspace }}/broca/target/debug/ck-broca
           BROCA_SESSION_BIN: ${{ github.workspace }}/broca/target/debug/broca-session
+          CLAUSTRUM_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-claustrum
+          CK_AUTH_BIN: ${{ github.workspace }}/claustrum/target/debug/ck-auth
+          FUSIFORM_BIN: ${{ github.workspace }}/fusiform/target/debug/ck-fusiform
           AFT_BIN: ${{ github.workspace }}/cortexkit-e2e/aft-bin
         run: bun run test:chaos:ci
 
