@@ -16,8 +16,8 @@ export const MARK = { read: "STEP-READ", unallowed: "STEP-UNALLOWED", lookup: "S
 /** One harmless call of each tool that another module serves, with what must be in its answer. */
 export const TOOLS: { name: string; args: Record<string, unknown>; expected: RegExp }[] = [
   { name: "github_code_search", args: { query: "fn main(", language: ["Rust"] }, expected: /\.rs/ },
-  { name: "flow", args: { action: "list" }, expected: /cortexkit--flow-remind-at/ },
-  { name: "flow", args: { action: "events" }, expected: /\w+\.\w+/ },
+  { name: "flow", args: { action: "list" }, expected: /\bremind-at:/ },
+  { name: "flow", args: { action: "events" }, expected: /\w+:\w+ v\d/ },
   { name: "ctx_memory", args: { action: "write", content: "The test project has one README.", category: "ARCHITECTURE", ids: [] }, expected: /#?\d+/ },
   // The memory written just before may already stand in the prompt; then the search says so instead of repeating it.
   { name: "ctx_search", args: { query: "how many README files does the test project have?" }, expected: /has one README|1 match found, all already visible/ },
