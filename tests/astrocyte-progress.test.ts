@@ -17,6 +17,7 @@ import { join } from "node:path";
 import { astrocyteBin, binExists, brocaContract, ckAuthBin, claustrumBin, fusiformBin, striatumBin } from "../src/bin.js";
 import { Rig, subcCoreBin, RIG_STOP_TIMEOUT_MS } from "../src/rig.js";
 import { unwrapRunnerResult } from "../src/chaos/runner-wire.js";
+import { sendWhenListed } from "../src/send-when-listed.js";
 import { settleCleanup } from "./helpers/cleanup.js";
 import { ensureFusiformStore, rigVaultKey, rigVaultModule, seedFusiformStore, WARM_STORE_HOOK_TIMEOUT_MS } from "./helpers/fusiform-store.js";
 
@@ -336,9 +337,10 @@ gated(() => {
       await ratePrecondition();
       await routingReadiness();
       await admissionReadiness();
-      const response = unwrapRunnerResult<{ run_id: string }>(await (await consumer()).call("broca", "session.send", {
+      const connected = await consumer();
+      const response = unwrapRunnerResult<{ run_id: string }>(await sendWhenListed(() => connected.call("broca", "session.send", {
         send_id: "astrocyte-progress-send", prompt: "Report the progress witness.", model: MODEL, tools: [],
-      }, { timeoutMs: 30_000 }));
+      }, { timeoutMs: 30_000 })));
       expect(response.run_id, "supervised session.send must return its run identity").toBeString();
       expect(response.run_id.length).toBeGreaterThan(0);
       runId = response.run_id;
