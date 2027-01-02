@@ -341,10 +341,12 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
       eq("lastRunState", "completed"),
     ]),
 
+    // The supervisor is asked every 100 ms until the module is healthy, so how many snapshots and
+    // probe errors there are depends on the computer's speed. waitForSupervisorLifecycle's time
+    // limit bounds them, not a count here.
     assertion("supervisor-baseline-class", "supervisor", [eq("kind", "SupervisorSnapshot"), eq("phase", "baseline")], {
       exact: undefined,
       min: 1,
-      max: 20,
       reusable: true,
     }),
     assertion("supervisor-baseline-lifecycle-honest", "supervisor", [
@@ -357,7 +359,6 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     assertion("supervisor-post-class", "supervisor", [eq("kind", "SupervisorSnapshot"), eq("phase", "post-heal")], {
       exact: undefined,
       min: 1,
-      max: 20,
       reusable: true,
     }),
     assertion("supervisor-post-lifecycle-honest", "supervisor", [
@@ -370,12 +371,10 @@ export function localC03EvidenceTemplate(options: LocalC03TemplateOptions): Evid
     assertion("supervisor-baseline-errors", "supervisor", [eq("kind", "SupervisorProbeError"), eq("phase", "baseline")], {
       exact: undefined,
       min: 0,
-      max: 20,
     }),
     assertion("supervisor-post-errors", "supervisor", [eq("kind", "SupervisorProbeError"), eq("phase", "post-heal")], {
       exact: undefined,
       min: 0,
-      max: 20,
     }),
 
     assertion("observer-class", "observer", [eq("kind", "ObserverEvent")], {
