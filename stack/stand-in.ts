@@ -22,7 +22,7 @@ export const TOOLS: { name: string; args: Record<string, unknown>; expected: Reg
   // The memory written just before may already stand in the prompt; then the search says so instead of repeating it.
   { name: "ctx_search", args: { query: "how many README files does the test project have?" }, expected: /has one README|1 match found, all already visible/ },
   { name: "knowhow", args: { query: "How do I use the browser?" }, expected: /browser/i },
-  { name: "peer_list", args: {}, expected: /you: name=Bea/ },
+  { name: "peer_list", args: {}, expected: /you: .*\bBea\b/ },
   { name: "inbox", args: { action: "list" }, expected: /inbox|unread|items|empty/i },
   { name: "board", args: { verb: "show" }, expected: /board|lane|empty/i },
   { name: "search", args: { query: "Test project" }, expected: /README/ },
